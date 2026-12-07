@@ -1,0 +1,39 @@
+{\rtf1\ansi\deff0
+{\fonttbl{\f0\fswiss Segoe UI;}}
+\fs22\b ExamProctor End-User License Agreement, Detailed Privacy Policy & Permissions\b0\par
+\fs18 Published by Universal Ai University \emdash Official Student Secure Examination Desktop & Recovery Service\par
+\par
+\b 1. Scope & Institutional Purpose\b0\par
+ExamProctor provides a dedicated, hardware-isolated desktop portal and lockdown examination shell for University laboratory coding, SQL, web, and MCQ assessments. Installing and using ExamProctor is governed by institutional academic integrity guidelines and the transparent technical disclosures detailed below.\par
+\par
+\b 2. Detailed Privacy Policy \emdash Data Collected & Protected\b0\par
+ExamProctor follows strict data minimization and collects ONLY information required to conduct authentic institutional assessments:\par
+\par
+\b (a) Portal Identity & Session Records:\b0\par
+- University Roll Number / institutional account ID, session verification tokens, signed launch tickets, and login timestamps used strictly to confirm candidate identity and seat authorization.\par
+\par
+\b (b) Proctoring & Telemetry Data (Collected STRICTLY During Live Active Exams ONLY):\b0\par
+- Webcam Verification Snapshots: Baseline frame at exam start and periodic verification frames (~every 60s, or on covered-camera alerts) reviewed only by authorized exam invigilators.\par
+- Audio Speech-Activity Flags: Recorded ONLY on slots where the faculty explicitly enables audio monitoring; analyzes vocal-band volume energy locally and automatically pauses during system/invigilator announcements.\par
+- Workstation Focus & Integrity Signals: Window focus transitions, prohibited external app closures, unauthorized multi-monitor or virtual display connections, USB storage insertions, and blocked clipboard/shortcut attempts.\par
+- Examination Work: Your source code files, program execution outputs, and MCQ answer responses saved and submitted to the university server.\par
+\par
+\b (c) What ExamProctor NEVER Accesses, Reads, or Uploads:\b0\par
+- ExamProctor NEVER inspects or uploads your personal documents, Desktop/Downloads folders, personal media files, external browser history, saved browser passwords, emails, or non-exam desktop activity.\par
+- Zero background monitoring runs when ExamProctor is closed or while browsing the Student Portal before or after an exam.\par
+\par
+\b 3. Program Files Installation, System Service & Permissions\b0\par
+Before installing, ExamProctor explicitly requests your permission (and Windows Administrator UAC elevation before modifying Program Files) for the following workstation changes:\par
+- \b Program Files Directory:\b0 Places signed application binaries, sandboxed QtWebEngine runtime, Mesa software rendering fallback (opengl32sw.dll for universal laptop compatibility), and language packs inside C:\\Program Files\\ExamProctor\\ (or your custom folder).\par
+- \b Recovery & Policy Service (ExamProctorService):\b0 Registers a lightweight LocalSystem Windows Service that creates a temporary pre-exam checkpoint in C:\\ProgramData\\ExamProctor\\ and automatically restores your Windows taskbar, Explorer shell, Precision TouchPad multi-finger gestures, Bluetooth/audio adapters, and firewall state if power loss or a crash interrupts an exam.\par
+- \b Launch Associations:\b0 Registers the examproctor:// URL protocol and .examproctor launch ticket association so clicking "Enter Exam" in the portal launches the isolated exam environment seamlessly.\par
+\par
+\b 4. Temporary Live-Exam Safeguards & Device Permissions\b0\par
+Strictly while a candidate is inside an active examination session (and automatically reversed immediately on submission, faculty evacuation, or restart):\par
+- Hardware Camera & Optional Microphone access for identity and room integrity verification.\par
+- Temporary suspension of external web browsers, AI/remote-desktop/screen-recording tools, Windows task-switching shortcuts (Alt+Tab, Win keys, Task Manager), 3/4-finger trackpad window gestures, external clipboard pasting (Ctrl+V / Win+V), extra monitors, and Bluetooth headsets.\par
+- Outbound TCP connection permission for the configured institution exam server port.\par
+\par
+\b 5. Automatic Restoration, Upgrades & Clean Uninstallation\b0\par
+Every temporary safeguard restores automatically as soon as your exam ends, when you open examproctor://restore, or on system restart. Uninstalling ExamProctor via Windows Settings cleanly closes background shell processes (ExamProctor.exe, QtWebEngineProcess.exe), restores workstation settings, removes ExamProctorService, deletes Desktop shortcuts and registry associations, and removes temporary files cleanly.\par
+}

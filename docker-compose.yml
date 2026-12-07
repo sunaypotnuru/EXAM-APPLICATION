@@ -1,0 +1,145 @@
+# =============================================================================
+# EXAMPROCTOR — docker compose stack
+#   exam-server   : FastAPI + React + polyglot sandbox (host HOST_PORT -> 8000)
+#   exam-mysql    : MySQL-compatible SQL lab server (MariaDB 11.4 LTS)
+#   exam-postgres : PostgreSQL 16 SQL lab server
+# Secrets come from .env (same folder). SQL servers are NOT exposed to the LAN.
+#   docker compose up -d --build
+# =============================================================================
+name: examproctor
+
+services:
+  exam-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: examproctor-cloud:v1
+    container_name: exam-server
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      MYSQL_HOST: exam-mysql
+      POSTGRES_HOST: exam-postgres
+      EXAM_DATA_DIR: /app/data
+      SQLITE_PATH: /app/data/local_exam_store_v7.sqlite3
+    ports:
+      - "${HOST_PORT:-8473}:8000"
+    cap_add:
+      - NET_ADMIN          # sandbox egress firewall (see docker-entrypoint.sh)
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 90s
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    deploy:
+      resources:
+        limits:
+          cpus: '3.0'
+          memory: 6G
+          pids: 32768
+        reservations:
+          cpus: '1.0'
+          memory: 2G
+    volumes:
+      - exam_data:/app/data
+      - ./client_agent/dist:/app/client_agent/dist:ro
+      - ./release-assets:/app/release-assets:ro   # v2 native installers (ExamProctorSetup-x64.exe / .msi / .dmg / .pkg)
+    tmpfs:
+      - /tmp:size=1G,mode=1777,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8000/api/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    depends_on:
+      exam-mysql:
+        condition: service_healthy
+      exam-postgres:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  exam-mysql:
+    image: mariadb:11.4
+    container_name: exam-mysql
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+      MARIADB_ROOT_HOST: "%"
+    command:
+      - --max-connections=800
+      - --max-statement-time=60
+      - --log-bin-trust-function-creators=1
+      - --lower-case-table-names=1
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --skip-name-resolve
+      - --innodb-buffer-pool-size=1G
+    volumes:
+      - mysql_data:/var/lib/mysql
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  exam-postgres:
+    image: postgres:16.14-alpine
+    container_name: exam-postgres
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-examadmin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-examlab}
+    command: ["postgres", "-c", "max_connections=600", "-c", "statement_timeout=60000", "-c", "shared_buffers=512MB"]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 2G
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  exam_data:
+  mysql_data:
+  pg_data:

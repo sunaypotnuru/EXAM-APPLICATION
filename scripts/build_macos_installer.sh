@@ -1,0 +1,416 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Build native macOS Student & Faculty desktop installers via Nuitka + PySide6
+#   - Student: ExamProctor.app + com.examproctor.daemon (.pkg + .pkg-wrapped .dmg)
+#   - Faculty: ExamProctor Faculty.app (.dmg + .pkg, zero exam lockdown / daemon)
+# Supports Apple Silicon (arm64) & Intel (x86_64).
+# Optional env vars:
+#   VERSION="1.0.0"
+#   BUILD_TARGET="all"   # all | student | faculty
+#   DEFAULT_SERVER_URL="http://10.0.29.58:8473"
+#   CODESIGN_IDENTITY="Developer ID Application: ..."
+#   INSTALLER_SIGN_IDENTITY="Developer ID Installer: ..."
+#   NOTARY_PROFILE="ExamProctorNotary"
+# ==============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
+
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+VERSION="${VERSION:-1.0.0}"
+BUILD_TARGET="${BUILD_TARGET:-all}"
+DEFAULT_SERVER_URL="${DEFAULT_SERVER_URL:-http://10.0.29.58:8473}"
+ARCH="${MACOS_ARCH:-$(uname -m)}"
+HOST_ARCH="$(uname -m)"
+
+WORK_DIR="$REPO_ROOT/build/macos"
+OUT_DIR="$WORK_DIR/out"
+ICON_DIR="$REPO_ROOT/installer/assets"
+ENTITLEMENTS="$REPO_ROOT/installer/macos/entitlements.plist"
+
+rm -rf "$WORK_DIR"
+mkdir -p "$WORK_DIR" "$OUT_DIR" "$ICON_DIR"
+
+echo "=== [1/7] Checking macOS build dependencies ==="
+"$PYTHON_BIN" -c "import PySide6.QtWebEngineWidgets, nuitka, psutil, certifi; print('MAC BUILD DEPS OK')"
+
+echo "=== [2/7] Generating App Icon (.icns / .png / .ico) ==="
+"$PYTHON_BIN" "$REPO_ROOT/installer/generate_icons.py" "$ICON_DIR"
+ICONSET_DIR="$WORK_DIR/ExamProctor.iconset"
+mkdir -p "$ICONSET_DIR"
+for sz in 16 32 64 128 256 512; do
+  sips -z "$sz" "$sz" "$ICON_DIR/ExamProctor.png" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
+  sips -z $((sz*2)) $((sz*2)) "$ICON_DIR/ExamProctor.png" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET_DIR" -o "$ICON_DIR/ExamProctor.icns"
+
+BUILD_CONFIG="$REPO_ROOT/client_agent/_build_config.py"
+cleanup_build_cfg() {
+  rm -f "$BUILD_CONFIG"
+}
+trap cleanup_build_cfg EXIT
+
+write_build_config() {
+  local role="$1"
+  local edition="$2"
+  "$PYTHON_BIN" - <<PY
+from pathlib import Path
+Path("$BUILD_CONFIG").write_text(
+    f'DEFAULT_SERVER_URL = {repr("$DEFAULT_SERVER_URL")}\n'
+    f'BUILD_VERSION = {repr("$VERSION")}\n'
+    f'APP_ROLE = {repr("$role")}\n'
+    f'BUILD_EDITION = {repr("$edition")}\n',
+    encoding="utf-8",
+)
+PY
+}
+
+prune_locales() {
+  local app_dir="$1"
+  find "$app_dir" -type d -name "qtwebengine_locales" | while read -r ldir; do
+    find "$ldir" -type f -name "*.pak" ! -name "en-US.pak" ! -name "en-GB.pak" -delete 2>/dev/null || true
+  done
+}
+
+sign_app_inside_out() {
+  local app_dir="$1"
+  local id="$2"
+  local sign_id="${id:-"-"}"
+
+  _codesign_one() {
+    local target="$1"
+    local with_ent="${2:-yes}"
+    if [ -n "$id" ]; then
+      if [ "$with_ent" = "yes" ]; then
+        codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$sign_id" "$target"
+      else
+        codesign --force --options runtime --timestamp --sign "$sign_id" "$target"
+      fi
+    else
+      if [ "$with_ent" = "yes" ]; then
+        codesign --force --entitlements "$ENTITLEMENTS" --sign - "$target"
+      else
+        codesign --force --sign - "$target"
+      fi
+    fi
+  }
+
+  if [ -n "$id" ]; then
+    echo "Signing binaries inside-out with Developer ID: $id ..."
+  else
+    echo "Applying inside-out ad-hoc signature with entitlements (local lab mode)..."
+  fi
+
+  # 1. Dynamic libraries and Python extension modules
+  while IFS= read -r -d '' bin_p; do
+    _codesign_one "$bin_p" "no"
+  done < <(find "$app_dir/Contents" \( -name "*.dylib" -o -name "*.so" \) -print0)
+
+  # 2. Inner executables & QtWebEngineProcess binary BEFORE enclosing .app/.framework bundles
+  while IFS= read -r -d '' exe_p; do
+    _codesign_one "$exe_p" "yes"
+  done < <(find "$app_dir/Contents" -type f -perm +111 ! -name "*.dylib" ! -name "*.so" -print0)
+
+  # 3. Nested helper .app bundles (e.g. QtWebEngineProcess.app) & .framework bundles deepest-first
+  while IFS= read -r bundle_p; do
+    [ -n "$bundle_p" ] || continue
+    case "$bundle_p" in
+      *.framework) _codesign_one "$bundle_p" "no" ;;
+      *) _codesign_one "$bundle_p" "yes" ;;
+    esac
+  done < <(find "$app_dir/Contents" \( -name "*.app" -o -name "*.framework" \) -type d | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-)
+
+  # 4. Finally sign outer .app bundle
+  _codesign_one "$app_dir" "yes"
+}
+
+plist_set() {
+  local plist_path="$1"
+  local key_path="$2"
+  local val_type="$3"
+  local val="$4"
+  /usr/libexec/PlistBuddy -c "Set :${key_path} ${val}" "$plist_path" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Add :${key_path} ${val_type} ${val}" "$plist_path"
+}
+
+notarize_and_staple() {
+  local target="$1"
+  if [ -n "${NOTARY_PROFILE:-}" ]; then
+    echo "Submitting $target to Apple Notary service..."
+    xcrun notarytool submit "$target" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$target"
+  fi
+}
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+
+# ==============================================================================
+# STUDENT APP + DAEMON (.pkg + .pkg-wrapped .dmg)
+# ==============================================================================
+if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
+  echo "=== [3/7] Compiling Student ExamProctor.app with Nuitka + PySide6 WebEngine ==="
+  STAGE_ROOT="$WORK_DIR/pkg_root_student"
+  APP_STAGE="$STAGE_ROOT/Applications/ExamProctor.app"
+  DAEMON_STAGE="$WORK_DIR/daemon_dist"
+  mkdir -p "$STAGE_ROOT/Applications" "$STAGE_ROOT/Library/LaunchDaemons"
+
+  write_build_config "student" "Student"
+  "$PYTHON_BIN" -m nuitka \
+    --standalone \
+    --macos-create-app-bundle \
+    --macos-app-name="ExamProctor" \
+    --macos-signed-app-name="in.universalai.examproctor" \
+    --macos-app-icon="$ICON_DIR/ExamProctor.icns" \
+    --enable-plugin=pyside6 \
+    --include-qt-plugins=sensible,multimedia \
+    --include-module=proctor_agent \
+    --include-module=proctor_agent_posix \
+    --include-module=web_shell \
+    --include-module=logging_setup \
+    --include-module=posix_daemon \
+    --include-module=_build_config \
+    --include-module=PySide6.QtWebChannel \
+    --include-module=PySide6.QtNetwork \
+    --include-module=certifi \
+    --include-package=psutil \
+    --noinclude-data-files="*.debug.*" \
+    --output-dir="$WORK_DIR/nuitka_student" \
+    --output-filename="ExamProctor" \
+    "$REPO_ROOT/client_agent/app_main.py"
+
+  BUILT_APP="$(find "$WORK_DIR/nuitka_student" -maxdepth 2 -name "*.app" -type d | head -n1)"
+  if [ -z "$BUILT_APP" ] || [ ! -d "$BUILT_APP" ]; then
+    echo "::error::ExamProctor.app not produced by Nuitka"
+    exit 1
+  fi
+  cp -R "$BUILT_APP" "$APP_STAGE"
+  if [ ! -f "$APP_STAGE/Contents/MacOS/ExamProctor" ] && [ -f "$APP_STAGE/Contents/MacOS/app_main" ]; then
+    mv "$APP_STAGE/Contents/MacOS/app_main" "$APP_STAGE/Contents/MacOS/ExamProctor"
+  fi
+  prune_locales "$APP_STAGE"
+  mkdir -p "$APP_STAGE/Contents/Resources"
+  cp -f "$ICON_DIR/ExamProctor.png" "$APP_STAGE/Contents/Resources/ExamProctor.png"
+  cp -f "$ICON_DIR/ExamProctor.ico" "$APP_STAGE/Contents/Resources/ExamProctor.ico"
+
+  echo "=== [4/7] Compiling examproctor-daemon (LaunchDaemon helper) ==="
+  "$PYTHON_BIN" -m nuitka \
+    --standalone \
+    --include-module=logging_setup \
+    --include-module=proctor_agent \
+    --include-module=proctor_agent_posix \
+    --include-module=certifi \
+    --include-package=psutil \
+    --noinclude-data-files="*.debug.*" \
+    --output-dir="$DAEMON_STAGE" \
+    --output-filename="examproctor-daemon" \
+    "$REPO_ROOT/client_agent/posix_daemon.py"
+
+  DAEMON_BIN="$DAEMON_STAGE/posix_daemon.dist/examproctor-daemon"
+  if [ ! -f "$DAEMON_BIN" ]; then
+    echo "::error::examproctor-daemon missing at $DAEMON_BIN"
+    exit 1
+  fi
+  mkdir -p "$APP_STAGE/Contents/Helpers/daemon"
+  cp -R "$DAEMON_STAGE/posix_daemon.dist/"* "$APP_STAGE/Contents/Helpers/daemon/"
+  chmod +x "$APP_STAGE/Contents/Helpers/daemon/examproctor-daemon"
+
+  echo "=== [5/7] Patching Student Info.plist, LaunchDaemon & signing ==="
+  PLIST_PATH="$APP_STAGE/Contents/Info.plist"
+  plist_set "$PLIST_PATH" "CFBundleExecutable" string "ExamProctor"
+  plist_set "$PLIST_PATH" "CFBundleName" string "ExamProctor"
+  plist_set "$PLIST_PATH" "CFBundleDisplayName" string "ExamProctor"
+  plist_set "$PLIST_PATH" "CFBundleIdentifier" string "in.universalai.examproctor"
+  plist_set "$PLIST_PATH" "CFBundleShortVersionString" string "$VERSION"
+  plist_set "$PLIST_PATH" "CFBundleVersion" string "$VERSION"
+  plist_set "$PLIST_PATH" "LSMinimumSystemVersion" string "12.0"
+  plist_set "$PLIST_PATH" "NSHighResolutionCapable" bool "true"
+  plist_set "$PLIST_PATH" "NSCameraUsageDescription" string "ExamProctor requires camera access for continuous identity proctoring during live exams."
+  plist_set "$PLIST_PATH" "NSMicrophoneUsageDescription" string "ExamProctor monitors microphone audio during proctored sessions."
+  plist_set "$PLIST_PATH" "NSAppleEventsUsageDescription" string "ExamProctor requires permission to enforce single-window lockdown."
+  plist_set "$PLIST_PATH" "NSLocalNetworkUsageDescription" string "ExamProctor connects to institutional examination servers on your LAN."
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$PLIST_PATH" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string ExamProctor Protocol" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string examproctor" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Delete :CFBundleDocumentTypes" "$PLIST_PATH" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0 dict" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeName string ExamProctor Launch Token" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeRole string Viewer" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSHandlerRank string Owner" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 string examproctor" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:0:LSItemContentTypes:0 string in.universalai.examproctor.launch" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Delete :UTExportedTypeDeclarations" "$PLIST_PATH" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0 dict" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeIdentifier string in.universalai.examproctor.launch" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeDescription string ExamProctor Launch File" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeConformsTo array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeConformsTo:0 string public.json" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeConformsTo:1 string public.data" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification dict" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0 string examproctor" "$PLIST_PATH"
+
+  find "$APP_STAGE" -name "QtWebEngineProcess*" | grep -q . || {
+    echo "::error::QtWebEngineProcess missing inside ExamProctor.app!"
+    exit 1
+  }
+
+  cp "$REPO_ROOT/installer/macos/com.examproctor.daemon.plist" "$STAGE_ROOT/Library/LaunchDaemons/com.examproctor.daemon.plist"
+  PKG_SCRIPTS="$WORK_DIR/pkg_scripts_student"
+  mkdir -p "$PKG_SCRIPTS"
+  cp "$REPO_ROOT/installer/macos/scripts/preinstall" "$PKG_SCRIPTS/preinstall"
+  cp "$REPO_ROOT/installer/macos/scripts/postinstall" "$PKG_SCRIPTS/postinstall"
+  chmod +x "$PKG_SCRIPTS/preinstall" "$PKG_SCRIPTS/postinstall"
+
+  sign_app_inside_out "$APP_STAGE" "${CODESIGN_IDENTITY:-}"
+
+  if [ "$ARCH" = "$HOST_ARCH" ]; then
+    echo "Running Student & Daemon --self-check ..."
+    "$APP_STAGE/Contents/MacOS/ExamProctor" --self-check
+    "$APP_STAGE/Contents/Helpers/daemon/examproctor-daemon" --self-check
+  fi
+
+  COMPONENT_PKG="$WORK_DIR/ExamProctor-component.pkg"
+  FINAL_PKG="$OUT_DIR/ExamProctor-${VERSION}-${ARCH}.pkg"
+  FINAL_DMG="$OUT_DIR/ExamProctor-${VERSION}-${ARCH}.dmg"
+
+  pkgbuild \
+    --root "$STAGE_ROOT" \
+    --component-plist "$REPO_ROOT/installer/macos/component-student.plist" \
+    --scripts "$PKG_SCRIPTS" \
+    --identifier "in.universalai.examproctor" \
+    --version "$VERSION" \
+    --install-location "/" \
+    "$COMPONENT_PKG"
+
+  if [ -n "${INSTALLER_SIGN_IDENTITY:-}" ]; then
+    productbuild --package "$COMPONENT_PKG" --sign "$INSTALLER_SIGN_IDENTITY" "$FINAL_PKG"
+  else
+    productbuild --package "$COMPONENT_PKG" "$FINAL_PKG"
+  fi
+
+  # Student DMG wraps ONLY the .pkg installer + instructions (prevent bypassing LaunchDaemon)
+  DMG_STAGE="$WORK_DIR/dmg_stage_student"
+  mkdir -p "$DMG_STAGE"
+  cp "$FINAL_PKG" "$DMG_STAGE/"
+  cat > "$DMG_STAGE/Install ExamProctor.txt" <<TXT
+Double-click ExamProctor-${VERSION}-${ARCH}.pkg inside this disk image to install ExamProctor and its crash-recovery service.
+On macOS Gatekeeper warnings, Control-click the .pkg -> Open, or enable Open Anyway in System Settings -> Privacy & Security.
+TXT
+  hdiutil create -volname "ExamProctor $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$FINAL_DMG"
+  [ -n "${CODESIGN_IDENTITY:-}" ] && codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$FINAL_DMG"
+  notarize_and_staple "$FINAL_PKG"
+  notarize_and_staple "$FINAL_DMG"
+fi
+
+# ==============================================================================
+# FACULTY APP (.dmg + .pkg, zero exam lockdown / zero daemon)
+# ==============================================================================
+if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
+  echo "=== [6/7] Compiling Faculty ExamProctor Faculty.app ==="
+  FAC_STAGE="$WORK_DIR/pkg_root_faculty"
+  FAC_APP="$FAC_STAGE/Applications/ExamProctor Faculty.app"
+  mkdir -p "$FAC_STAGE/Applications"
+
+  write_build_config "faculty" "Faculty"
+  "$PYTHON_BIN" -m nuitka \
+    --standalone \
+    --macos-create-app-bundle \
+    --macos-app-name="ExamProctor Faculty" \
+    --macos-signed-app-name="in.universalai.examproctor.faculty" \
+    --macos-app-icon="$ICON_DIR/ExamProctor.icns" \
+    --enable-plugin=pyside6 \
+    --include-qt-plugins=sensible \
+    --include-module=web_shell \
+    --include-module=logging_setup \
+    --include-module=_build_config \
+    --include-module=PySide6.QtWebChannel \
+    --include-module=PySide6.QtNetwork \
+    --include-module=certifi \
+    --include-package=psutil \
+    --noinclude-data-files="*.debug.*" \
+    --output-dir="$WORK_DIR/nuitka_faculty" \
+    --output-filename="ExamProctor Faculty" \
+    "$REPO_ROOT/client_agent/app_main.py"
+
+  BUILT_FAC="$(find "$WORK_DIR/nuitka_faculty" -maxdepth 2 -name "*.app" -type d | head -n1)"
+  if [ -z "$BUILT_FAC" ] || [ ! -d "$BUILT_FAC" ]; then
+    echo "::error::ExamProctor Faculty.app not produced by Nuitka"
+    exit 1
+  fi
+  cp -R "$BUILT_FAC" "$FAC_APP"
+  if [ ! -f "$FAC_APP/Contents/MacOS/ExamProctor Faculty" ] && [ -f "$FAC_APP/Contents/MacOS/app_main" ]; then
+    mv "$FAC_APP/Contents/MacOS/app_main" "$FAC_APP/Contents/MacOS/ExamProctor Faculty"
+  fi
+  prune_locales "$FAC_APP"
+  mkdir -p "$FAC_APP/Contents/Resources"
+  cp -f "$ICON_DIR/ExamProctor.png" "$FAC_APP/Contents/Resources/ExamProctor.png"
+  cp -f "$ICON_DIR/ExamProctor.ico" "$FAC_APP/Contents/Resources/ExamProctor.ico"
+
+  FPLIST="$FAC_APP/Contents/Info.plist"
+  plist_set "$FPLIST" "CFBundleExecutable" string "ExamProctor Faculty"
+  plist_set "$FPLIST" "CFBundleName" string "ExamProctor Faculty"
+  plist_set "$FPLIST" "CFBundleDisplayName" string "ExamProctor Faculty"
+  plist_set "$FPLIST" "CFBundleIdentifier" string "in.universalai.examproctor.faculty"
+  plist_set "$FPLIST" "CFBundleShortVersionString" string "$VERSION"
+  plist_set "$FPLIST" "CFBundleVersion" string "$VERSION"
+  plist_set "$FPLIST" "LSMinimumSystemVersion" string "12.0"
+  plist_set "$FPLIST" "NSHighResolutionCapable" bool "true"
+  plist_set "$FPLIST" "NSLocalNetworkUsageDescription" string "ExamProctor Faculty connects to institutional examination servers on your LAN."
+
+  find "$FAC_APP" -name "QtWebEngineProcess*" | grep -q . || {
+    echo "::error::QtWebEngineProcess missing inside ExamProctor Faculty.app!"
+    exit 1
+  }
+
+  FAC_SCRIPTS="$WORK_DIR/pkg_scripts_faculty"
+  mkdir -p "$FAC_SCRIPTS"
+  cp "$REPO_ROOT/installer/macos/scripts/faculty-postinstall" "$FAC_SCRIPTS/postinstall"
+  chmod +x "$FAC_SCRIPTS/postinstall"
+
+  sign_app_inside_out "$FAC_APP" "${CODESIGN_IDENTITY:-}"
+
+  if [ "$ARCH" = "$HOST_ARCH" ]; then
+    echo "Running Faculty --self-check ..."
+    "$FAC_APP/Contents/MacOS/ExamProctor Faculty" --faculty --self-check
+  fi
+
+  FAC_COMP_PKG="$WORK_DIR/ExamProctorFaculty-component.pkg"
+  FAC_PKG="$OUT_DIR/ExamProctorFaculty-${VERSION}-${ARCH}.pkg"
+  FAC_DMG="$OUT_DIR/ExamProctorFaculty-${VERSION}-${ARCH}.dmg"
+
+  pkgbuild \
+    --root "$FAC_STAGE" \
+    --component-plist "$REPO_ROOT/installer/macos/component-faculty.plist" \
+    --scripts "$FAC_SCRIPTS" \
+    --identifier "in.universalai.examproctor.faculty" \
+    --version "$VERSION" \
+    --install-location "/" \
+    "$FAC_COMP_PKG"
+
+  if [ -n "${INSTALLER_SIGN_IDENTITY:-}" ]; then
+    productbuild --package "$FAC_COMP_PKG" --sign "$INSTALLER_SIGN_IDENTITY" "$FAC_PKG"
+  else
+    productbuild --package "$FAC_COMP_PKG" "$FAC_PKG"
+  fi
+
+  FAC_DMG_STAGE="$WORK_DIR/dmg_stage_faculty"
+  mkdir -p "$FAC_DMG_STAGE"
+  cp -R "$FAC_APP" "$FAC_DMG_STAGE/"
+  ln -sf /Applications "$FAC_DMG_STAGE/Applications"
+  hdiutil create -volname "ExamProctor Faculty $VERSION" -srcfolder "$FAC_DMG_STAGE" -ov -format UDZO "$FAC_DMG"
+  [ -n "${CODESIGN_IDENTITY:-}" ] && codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$FAC_DMG"
+  notarize_and_staple "$FAC_PKG"
+  notarize_and_staple "$FAC_DMG"
+fi
+
+echo "=== [7/7] SUCCESS! macOS artifacts ready in $OUT_DIR ==="
+ls -lh "$OUT_DIR"

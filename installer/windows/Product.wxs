@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="ExamProctor"
+           Manufacturer="Universal Ai University"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="B947E4D1-82C4-4C93-9B27-A14E209C5F12"
+           Scope="perMachine"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="ExamProctor Secure Examination Desktop &amp; Recovery Service"
+                        Manufacturer="Universal Ai University" />
+
+    <MajorUpgrade AllowDowngrades="yes"
+                  Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ExamProctor.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ExamProctor.ico" />
+    <Property Id="ARPCOMMENTS" Value="ExamProctor Secure Examination Desktop Runtime" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="CREATE_DESKTOP_SHORTCUT" Value="1" Secure="yes" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="PERM_DESC_1" Value="Program Files and Exam Folder Permission (Admin UAC Required): Allow installing ExamProctor into Windows Program Files, registering examproctor:// links, and running ExamProctorService for recovery." />
+    <Property Id="PERM_DESC_2" Value="Camera, Microphone, and Exam Security Controls: Allow webcam verification snapshots, slot-enabled audio checks, and exam-only lockdown of external apps, multi-finger trackpad gestures, extra monitors, and paste shortcuts." />
+    <Property Id="PERM_DESC_3" Value="University Server Network and Auto-Restore: Allow Windows Firewall access to your university exam server and automatic restoration of all workstation defaults on exam submit or uninstall." />
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="SavedInstallDir" Root="HKLM" Key="SOFTWARE\ExamProctor" Name="InstallDir" Type="directory" />
+    </Property>
+    <?if $(var.DefaultServerUrl) != "" ?>
+    <Property Id="SERVER_URL" Value="$(var.DefaultServerUrl)" Secure="yes" />
+    <?else?>
+    <Property Id="SERVER_URL" Secure="yes" />
+    <?endif?>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+    <UIRef Id="ExamProctorCustomUI" />
+
+    <!-- Ensure any running kiosk shell and WebEngine child processes exit cleanly before uninstall/upgrade -->
+    <util:CloseApplication Id="CloseExamProctorApp"
+                           Target="ExamProctor.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+    <util:CloseApplication Id="CloseQtWebEngineProc"
+                           Target="QtWebEngineProcess.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <CustomAction Id="RestoreWorkstationOnUninstall"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[INSTALLFOLDER]ExamProctorService.exe&quot; --uninstall-restore"
+                  Execute="deferred"
+                  Impersonate="no"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RestoreWorkstationOnUninstall"
+              After="StopServices"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ExamProctor" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="EXAMPROCTORDATA" Name="ExamProctor" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="ExamProctor Desktop &amp; Recovery Service" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="AppBinaries" />
+      <ComponentGroupRef Id="HarvestedRuntime" />
+      <ComponentRef Id="ProgramDataCleanupCmp" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+    </Feature>
+
+    <ComponentGroup Id="AppBinaries" Directory="INSTALLFOLDER">
+      <!-- Primary ExamProctor Desktop & Embedded Kiosk Executable -->
+      <Component Id="ExamProctorExeCmp" Guid="3A1895E2-5F04-4A6A-B7F9-7F02E4A84D11">
+        <File Id="ExamProctorExeFile"
+              Source="$(var.StageDir)\ExamProctor.exe"
+              KeyPath="yes" />
+
+        <!-- Register examproctor:// custom URL protocol -->
+        <RegistryKey Root="HKCR" Key="examproctor">
+          <RegistryValue Type="string" Value="URL:ExamProctor Protocol" />
+          <RegistryValue Name="URL Protocol" Type="string" Value="" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]ExamProctor.exe,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ExamProctor.exe&quot; --launch-uri &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <!-- Register .examproctor signed launch file association -->
+        <RegistryKey Root="HKCR" Key=".examproctor">
+          <RegistryValue Type="string" Value="ExamProctor.LaunchFile" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="ExamProctor.LaunchFile">
+          <RegistryValue Type="string" Value="ExamProctor Launch Ticket" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]ExamProctor.exe,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open\command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]ExamProctor.exe&quot; --launch-file &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <!-- Persist optional admin-configured default Exam Server URL under HKLM -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\ExamProctor">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER_URL]" />
+        </RegistryKey>
+      </Component>
+
+      <!-- Privileged LocalSystem Recovery & Policy Service -->
+      <Component Id="ExamProctorServiceCmp" Guid="8E51B793-C0D8-4661-9A3B-5C8C7E20B124">
+        <File Id="ExamProctorServiceExeFile"
+              Source="$(var.StageDir)\ExamProctorService.exe"
+              KeyPath="yes" />
+        <ServiceInstall Id="ExamProctorServiceInstall"
+                        Type="ownProcess"
+                        Name="ExamProctorService"
+                        DisplayName="ExamProctor Recovery &amp; Policy Service"
+                        Description="Enforces workstation integrity during live examinations and guarantees automatic crash/reboot recovery."
+                        Start="auto"
+                        Account="LocalSystem"
+                        ErrorControl="normal"
+                        Vital="yes" />
+        <ServiceControl Id="ExamProctorServiceCtrl"
+                        Name="ExamProctorService"
+                        Start="install"
+                        Stop="both"
+                        Remove="uninstall"
+                        Wait="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Harvest all Nuitka standalone runtime DLLs, QtWebEngineProcess.exe, icudtl.dat, *.pak, and locales/ -->
+    <ComponentGroup Id="HarvestedRuntime" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**">
+        <Exclude Files="$(var.StageDir)\ExamProctor.exe" />
+        <Exclude Files="$(var.StageDir)\ExamProctorService.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Component Id="ProgramDataCleanupCmp" Directory="EXAMPROCTORDATA" Guid="A914E2D1-1D20-4813-AE42-814C99A4E501">
+      <util:RemoveFolderEx Property="EXAMPROCTORDATA" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\UniversalAiUniversity\ExamProctor" Name="ProgramDataClean" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Guid="C2B8E10F-6640-4813-AE72-4D9E610C99B3" Condition="CREATE_DESKTOP_SHORTCUT = 1">
+      <Shortcut Id="DesktopLaunchShortcut"
+                Name="ExamProctor"
+                Description="Open ExamProctor Student Examination Portal"
+                Target="[INSTALLFOLDER]ExamProctor.exe"
+                WorkingDirectory="INSTALLFOLDER"
+                Advertise="no"
+                Icon="ExamProctor.ico" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\UniversalAiUniversity\ExamProctor" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+  </Package>
+</Wix>

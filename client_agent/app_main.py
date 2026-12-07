@@ -1,0 +1,872 @@
+"""
+===============================================================================
+EXAMPROCTOR — UNIFIED DESKTOP APPLICATION ENTRYPOINT (`ExamProctor.exe` / `.app`)
+===============================================================================
+Zero-script native entrypoint supporting:
+  1. `examproctor://launch?ticket=<60s_token>&server=<encoded_url>`
+  2. `examproctor://restore` or `--restore`
+  3. `--launch-file <session.examproctor>` (or positional `.examproctor` file)
+  4. Desktop / Dock shortcut launch -> opens Student Exam Portal (`/`) in
+     `web_shell.launch_kiosk_shell(..., kiosk_locked=False)`.
+
+Confidentiality invariants:
+  - Initializes headless rotating logs & scrubs injection env/argv BEFORE Qt.
+  - Exchanges short-lived tickets over TLS via `POST /api/agent/exchange-ticket`;
+    `agent_key` and `kiosk_bootstrap_token` reside strictly in volatile RAM
+    (never written to disk, Registry, env vars, or CLI process arguments).
+  - Communicates privileged lock/recovery state only with the OS Daemon over
+    caller-verified IPC (`ExamProctorService` Named Pipe / POSIX Unix Socket).
+===============================================================================
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import sys
+from typing import Any, Dict, Optional, Sequence
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
+import urllib.request
+
+try:
+    from .logging_setup import configure_headless_logging, get_logger, scrub_runtime_env
+    from . import web_shell
+except Exception:
+    try:
+        from logging_setup import configure_headless_logging, get_logger, scrub_runtime_env  # type: ignore[no-redef]
+        import web_shell  # type: ignore[no-redef]
+    except Exception:  # pragma: no cover
+        import logging
+
+        def scrub_runtime_env() -> None:
+            pass
+
+        def configure_headless_logging(*args, **kwargs) -> Path:  # type: ignore[misc]
+            return Path("agent.log")
+
+        def get_logger(name: str = "examproctor.app"):
+            return logging.getLogger(name)
+
+        web_shell = None  # type: ignore[assignment]
+
+
+_LOG = get_logger("app_main")
+
+DEFAULT_SERVER_URL = "http://10.0.29.58:8473"
+
+
+@dataclass
+class LaunchIntent:
+    action: str  # "portal" | "faculty" | "launch" | "restore"
+    server_url: str = ""
+    ticket: str = ""
+    launch_file: str = ""
+    app_role: str = "student"  # "student" | "faculty"
+
+
+def _default_app_role() -> str:
+    try:
+        exe_low = Path(sys.executable).name.lower()
+        if "faculty" in exe_low:
+            return "faculty"
+    except Exception:
+        pass
+    try:
+        import _build_config  # type: ignore
+
+        role = str(getattr(_build_config, "APP_ROLE", "student") or "student").strip().lower()
+        if role == "faculty":
+            return "faculty"
+    except Exception:
+        pass
+    return "student"
+
+
+def _normalize_server_url(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    if not val.startswith(("http://", "https://")):
+        host_part = val.split("/", 1)[0]
+        host_only = host_part.split(":", 1)[0].lower()
+        is_lan_or_ip = (
+            host_only == "localhost"
+            or host_only.startswith(("127.", "192.168.", "10.", "172."))
+            or (":" in host_part and host_part.rsplit(":", 1)[-1].isdigit())
+            or host_only.replace(".", "").isdigit()
+        )
+        val = ("http://" if is_lan_or_ip else "https://") + val
+    return val.rstrip("/")
+
+
+def _resolved_role(app_role: str = "") -> str:
+    r = (app_role or "").strip().lower()
+    if r == "faculty":
+        return "faculty"
+    if r == "student":
+        return "student"
+    return _default_app_role()
+
+
+def _default_prefs_path(app_role: str = "") -> Path:
+    is_fac = _resolved_role(app_role) == "faculty"
+    app_dir = "ExamProctorFaculty" if is_fac else "ExamProctor"
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        import tempfile
+
+        return Path(tempfile.gettempdir()) / "examproctor_pytest_prefs" / app_dir / "prefs.json"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        return base / app_dir / "prefs.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / app_dir / "prefs.json"
+    return Path.home() / ".config" / ("examproctor-faculty" if is_fac else "examproctor") / "prefs.json"
+
+
+def _load_installed_system_server_url(app_role: str = "") -> str:
+    """Read optional admin/installer-provisioned server URL (HKLM Registry or POSIX config)."""
+    is_fac = _resolved_role(app_role) == "faculty"
+    reg_key = r"SOFTWARE\ExamProctorFaculty" if is_fac else r"SOFTWARE\ExamProctor"
+    app_dir = "ExamProctorFaculty" if is_fac else "ExamProctor"
+    if os.name == "nt":
+        try:
+            import winreg  # type: ignore
+
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    with winreg.OpenKey(hive, reg_key) as k:
+                        val, _ = winreg.QueryValueEx(k, "ServerUrl")
+                        norm = _normalize_server_url(str(val or ""))
+                        if norm:
+                            return norm
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    else:
+        cfg_path = (
+            Path(f"/Library/Application Support/{app_dir}/config.json")
+            if sys.platform == "darwin"
+            else Path(f"/etc/{'examproctor-faculty' if is_fac else 'examproctor'}/config.json")
+        )
+        try:
+            if cfg_path.is_file():
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                norm = _normalize_server_url(str(data.get("server_url") or ""))
+                if norm:
+                    return norm
+        except Exception:
+            pass
+    try:
+        import _build_config  # type: ignore
+
+        return _normalize_server_url(str(getattr(_build_config, "DEFAULT_SERVER_URL", "") or ""))
+    except Exception:
+        return ""
+
+
+def _read_prefs(app_role: str = "") -> Dict[str, Any]:
+    try:
+        role = _resolved_role(app_role)
+        p = _default_prefs_path("faculty") if role == "faculty" else _default_prefs_path()
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _write_prefs(patch: Dict[str, Any], app_role: str = "") -> None:
+    try:
+        role = _resolved_role(app_role)
+        p = _default_prefs_path("faculty") if role == "faculty" else _default_prefs_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        cur = _read_prefs(role)
+        cur.update(patch)
+        p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def load_saved_server_url(app_role: str = "") -> str:
+    env_url = _normalize_server_url(os.environ.get("EXAMPROCTOR_DEFAULT_SERVER", ""))
+    if env_url:
+        return env_url
+    data = _read_prefs(app_role)
+    norm = _normalize_server_url(str(data.get("server_url") or ""))
+    if norm:
+        return norm
+    role = _resolved_role(app_role)
+    sys_url = _load_installed_system_server_url("faculty") if role == "faculty" else _load_installed_system_server_url()
+    if sys_url:
+        return sys_url
+    return DEFAULT_SERVER_URL
+
+
+def save_server_url(server_url: str, app_role: str = "") -> None:
+    clean = _normalize_server_url(server_url)
+    if not clean:
+        return
+    # Stores ONLY non-secret server base URL & UI shortcut prefs (never passwords, keys, or tokens)
+    _write_prefs({"server_url": clean}, app_role=app_role)
+
+
+def _branding_icon_path(app_role: str = "student") -> Path:
+    role = "faculty" if app_role == "faculty" else "student"
+    base_prefs = _default_prefs_path(role)
+    return base_prefs.parent / f"branding_{role}.ico"
+
+
+def load_cached_branding_icon(app_role: str = "student") -> str:
+    p = _branding_icon_path(app_role)
+    if p.is_file():
+        return str(p)
+    exe_dir = Path(sys.executable).resolve().parent
+    res_dir = exe_dir.parent / "Resources"
+    root_dir = Path(__file__).resolve().parent.parent
+    cands = [
+        exe_dir / "installer" / "assets" / "ExamProctor.ico",
+        exe_dir / "ExamProctor.ico",
+        exe_dir / "ExamProctor.png",
+        res_dir / "ExamProctor.ico",
+        res_dir / "ExamProctor.png",
+        root_dir / "installer" / "assets" / "ExamProctor.ico",
+        root_dir / "installer" / "assets" / "ExamProctor.png",
+    ]
+    for cand in cands:
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def cleanup_duplicate_windows_shortcuts(app_role: str = "student") -> None:
+    """Ensure only the single MSI-installed Desktop shortcut exists (prevent duplicate/broken links)."""
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        user_desktop = Path(os.environ.get("USERPROFILE") or Path.home()) / "Desktop"
+        public_desktop = Path(os.environ.get("PUBLIC") or r"C:\Users\Public") / "Desktop"
+        primary_name = "ExamProctor Faculty.lnk" if app_role == "faculty" else "ExamProctor.lnk"
+
+        # If Public Desktop has the MSI-installed shortcut, delete any duplicate in User Desktop
+        if (public_desktop / primary_name).is_file():
+            dup = user_desktop / primary_name
+            if dup.is_file():
+                try:
+                    dup.unlink()
+                except OSError:
+                    pass
+
+        # Clean up legacy or duplicate shortcuts left by earlier prototypes
+        stale_names = (
+            "Universal Ai University.lnk",
+            "UAI Exam.lnk",
+            "UAI Lab Examinations.lnk",
+            "Restore Workstation.lnk",
+            "Restore Workstation (ExamProctor Recovery).lnk",
+            "ExamProctor Restore.lnk",
+        )
+        for root_dir in (user_desktop, public_desktop):
+            for sname in stale_names:
+                cand = root_dir / sname
+                if cand.is_file():
+                    try:
+                        cand.unlink()
+                    except OSError:
+                        pass
+    except Exception as exc:
+        _LOG.debug("Desktop shortcut deduplication skipped: %s", exc)
+
+
+def sync_branding_and_shortcut(server_url: str, app_role: str = "student") -> str:
+    """Use the official bundled university logo .ico and ensure zero duplicate Desktop shortcuts."""
+    role = "faculty" if app_role == "faculty" else "student"
+    cleanup_duplicate_windows_shortcuts(role)
+    icon_str = load_cached_branding_icon(role)
+    if icon_str:
+        return icon_str
+
+    # Fallback: cache bundled PNG/logo or server branding icon if no bundled .ico was found
+    icon_dest = _branding_icon_path(role)
+    try:
+        req = urllib.request.Request(f"{server_url.rstrip('/')}/api/public/branding", method="GET")
+        with urllib.request.urlopen(req, timeout=4, context=_ssl_context()) as resp:
+            branding = json.loads(resp.read().decode("utf-8"))
+        logo_url = str((branding or {}).get("logo_url") or "").strip()
+        if logo_url:
+            img_bytes = _decode_logo_bytes(server_url, logo_url)
+            if img_bytes and web_shell is not None:
+                web_shell.build_ico_from_image_bytes(img_bytes, icon_dest)
+    except Exception:
+        pass
+    return str(icon_dest) if icon_dest.is_file() else ""
+
+
+def _decode_logo_bytes(server_url: str, logo_url: str) -> Optional[bytes]:
+    raw = (logo_url or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("data:"):
+        try:
+            header, b64_part = raw.split(",", 1)
+            if ";base64" in header.lower():
+                return base64.b64decode(b64_part)
+        except Exception:
+            return None
+        return None
+    target_url = urljoin(server_url.rstrip("/") + "/", raw)
+    try:
+        req = urllib.request.Request(target_url, method="GET")
+        with urllib.request.urlopen(req, timeout=5, context=_ssl_context()) as resp:
+            data = resp.read(2 * 1024 * 1024)
+            return data if data else None
+    except Exception:
+        return None
+
+
+def parse_examproctor_uri(uri: str) -> LaunchIntent:
+    raw = (uri or "").strip()
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() != "examproctor":
+        raise ValueError(f"Unsupported URI scheme: {parsed.scheme!r}")
+    action = (parsed.netloc or parsed.path.lstrip("/") or "").lower()
+    qs = parse_qs(parsed.query)
+    if action == "restore":
+        return LaunchIntent(action="restore")
+    if action in ("launch", "start", ""):
+        ticket = (qs.get("ticket") or [""])[0].strip()
+        server = _normalize_server_url((qs.get("server") or [""])[0])
+        if ticket and server:
+            return LaunchIntent(action="launch", server_url=server, ticket=ticket)
+        return LaunchIntent(action="portal", server_url=server or load_saved_server_url())
+    raise ValueError(f"Unknown examproctor URI action: {action!r}")
+
+
+def parse_launch_intent(argv: Sequence[str]) -> LaunchIntent:
+    default_role = _default_app_role()
+    parser = argparse.ArgumentParser(prog="ExamProctor", add_help=False)
+    parser.add_argument("--launch-uri", default="")
+    parser.add_argument("--launch-file", default="")
+    parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--server", default="")
+    parser.add_argument("--portal", action="store_true")
+    parser.add_argument("--faculty", action="store_true")
+    parser.add_argument("--self-check", action="store_true")
+    parser.add_argument("--software-gpu", action="store_true")
+    ns, rest = parser.parse_known_args(list(argv))
+
+    if ns.software_gpu:
+        os.environ["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+
+    role = "faculty" if ns.faculty else default_role
+    if ns.self_check:
+        return LaunchIntent(action="self-check", app_role=role)
+    if ns.restore:
+        if role == "faculty":
+            return LaunchIntent(action="faculty", server_url=load_saved_server_url("faculty"), app_role="faculty")
+        return LaunchIntent(action="restore", app_role="student")
+
+    uri_arg = (ns.launch_uri or "").strip()
+    if not uri_arg:
+        for tok in rest:
+            if tok.lower().startswith("examproctor://"):
+                uri_arg = tok
+                break
+    if uri_arg and role != "faculty":
+        return parse_examproctor_uri(uri_arg)
+
+    lfile = (ns.launch_file or "").strip()
+    if not lfile:
+        for tok in rest:
+            if tok.lower().endswith(".examproctor") and os.path.isfile(tok):
+                lfile = tok
+                break
+    if lfile and role != "faculty":
+        data = json.loads(Path(lfile).read_text(encoding="utf-8"))
+        return LaunchIntent(
+            action="launch",
+            server_url=_normalize_server_url(str(data.get("server_url") or "")),
+            ticket=str(data.get("ticket") or "").strip(),
+            launch_file=lfile,
+            app_role="student",
+        )
+
+    srv = _normalize_server_url(ns.server) or (
+        load_saved_server_url("faculty") if role == "faculty" else load_saved_server_url()
+    )
+    return LaunchIntent(
+        action="faculty" if role == "faculty" else "portal",
+        server_url=srv,
+        app_role=role,
+    )
+
+
+def run_self_check(app_role: str = "student") -> int:
+    """Non-destructive verification of bundled role config, TLS CA, and QtWebEngine assets."""
+    role = _resolved_role(app_role)
+    import certifi  # type: ignore
+
+    ca = Path(certifi.where())
+    if not ca.is_file():
+        raise RuntimeError(f"Missing certifi CA bundle at {ca}")
+    if web_shell is None:
+        raise RuntimeError("web_shell module unavailable")
+    ok_res, missing_res = web_shell.verify_webengine_resources()
+    if not ok_res:
+        raise RuntimeError(f"Missing QtWebEngine resources: {', '.join(missing_res)}")
+    import PySide6.QtWebEngineWidgets  # noqa: F401
+    import PySide6.QtWebChannel  # noqa: F401
+    from PySide6.QtGui import QImageReader
+
+    fmts = {bytes(f).decode("ascii", "ignore").lower() for f in QImageReader.supportedImageFormats()}
+    if not {"png", "ico"}.issubset(fmts):
+        raise RuntimeError(f"Missing required Qt image formats (png/ico): {sorted(fmts)}")
+    if role == "student" and os.name == "nt":
+        import proctor_agent  # noqa: F401
+        import windows_service  # noqa: F401
+    elif role == "student" and sys.platform == "darwin":
+        import proctor_agent_posix  # noqa: F401
+        import posix_daemon  # noqa: F401
+    _LOG.info("SELF_CHECK_OK role=%s prefs=%s", role, _default_prefs_path(role))
+    return 0
+
+
+def _ssl_context() -> Optional[ssl.SSLContext]:
+    try:
+        import certifi  # type: ignore
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
+
+
+def exchange_launch_ticket(server_url: str, ticket: str, vm_hint: str = "") -> Dict[str, Any]:
+    """Redeem single-use 60s launch ticket for RAM-only session credentials."""
+    clean_srv = _normalize_server_url(server_url)
+    if not clean_srv or not ticket:
+        raise ValueError("Both server_url and ticket are required")
+    body = json.dumps({"ticket": ticket, "vm_hint": vm_hint}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{clean_srv}/api/agent/exchange-ticket",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    ctx = _ssl_context()
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    if not data.get("slot_id") or not data.get("agent_key") or not data.get("roll_number"):
+        raise RuntimeError("Server returned incomplete ticket exchange payload")
+    save_server_url(clean_srv)
+    return data
+
+
+def _posix_lock_metadata(state_dir: str) -> Dict[str, Any]:
+    if os.name == "nt":
+        return {}
+    meta: Dict[str, Any] = {}
+    try:
+        import pwd
+        meta["console_user"] = pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        pass
+    try:
+        import psutil  # type: ignore
+        meta["agent_create_time"] = float(psutil.Process(os.getpid()).create_time())
+    except Exception:
+        pass
+    return meta
+
+
+def send_daemon_command(req: Dict[str, Any]) -> Dict[str, Any]:
+    """Dispatch privileged operation cleanly to the OS daemon."""
+    if os.name == "nt":
+        from windows_service import send_pipe_request  # type: ignore
+        return send_pipe_request(req)
+    from posix_daemon import send_unix_request  # type: ignore
+    return send_unix_request(req)
+
+
+def run_restore_flow() -> int:
+    """Restore OS state via privileged daemon, falling back to local user cleanup."""
+    try:
+        resp = send_daemon_command({"verb": "RESTORE_ALL"})
+        if resp.get("ok"):
+            _LOG.info("Workstation restored cleanly via privileged daemon.")
+            return 0
+    except Exception as exc:
+        _LOG.warning("Privileged daemon restore unavailable (%s); running local fallback.", exc)
+
+    if os.name == "nt":
+        try:
+            import proctor_agent as pa  # type: ignore
+            pa.Watchdog._restore_system_policies("")
+        except Exception as exc:
+            _LOG.error("Local Windows restoration error: %s", exc)
+            return 1
+    else:
+        try:
+            import proctor_agent_posix as pap  # type: ignore
+            return pap.run_policy("restore", "", str(Path.home() / ".uai_exam"))
+        except Exception as exc:
+            _LOG.error("Local POSIX restoration error: %s", exc)
+            return 1
+    return 0
+
+
+def _ensure_explorer_running() -> None:
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        import psutil as _ps_chk  # type: ignore
+
+        has_exp = any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_chk.process_iter(["name"]))
+        if not has_exp:
+            subprocess.Popen(["explorer.exe"])
+    except Exception:
+        pass
+
+
+def run_locked_exam(intent: LaunchIntent) -> int:
+    """Redeem ticket into RAM, arm daemon lock & watchdog, and run hardened QtWebEngine kiosk."""
+    import proctor_agent as pa  # type: ignore
+    vm_hint = ""
+    try:
+        if os.name == "nt":
+            vm_hint = pa.Watchdog._detect_vm()
+        else:
+            import proctor_agent_posix as pap  # type: ignore
+            vm_hint = pap.detect_vm()
+    except Exception:
+        pass
+
+    creds = exchange_launch_ticket(intent.server_url, intent.ticket, vm_hint=vm_hint)
+    srv = _normalize_server_url(str(creds.get("server_url") or intent.server_url))
+    slot_id = str(creds["slot_id"])
+    roll = str(creds["roll_number"])
+    agent_key = str(creds["agent_key"])
+    lab_id = str(creds.get("exam_lab_id") or "")
+    bootstrap_tok = str(creds.get("kiosk_bootstrap_token") or "")
+
+    try:
+        send_daemon_command({"verb": "PRECLEAN_SERVICES"})
+    except Exception as exc:
+        if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
+            raise RuntimeError(f"Privileged ExamProctor daemon unavailable: {exc}") from exc
+
+    watchdog = None
+    state_dir = str(
+        (Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "ExamProctor")
+        if os.name == "nt"
+        else (Path.home() / ".uai_exam")
+    )
+    if os.name == "nt":
+        watchdog = pa.Watchdog(srv, slot_id, roll, agent_key, state_dir)
+    else:
+        import proctor_agent_posix as pap  # type: ignore
+        watchdog = pap.make_watchdog(srv, slot_id, roll, agent_key, state_dir)
+    if getattr(watchdog, "info", None) is not None and isinstance(watchdog.info, dict):
+        watchdog.info["session_epoch"] = int(creds.get("session_epoch") or 0)
+
+    try:
+        send_daemon_command({
+            "verb": "ENTER_EXAM_LOCK",
+            "ticket_proof": intent.ticket[:24],
+            "agent_pid": os.getpid(),
+            "session_id": f"{slot_id}:{roll}",
+            "server_url": srv,
+            "user_state_dir": state_dir,
+            **_posix_lock_metadata(state_dir),
+        })
+    except Exception as exc:
+        if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
+            try:
+                watchdog.stop()
+            except Exception:
+                pass
+            raise RuntimeError(f"Failed to acquire daemon crash-recovery lock: {exc}") from exc
+
+    _ensure_explorer_running()
+
+    query = urlencode({"kiosk": "1", "lab": lab_id, "roll": roll, "bootstrap_token": bootstrap_tok})
+    exam_url = f"{srv}/?{query}"
+
+    def _on_screen_change(count: int, ev_name: str) -> None:
+        if watchdog is not None:
+            try:
+                watchdog.report(ev_name, f"Monitor configuration changed during exam (screens={count})", throttle_s=3)
+            except Exception:
+                pass
+
+    try:
+        return web_shell.launch_kiosk_shell(
+            exam_url,
+            allowed_origin=srv,
+            kiosk_locked=True,
+            app_role="student",
+            icon_path=load_cached_branding_icon("student"),
+            on_screen_change=_on_screen_change,
+            watchdog=watchdog,
+        )
+    finally:
+        if watchdog is not None:
+            try:
+                watchdog.stop()
+            except Exception:
+                pass
+        try:
+            send_daemon_command({"verb": "RESTORE_ALL"})
+        except Exception:
+            pass
+
+
+def create_in_app_exam_controller(default_server_url: str):
+    """Manage single-window transition between unlocked Student Portal and fullscreen Locked Exam."""
+    import threading
+
+    active: Dict[str, Any] = {"watchdog": None, "locked": False}
+    lock = threading.Lock()
+
+    def _can_exit_exam(reason: str = "") -> bool:
+        with lock:
+            wd = active.get("watchdog")
+            was_locked = bool(active.get("locked"))
+        if not was_locked or wd is None:
+            return True
+        if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") == "1":
+            return True
+        # Require server/watchdog confirmation that exam either never left briefing or was submitted/completed/unlocked
+        if getattr(wd, "_clean_exit", False):
+            return True
+        if getattr(wd, "_is_paused", False):
+            return False
+        if getattr(wd, "_exam_started", None) is False:
+            return True
+        st = str(getattr(wd, "_exam_status", "") or "").upper()
+        if st in ("SUBMITTED", "COMPLETED", "REGISTERED", "EVICTED", "EVACUATED", "EXPIRED"):
+            return True
+        if hasattr(wd, "poll_status_now"):
+            try:
+                live_st, live_paused, live_finished = wd.poll_status_now()
+                if live_paused:
+                    return False
+                if live_finished or live_st in ("SUBMITTED", "COMPLETED", "REGISTERED", "EVICTED", "EVACUATED", "EXPIRED"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _exit_exam(reason: str = "finished") -> Dict[str, Any]:
+        with lock:
+            wd = active.get("watchdog")
+            active["watchdog"] = None
+            was_locked = bool(active.get("locked"))
+            active["locked"] = False
+        if wd is not None:
+            try:
+                wd._clean_exit = True
+                wd.stop()
+            except Exception as exc:
+                _LOG.warning("Watchdog stop warning (%s): %s", reason, exc)
+        if was_locked:
+            try:
+                send_daemon_command({"verb": "RESTORE_ALL"})
+            except Exception as exc:
+                if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
+                    _LOG.warning("RESTORE_ALL during in-app unlock (%s): %s", reason, exc)
+        return {"ok": True}
+
+    def _enter_exam(ticket_or_uri: str, hook_bridge: Any = None) -> Dict[str, Any]:
+        import proctor_agent as pa  # type: ignore
+
+        raw = (ticket_or_uri or "").strip()
+        srv = _normalize_server_url(default_server_url)
+        base_parsed = urlparse(srv)
+        ticket = raw
+        if raw.lower().startswith("examproctor://"):
+            parsed_intent = parse_examproctor_uri(raw)
+            ticket = parsed_intent.ticket
+            if parsed_intent.server_url:
+                parsed_srv = urlparse(parsed_intent.server_url)
+                if parsed_srv.hostname not in ("127.0.0.1", "localhost"):
+                    if (parsed_srv.scheme.lower(), parsed_srv.netloc.lower()) != (base_parsed.scheme.lower(), base_parsed.netloc.lower()):
+                        raise ValueError(f"Mismatched launch server origin: {parsed_intent.server_url}")
+
+        if not srv or not ticket:
+            raise ValueError("Invalid launch ticket or server configuration")
+
+        # Tear down any prior watchdog if re-entering cleanly
+        _exit_exam("reenter")
+
+        vm_hint = ""
+        try:
+            if os.name == "nt":
+                vm_hint = pa.Watchdog._detect_vm()
+            else:
+                import proctor_agent_posix as pap  # type: ignore
+                vm_hint = pap.detect_vm()
+        except Exception:
+            pass
+
+        creds = exchange_launch_ticket(srv, ticket, vm_hint=vm_hint)
+        resolved_srv = _normalize_server_url(str(creds.get("server_url") or srv))
+        slot_id = str(creds["slot_id"])
+        roll = str(creds["roll_number"])
+        agent_key = str(creds["agent_key"])
+        lab_id = str(creds.get("exam_lab_id") or "")
+        bootstrap_tok = str(creds.get("kiosk_bootstrap_token") or "")
+
+        try:
+            send_daemon_command({"verb": "PRECLEAN_SERVICES"})
+        except Exception as exc:
+            if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
+                raise RuntimeError(f"Privileged ExamProctor daemon unavailable: {exc}") from exc
+
+        state_dir = str(
+            (Path(os.environ.get("ProgramData") or r"C:\ProgramData") / "ExamProctor")
+            if os.name == "nt"
+            else (Path.home() / ".uai_exam")
+        )
+        if os.name == "nt":
+            wd = pa.Watchdog(resolved_srv, slot_id, roll, agent_key, state_dir)
+        else:
+            import proctor_agent_posix as pap  # type: ignore
+            wd = pap.make_watchdog(resolved_srv, slot_id, roll, agent_key, state_dir)
+        if getattr(wd, "info", None) is not None and isinstance(wd.info, dict):
+            wd.info["session_epoch"] = int(creds.get("session_epoch") or 0)
+
+        try:
+            send_daemon_command({
+                "verb": "ENTER_EXAM_LOCK",
+                "ticket_proof": ticket[:24],
+                "agent_pid": os.getpid(),
+                "session_id": f"{slot_id}:{roll}",
+                "server_url": resolved_srv,
+                "user_state_dir": state_dir,
+                **_posix_lock_metadata(state_dir),
+            })
+        except Exception as exc:
+            try:
+                wd.stop()
+            except Exception:
+                pass
+            if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
+                raise RuntimeError(f"Failed to acquire daemon crash-recovery lock: {exc}") from exc
+
+        _ensure_explorer_running()
+
+        if hook_bridge is not None and hasattr(wd, "set_ui_bridge"):
+            try:
+                wd.set_ui_bridge(hook_bridge)
+            except Exception:
+                pass
+
+        with lock:
+            active["watchdog"] = wd
+            active["locked"] = True
+
+        threading.Thread(
+            target=wd.start,
+            name="examproctor-hook-supervisor",
+            daemon=True,
+        ).start()
+
+        query = urlencode({"kiosk": "1", "lab": lab_id, "roll": roll, "bootstrap_token": bootstrap_tok})
+        return {
+            "ok": True,
+            "query": f"/?{query}",
+            "slot_id": slot_id,
+            "roll_number": roll,
+            "exam_lab_id": lab_id,
+        }
+
+    def _on_screen_change(count: int, ev_name: str) -> None:
+        with lock:
+            wd = active.get("watchdog")
+        if wd is not None:
+            try:
+                wd.report(ev_name, f"Monitor configuration changed during exam (screens={count})", throttle_s=3)
+            except Exception:
+                pass
+
+    return _enter_exam, _exit_exam, _on_screen_change, _can_exit_exam
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    scrub_runtime_env()
+    if web_shell is not None:
+        web_shell.scrub_chromium_env()
+    passed_argv = list(sys.argv[1:] if argv is None else argv)
+    raw_args = web_shell.filter_chromium_argv(["ExamProctor", *passed_argv])[1:] if web_shell else passed_argv
+    intent = parse_launch_intent(raw_args)
+    app_role = intent.app_role or _default_app_role()
+    app_label = "ExamProctor Faculty" if app_role == "faculty" else "ExamProctor"
+    configure_headless_logging(
+        app_name="ExamProctorFaculty" if app_role == "faculty" else "ExamProctor",
+        log_filename="app.log",
+        daemon=False,
+    )
+
+    def _notify_fatal(title: str, exc: Exception) -> int:
+        _LOG.error("%s: %s", title, exc, exc_info=True)
+        if web_shell is not None and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                web_shell.show_error_dialog(title, str(exc), app_title=app_label)
+            except Exception:
+                pass
+        return 1
+
+    try:
+        if intent.action == "self-check":
+            return run_self_check(app_role)
+        if intent.action == "restore":
+            return run_restore_flow()
+        if intent.action == "launch":
+            return run_locked_exam(intent)
+
+        # Default Desktop / Portal / Faculty mode (opens single unified window with predefined URL)
+        srv = intent.server_url or DEFAULT_SERVER_URL
+        if not srv:
+            return 0
+
+        icon_path = sync_branding_and_shortcut(srv, app_role=app_role)
+        portal_url = f"{srv}/faculty" if app_role == "faculty" else f"{srv}/"
+
+        if app_role == "faculty":
+            return web_shell.launch_kiosk_shell(
+                portal_url,
+                allowed_origin=srv,
+                kiosk_locked=False,
+                app_role=app_role,
+                icon_path=icon_path,
+            )
+
+        enter_exam_cb, exit_exam_cb, screen_change_cb, can_exit_cb = create_in_app_exam_controller(srv)
+        try:
+            return web_shell.launch_kiosk_shell(
+                portal_url,
+                allowed_origin=srv,
+                kiosk_locked=False,
+                app_role=app_role,
+                icon_path=icon_path,
+                on_screen_change=screen_change_cb,
+                on_enter_exam=enter_exam_cb,
+                on_exit_exam=exit_exam_cb,
+                on_can_exit_exam=can_exit_cb,
+            )
+        finally:
+            exit_exam_cb("window_closed")
+    except Exception as exc:
+        return _notify_fatal(f"{app_label} Startup Error", exc)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

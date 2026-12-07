@@ -1,0 +1,89 @@
+<WixLocalization Culture="en-us" Language="1033" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="[WixBundleName] Setup" />
+  <String Id="Title" Value="[WixBundleName]" />
+  <String Id="Subtitle" Value="Universal Ai University — Secure Student Examination Runtime" />
+  <String Id="CheckingForUpdatesLabel" Value="Checking for updates" />
+  <String Id="UpdateButton" Value="&amp;Update to v[WixStdBAUpdateAvailable]" />
+  <String Id="InstallVersion" Value="Version [WixBundleVersion]" />
+  <String Id="ConfirmCancelMessage" Value="Are you sure you want to cancel setup?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Updating existing installation..." />
+  <String Id="HelpHeader" Value="Setup Help" />
+  <String Id="HelpText" Value="/install | /repair | /uninstall | /passive | /quiet | /norestart | /log log.txt" />
+  <String Id="HelpCloseButton" Value="&amp;Close" />
+
+  <String Id="PolicyHeader" Value="License Agreement &amp; Privacy Policy" />
+  <String Id="PolicyReadHint" Value="Scroll above to review all terms (Data Governance, Program Files Components &amp; Safeguards), then click Next." />
+  <String Id="PolicyFullSummary" Value="ExamProctor installs into [InstallFolder] and enforces security controls ONLY while you are inside an active examination. It does not inspect personal files, passwords, or private browsing outside exams. Click Back to return and complete installation." />
+
+  <String Id="PermissionsHeader" Value="Required Folder &amp; System Permissions" />
+  <String Id="PermissionsSubheader" Value="All three permissions below must be checked before you can continue:" />
+  <String Id="PermProgramFilesCheckbox" Value="Program Files &amp; Exam Folder Permission (Admin UAC Required): Allow installing ExamProctor into [InstallFolder], registering examproctor:// launch handlers, and running ExamProctorService for crash recovery." />
+  <String Id="PermProctoringCheckbox" Value="Camera, Microphone &amp; Exam Security Controls: Allow webcam verification snapshots, slot-enabled audio checks, and exam-only lockdown of external apps, multi-finger trackpad gestures, extra monitors, and paste shortcuts." />
+  <String Id="PermNetworkRestoreCheckbox" Value="Server Network Access &amp; Auto-Restore: Allow Windows Firewall access to your university exam server and automatic restoration of all system settings upon exam submission or uninstall." />
+  <String Id="PermissionsRequirementHint" Value="You must check all three boxes above — Next will not advance until every box is checked." />
+
+  <String Id="OptionsHeader" Value="Installation Folder &amp; Shortcuts" />
+  <String Id="OptionsLocationLabel" Value="Program Files destination folder (Windows Administrator UAC required to write):" />
+  <String Id="OptionsShortcutsLabel" Value="Shortcut preferences:" />
+  <String Id="OptionsSummaryNote" Value="Setup will install ExamProctor into [InstallFolder], create selected shortcuts, and prompt Windows Administrator (UAC) confirmation before modifying Program Files." />
+  <String Id="OptionsBrowseButton" Value="&amp;Browse..." />
+  <String Id="OptionsOkButton" Value="&amp;OK" />
+  <String Id="OptionsCancelButton" Value="&amp;Cancel" />
+
+  <String Id="ReadyHeader" Value="Confirm &amp; Install [WixBundleName]" />
+  <String Id="ReadySummaryText" Value="All required permissions have been granted:&#10;  • Destination Folder: [InstallFolder] (Admin UAC required)&#10;  • ExamProctor Desktop, ExamProctorService recovery &amp; examproctor:// handler&#10;  • Camera, Microphone, Active-Exam Security &amp; University Server Firewall rule&#10;  • Automatic workstation restoration on exam submit or uninstall&#10;&#10;Accept the agreement below and click Install Now to begin." />
+  <String Id="ReviewPolicyButton" Value="Review &amp;Privacy Policy" />
+
+  <String Id="NextButton" Value="&amp;Next &gt;" />
+  <String Id="BackButton" Value="&lt; &amp;Back" />
+  <String Id="InstallAcceptCheckbox" Value="I accept the End-User License &amp;Agreement, Privacy Policy, and selected permissions." />
+  <String Id="DesktopShortcutCheckbox" Value="Create a &amp;Desktop shortcut (ExamProctor)" />
+  <String Id="StartMenuShortcutCheckbox" Value="Add &amp;Start Menu shortcuts (ExamProctor &amp; Restore Workstation)" />
+  <String Id="InstallOptionsButton" Value="&amp;Options" />
+  <String Id="InstallInstallButton" Value="&amp;Install Now" />
+  <String Id="InstallCancelButton" Value="&amp;Cancel" />
+  <String Id="ProgressHeader" Value="Installing / Updating [WixBundleName]..." />
+  <String Id="ProgressLabel" Value="Status:" />
+  <String Id="OverallProgressPackageText" Value="Preparing files..." />
+  <String Id="ProgressCancelButton" Value="&amp;Cancel" />
+  <String Id="ModifyHeader" Value="Manage [WixBundleName] Installation" />
+  <String Id="ModifyPromptText" Value="Repair missing files or completely uninstall [WixBundleName] and restore all workstation defaults." />
+  <String Id="ModifyRepairButton" Value="&amp;Repair" />
+  <String Id="ModifyUninstallButton" Value="&amp;Uninstall" />
+  <String Id="ModifyCancelButton" Value="&amp;Cancel" />
+  <String Id="SuccessHeader" Value="Setup Completed" />
+  <String Id="SuccessCacheHeader" Value="Cache Completed" />
+  <String Id="SuccessInstallHeader" Value="[WixBundleName] Installed Successfully" />
+  <String Id="SuccessBodyText" Value="[WixBundleName] has been installed into [InstallFolder]. Click Launch to open it now, or Close to exit setup." />
+  <String Id="SuccessUninstallBodyText" Value="[WixBundleName] has been removed and workstation defaults have been restored." />
+  <String Id="SuccessLayoutHeader" Value="Layout Completed" />
+  <String Id="SuccessModifyHeader" Value="Modification Completed" />
+  <String Id="SuccessRepairHeader" Value="Repair Completed Successfully" />
+  <String Id="SuccessUninstallHeader" Value="[WixBundleName] Uninstalled Cleanly" />
+  <String Id="SuccessUnsafeUninstallHeader" Value="[WixBundleName] Uninstalled" />
+  <String Id="SuccessLaunchButton" Value="&amp;Launch" />
+  <String Id="SuccessRestartText" Value="Please restart your computer before running [WixBundleName]." />
+  <String Id="SuccessUninstallRestartText" Value="Please restart your computer to finish removing remaining files." />
+  <String Id="SuccessRestartButton" Value="&amp;Restart" />
+  <String Id="SuccessCloseButton" Value="&amp;Close" />
+  <String Id="FailureHeader" Value="Setup Failed" />
+  <String Id="FailureCacheHeader" Value="Cache Failed" />
+  <String Id="FailureInstallHeader" Value="Installation Failed" />
+  <String Id="FailureLayoutHeader" Value="Layout Failed" />
+  <String Id="FailureModifyHeader" Value="Modification Failed" />
+  <String Id="FailureRepairHeader" Value="Repair Failed" />
+  <String Id="FailureUninstallHeader" Value="Uninstallation Failed" />
+  <String Id="FailureUnsafeUninstallHeader" Value="Uninstallation Failed" />
+  <String Id="FailureHyperlinkLogText" Value="Setup encountered an error. Inspect the &lt;a href=&quot;#&quot;&gt;installer log file&lt;/a&gt; for details." />
+  <String Id="FailureRestartText" Value="Please restart your computer to finish rolling back." />
+  <String Id="FailureRestartButton" Value="&amp;Restart" />
+  <String Id="FailureCloseButton" Value="&amp;Close" />
+  <String Id="FilesInUseTitle" Value="Files In Use" />
+  <String Id="FilesInUseLabel" Value="The following applications are using files that need to be updated:" />
+  <String Id="FilesInUseNetfxCloseRadioButton" Value="Close the &amp;applications." />
+  <String Id="FilesInUseCloseRadioButton" Value="Close the &amp;applications and restart them." />
+  <String Id="FilesInUseDontCloseRadioButton" Value="&amp;Do not close applications." />
+  <String Id="FilesInUseRetryButton" Value="&amp;Retry" />
+  <String Id="FilesInUseIgnoreButton" Value="&amp;Ignore" />
+  <String Id="FilesInUseExitButton" Value="E&amp;xit" />
+</WixLocalization>

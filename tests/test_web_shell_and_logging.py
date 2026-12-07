@@ -1,0 +1,203 @@
+"""
+Unit tests for Phase 1 headless logging (`logging_setup.py`), hardened embedded
+QtWebEngine shell (`web_shell.py`), and process-kill safety upgrades.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT_AGENT_DIR = ROOT / "client_agent"
+if str(CLIENT_AGENT_DIR) not in sys.path:
+    sys.path.insert(0, str(CLIENT_AGENT_DIR))
+
+import logging_setup  # noqa: E402
+import web_shell  # noqa: E402
+import proctor_agent  # noqa: E402
+import proctor_agent_posix  # noqa: E402
+
+
+def test_tee_stream_handles_none_stdio_safely(tmp_path):
+    logger = logging.getLogger("examproctor.test_none_stdio")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    log_file = tmp_path / "headless.log"
+    handler = logging.FileHandler(log_file, encoding="utf-8")
+    logger.addHandler(handler)
+    try:
+        stream = logging_setup._TeeStream(None, logger, logging.INFO)
+        assert stream.isatty() is False
+        assert stream.writable() is True
+        stream.write("First line without console\nSecond ")
+        stream.writelines(["line\n", "no newline"])
+        stream.flush()
+    finally:
+        handler.close()
+        logger.removeHandler(handler)
+
+    text = log_file.read_text(encoding="utf-8")
+    assert "First line without console" in text
+    assert "Second line" in text
+    assert "no newline" in text
+
+
+def test_resolve_log_dir_and_env_scrubbing(monkeypatch):
+    monkeypatch.setenv("QTWEBENGINE_REMOTE_DEBUGGING", "9222")
+    monkeypatch.setenv("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-web-security")
+    logging_setup.scrub_runtime_env()
+    assert "QTWEBENGINE_REMOTE_DEBUGGING" not in os.environ
+    assert "QTWEBENGINE_CHROMIUM_FLAGS" not in os.environ
+
+    resolved = logging_setup.resolve_log_dir("ExamProctor")
+    assert resolved.exists() and resolved.is_dir()
+
+
+def test_web_shell_argv_filtering_and_url_allowlist():
+    cleaned = web_shell.filter_chromium_argv(
+        [
+            "ExamProctor.exe",
+            "--remote-debugging-port=9222",
+            "--remote-debugging-port",
+            "9223",
+            "--load-extension=/tmp/evil",
+            "--disable-web-security",
+            "--server",
+            "https://exam.example.edu",
+        ]
+    )
+    assert cleaned == ["ExamProctor.exe", "--server", "https://exam.example.edu"]
+
+    origin = "https://exam.example.edu:8443"
+    assert web_shell.is_url_allowed("https://exam.example.edu:8443/student", origin) is True
+    assert web_shell.is_url_allowed("wss://exam.example.edu:8443/ws/student", origin) is True
+    assert web_shell.is_url_allowed("blob:https://exam.example.edu:8443/1234", origin) is True
+    assert web_shell.is_url_allowed("data:image/png;base64,AAAA", origin) is True
+    assert web_shell.is_url_allowed("about:blank", origin) is True
+
+    # Loopback aliases match cleanly
+    assert web_shell.is_url_allowed("http://127.0.0.1:8080/api/health", "http://localhost:8080") is True
+    assert web_shell.is_url_allowed("http://localhost:8080/", "http://127.0.0.1:8080") is True
+
+    # External internet & dangerous schemes must be blocked
+    assert web_shell.is_url_allowed("https://chatgpt.com/", origin) is False
+    assert web_shell.is_url_allowed("https://google.com/search?q=bst", origin) is False
+    assert web_shell.is_url_allowed("file:///etc/passwd", origin) is False
+    assert web_shell.is_url_allowed("chrome://settings", origin) is False
+    assert web_shell.is_url_allowed("devtools://devtools/bundled/inspector.html", origin) is False
+    assert web_shell.is_url_allowed("javascript:alert(1)", origin) is False
+
+
+def test_verify_webengine_resources_checks_subprocess_and_pak(tmp_path):
+    ok_missing, missing = web_shell.verify_webengine_resources([tmp_path])
+    assert ok_missing is False
+    assert len(missing) == 3
+
+    proc_name = (
+        "QtWebEngineProcess.exe"
+        if os.name == "nt"
+        else "QtWebEngineProcess.app"
+        if sys.platform == "darwin"
+        else "QtWebEngineProcess"
+    )
+    (tmp_path / proc_name).write_text("", encoding="utf-8")
+    (tmp_path / "icudtl.dat").write_text("", encoding="utf-8")
+    (tmp_path / "qtwebengine_resources.pak").write_text("", encoding="utf-8")
+    ok_present, missing_after = web_shell.verify_webengine_resources([tmp_path])
+    assert ok_present is True
+    assert missing_after == []
+
+
+def test_web_shell_source_enforces_three_mandatory_upgrades():
+    src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    assert "class AgentHookBridge(QObject)" in src
+    assert "threading.Thread" in src and "_start_detached_watchdog" in src
+    assert "class MultiMonitorCurtainManager(QObject)" in src
+    assert "screenAdded.connect" in src and "screenRemoved.connect" in src
+    assert "NoPersistentCookies" in src and "NoCache" in src
+    assert "class HardenedExamPage(QWebEnginePage)" in src
+    assert "def createWindow" in src and "return None" in src
+
+
+def test_process_kill_safety_and_mac_input_monitoring():
+    for critical in ("csrss.exe", "lsass.exe", "winlogon.exe", "services.exe", "svchost.exe", "examproctor.exe"):
+        assert critical in proctor_agent.SYSTEM_PROTECTED_PROCESSES
+        assert proctor_agent.is_blacklisted_process(critical) is False
+
+    # Never invoke blanket `taskkill /F /IM` inside _kill_tree
+    kill_tree_src = (CLIENT_AGENT_DIR / "proctor_agent.py").read_text(encoding="utf-8")
+    assert '_ancestor_pids' in kill_tree_src
+    fn_start = kill_tree_src.index("def _kill_tree(")
+    fn_end = kill_tree_src.index("def _stop_remote_services(", fn_start)
+    kill_tree_body = kill_tree_src[fn_start:fn_end]
+    assert '"/IM"' not in kill_tree_body
+
+    # Ancestor PIDs cannot be killed via _kill_tree
+    fake_procs = [(10, 1, "init.exe"), (os.getpid(), 10, "python.exe")]
+    assert proctor_agent.Watchdog._kill_tree(10, fake_procs) is False
+    assert proctor_agent.Watchdog._kill_tree(os.getpid(), fake_procs) is False
+
+    # POSIX compositor & ExamProctor bundle protection
+    for p_crit in ("xorg", "xwayland", "gnome-shell", "mutter", "kwin_x11", "kwin_wayland", "polkitd", "examproctor"):
+        assert p_crit in proctor_agent_posix.PROTECTED
+    assert "in.universalai.examproctor" in proctor_agent_posix._MAC_ALLOWED_REGULAR_BUNDLES
+    assert callable(getattr(proctor_agent_posix.MacEventTap, "input_monitoring_trusted", None))
+
+
+def test_lan_bridge_detection_and_url_normalization():
+    import app_main
+    import socket, threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    assert app_main._normalize_server_url("192.168.137.1:8080") == "http://192.168.137.1:8080"
+    assert app_main._normalize_server_url("localhost:8080/") == "http://localhost:8080"
+    assert app_main._normalize_server_url("exam.university.edu") == "https://exam.university.edu"
+
+    assert web_shell._should_bridge_lan_http("http://localhost:8080") is None
+    assert web_shell._should_bridge_lan_http("http://127.0.0.1:8080") is None
+    assert web_shell._should_bridge_lan_http("https://192.168.137.1:8443") is None
+    assert web_shell._should_bridge_lan_http("http://192.168.137.1:8080") == ("192.168.137.1", 8080)
+
+    class _OkHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"BRIDGE_OK")
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _OkHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    bridge = web_shell._LocalhostTcpBridge("127.0.0.1", srv.server_address[1])
+    try:
+        import urllib.request
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{bridge.port}/", timeout=5) as r:
+            assert r.status == 200
+            assert r.read() == b"BRIDGE_OK"
+    finally:
+        bridge.stop()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_offline_html_and_prefs_pytest_isolation():
+    import app_main
+
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    assert "_expecting_offline_html_load" in ws_src
+    assert 'parsed_nav.scheme.lower() == "data"' in ws_src
+    assert "Change Server" not in ws_src
+    assert "changeServerUrl" not in ws_src
+    assert "prompt_server_url_dialog" not in ws_src
+
+    p_stu = app_main._default_prefs_path("student")
+    p_fac = app_main._default_prefs_path("faculty")
+    assert "examproctor_pytest_prefs" in str(p_stu)
+    assert "examproctor_pytest_prefs" in str(p_fac)
+    assert p_stu != p_fac
+

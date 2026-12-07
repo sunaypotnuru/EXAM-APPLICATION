@@ -1,0 +1,40 @@
+# secrets
+.env
+backend/.env
+server_ca.crt
+# runtime data
+backend/temp/
+backend/*.sqlite3*
+*.sqlite3*
+data/
+_claude_tmp/
+_to_delete/
+logs/
+# python / node
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+.venv_build/
+venv/
+build/
+client_agent/_build_config.py
+frontend/node_modules/
+frontend-react/node_modules/
+*.log
+_backup_*/
+.mcp.json.local
+Claude outputs/
+.agents/
+supabase/
+
+# documentation and utility scripts
+docs/
+scripts/*
+!scripts/build_windows_nuitka.ps1
+!scripts/build_macos_installer.sh
+release-assets/
+screenshots/
+markdown_files/
+.worktrees/

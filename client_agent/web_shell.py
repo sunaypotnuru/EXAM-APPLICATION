@@ -1,0 +1,2225 @@
+"""
+===============================================================================
+EXAMPROCTOR — HARDENED PYSIDE6 / QTWEBENGINE KIOSK BROWSER SHELL
+===============================================================================
+Zero-Chrome embedded Chromium examination shell implementing:
+  1. Pre-QApplication environment & argv scrubbing (blocks remote debugging,
+     arbitrary Chromium flags, LD_PRELOAD, DYLD_INSERT_LIBRARIES, PYTHONPATH).
+  2. Explicit verification of bundled QtWebEngine artifacts (`QtWebEngineProcess`,
+     `icudtl.dat`, `qtwebengine_resources*.pak`, `locales/`).
+  3. Ephemeral off-the-record `QWebEngineProfile` (memory-only cookies/cache;
+     zero disk persistence of questions, drafts, or session tokens).
+  4. `QWebEngineUrlRequestInterceptor` blocking all origins outside `server_origin`
+     (allowing `blob:`/`data:` and WS/WSS for Monaco, Web Workers & XTerm).
+  5. Blocked popups (`createWindow -> None`), disabled DevTools, disabled context
+     menus, blocked `Paste`, while preserving `Ctrl+C` (`SIGINT`) in terminals.
+  6. Mandatory Upgrade #1 — Decoupled low-level OS input hook thread bridge
+     (`AgentHookBridge(QObject)` with thread-safe `Signal`s) so `WH_KEYBOARD_LL`
+     / `CGEventTap` `GetMessageW`/`CFRunLoopRun` loops NEVER share the Qt UI
+     thread (prevents Windows `LowLevelHooksTimeout` 300ms silent unhooking).
+  7. Mandatory Upgrade #2 — Dynamic Multi-Monitor Black Curtains covering every
+     non-primary display in `QGuiApplication.screens()`, listening dynamically to
+     `screenAdded` and `screenRemoved` signals on monitor hot-plug.
+===============================================================================
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import re
+import sys
+import threading
+from pathlib import Path
+from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
+from urllib.parse import urlparse
+
+try:
+    from .logging_setup import configure_headless_logging, scrub_runtime_env
+except Exception:
+    try:
+        from logging_setup import configure_headless_logging, scrub_runtime_env  # type: ignore[no-redef]
+    except Exception:  # pragma: no cover - fallback when imported standalone
+        def scrub_runtime_env() -> None:
+            for v in ("QTWEBENGINE_REMOTE_DEBUGGING", "QTWEBENGINE_CHROMIUM_FLAGS"):
+                os.environ.pop(v, None)
+
+        def configure_headless_logging(*args, **kwargs) -> Path:  # type: ignore[misc]
+            return Path("agent.log")
+
+
+_LOG = logging.getLogger("examproctor.web_shell")
+
+_BLOCKED_VALUE_FLAGS = (
+    "--remote-debugging-port",
+    "--remote-debugging-address",
+    "--remote-allow-origins",
+    "--load-extension",
+    "--user-data-dir",
+    "--js-flags",
+    "--proxy-server",
+    "--proxy-pac-url",
+    "--host-resolver-rules",
+)
+_BLOCKED_BOOL_FLAGS = (
+    "--disable-web-security",
+    "--allow-file-access-from-files",
+    "--ignore-certificate-errors",
+    "--allow-running-insecure-content",
+    "--disable-blink-features",
+    "--no-proxy-server",
+)
+
+
+def scrub_chromium_env() -> None:
+    """Scrub Chromium, Qt plugin, and linker injection env vars BEFORE QApplication."""
+    scrub_runtime_env()
+    # Hard-lock internal Chromium debugging & sandbox disable off
+    os.environ.pop("QTWEBENGINE_DISABLE_SANDBOX", None)
+
+
+def filter_chromium_argv(argv: Sequence[str]) -> List[str]:
+    """Strip any injected Chromium debug/extension flags from argv before QApplication."""
+    if not argv:
+        return []
+    cleaned = [str(argv[0])]
+    items = [str(a) for a in argv[1:]]
+    i = 0
+    while i < len(items):
+        arg = items[i]
+        low = arg.lower()
+        if any(low.startswith(pref + "=") for pref in _BLOCKED_VALUE_FLAGS + _BLOCKED_BOOL_FLAGS):
+            i += 1
+            continue
+        if low in _BLOCKED_BOOL_FLAGS:
+            i += 1
+            continue
+        if low in _BLOCKED_VALUE_FLAGS:
+            if i + 1 < len(items) and not items[i + 1].startswith("-"):
+                i += 2
+            else:
+                i += 1
+            continue
+        cleaned.append(arg)
+        i += 1
+    return cleaned
+
+
+def extract_origin(url: str) -> str:
+    """Return canonical lowercase scheme://netloc origin (with explicit default port preserved)."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme.lower() not in ("http", "https", "ws", "wss") or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _equivalent_loopback_origins(origin: str) -> Tuple[str, ...]:
+    if not origin:
+        return ()
+    parsed = urlparse(origin)
+    host = (parsed.hostname or "").lower()
+    port = f":{parsed.port}" if parsed.port else ""
+    schemes = ("http", "ws") if parsed.scheme == "http" else ("https", "wss")
+    hosts = [host]
+    if host == "localhost":
+        hosts.append("127.0.0.1")
+    elif host == "127.0.0.1":
+        hosts.append("localhost")
+    out: List[str] = []
+    for sch in schemes:
+        for h in hosts:
+            val = f"{sch}://{h}{port}"
+            if val not in out:
+                out.append(val)
+    return tuple(out)
+
+
+def is_url_allowed(
+    target_url: str,
+    allowed_origin: str,
+    extra_origins: Iterable[str] = (),
+) -> bool:
+    """Strict URL allowlist enforced inside `QWebEngineUrlRequestInterceptor`."""
+    raw = (target_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw)
+    scheme = parsed.scheme.lower()
+    if scheme in ("blob", "data"):
+        # Allow embedded blob:/data: resources (Monaco workers, canvas snapshots);
+        # reject nested external URL payloads inside blob: except our origin.
+        if scheme == "blob" and parsed.path:
+            inner_origin = extract_origin(parsed.path)
+            if inner_origin:
+                return is_url_allowed(parsed.path, allowed_origin, extra_origins)
+        return True
+    if scheme == "about":
+        return raw.lower() == "about:blank"
+    if scheme in ("file", "chrome", "devtools", "view-source", "ftp", "javascript"):
+        return False
+    if scheme not in ("http", "https", "ws", "wss"):
+        return False
+
+    cand_origin = extract_origin(raw)
+    if not cand_origin:
+        return False
+
+    permitted = set(_equivalent_loopback_origins(extract_origin(allowed_origin)))
+    for extra in extra_origins:
+        permitted.update(_equivalent_loopback_origins(extract_origin(extra)))
+    return cand_origin in permitted
+
+
+def _is_frozen_bundle() -> bool:
+    return bool(getattr(sys, "frozen", False) or "__compiled__" in globals())
+
+
+def _candidate_qt_roots(search_roots: Iterable[Path] = ()) -> List[Path]:
+    roots = [Path(r) for r in search_roots if r]
+    if roots:
+        return roots
+    if _is_frozen_bundle():
+        exe_dir = Path(sys.executable).resolve().parent
+        return [
+            exe_dir,
+            exe_dir / "PySide6",
+            exe_dir / "PySide6" / "Qt",
+            exe_dir.parent / "Frameworks",
+            exe_dir.parent / "Resources",
+        ]
+    try:
+        import PySide6  # type: ignore
+
+        pkg = Path(PySide6.__file__).resolve().parent
+        return [pkg / "Qt", pkg]
+    except Exception:
+        return []
+
+
+def verify_webengine_resources(search_roots: Iterable[Path] = ()) -> Tuple[bool, List[str]]:
+    """Verify critical QtWebEngine subprocess & ICU/PAK files exist when frozen.
+
+    Prevents silent white-screen failures in Nuitka `--standalone` or WiX v5 installs.
+    Also configures `QTWEBENGINEPROCESS_PATH` / `QTWEBENGINE_RESOURCES_PATH` when found.
+    Returns `(ok, missing_items)`.
+    """
+    roots = _candidate_qt_roots(search_roots)
+    if not roots:
+        return True, []
+
+    proc_names = (
+        ("QtWebEngineProcess.exe",)
+        if os.name == "nt"
+        else ("QtWebEngineProcess.app", "QtWebEngineProcess")
+        if sys.platform == "darwin"
+        else ("QtWebEngineProcess",)
+    )
+    required_files = ("icudtl.dat", "qtwebengine_resources.pak")
+    missing: List[str] = []
+
+    def _find_under_roots(names: Tuple[str, ...]) -> Optional[Path]:
+        for root in roots:
+            if not root.exists():
+                continue
+            for n in names:
+                direct = root / n
+                if direct.exists():
+                    return direct
+                hit = next(root.rglob(n), None)
+                if hit is not None:
+                    return hit
+        return None
+
+    proc_hit = _find_under_roots(proc_names)
+    if proc_hit is None:
+        missing.append("/".join(proc_names))
+    elif not os.environ.get("QTWEBENGINEPROCESS_PATH"):
+        if proc_hit.is_file():
+            os.environ["QTWEBENGINEPROCESS_PATH"] = str(proc_hit)
+        elif proc_hit.is_dir():
+            mac_bin = proc_hit / "Contents" / "MacOS" / "QtWebEngineProcess"
+            if mac_bin.is_file():
+                os.environ["QTWEBENGINEPROCESS_PATH"] = str(mac_bin)
+
+    for req in required_files:
+        req_hit = _find_under_roots((req,))
+        if req_hit is None:
+            missing.append(req)
+        elif req == "icudtl.dat" and not os.environ.get("QTWEBENGINE_RESOURCES_PATH"):
+            os.environ["QTWEBENGINE_RESOURCES_PATH"] = str(req_hit.parent)
+
+    locales_hit = _find_under_roots(("qtwebengine_locales",))
+    if locales_hit is not None and locales_hit.is_dir() and not os.environ.get("QTWEBENGINE_LOCALES_PATH"):
+        os.environ["QTWEBENGINE_LOCALES_PATH"] = str(locales_hit)
+
+    return (len(missing) == 0), missing
+
+
+class _LocalhostTcpBridge:
+    """In-process loopback TCP forwarder so non-localhost HTTP LAN/Hotspot origins run as a Secure Context."""
+
+    def __init__(self, target_host: str, target_port: int, namespace: str = "") -> None:
+        import socket
+        import zlib
+
+        self._target_host = target_host
+        self._target_port = int(target_port)
+        self._stop_ev = threading.Event()
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif os.name != "nt":
+            self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+        # Deterministic port per (target, namespace) keeps Chromium localStorage origin intact across restarts
+        seed = zlib.crc32(f"{namespace}|{target_host}:{target_port}".encode("utf-8"))
+        base_port = 18473 + (seed % 10000)
+        bound = False
+        for cand in [base_port + offset for offset in range(16)] + [0]:
+            try:
+                self._srv.bind(("127.0.0.1", cand))
+                bound = True
+                break
+            except OSError:
+                continue
+        if not bound:
+            self._srv.bind(("127.0.0.1", 0))
+        self._srv.listen(64)
+        self._srv.settimeout(0.5)
+        self.port = int(self._srv.getsockname()[1])
+        self._conns: List[socket.socket] = []
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._accept_loop, name="examproctor-lan-bridge", daemon=True)
+        self._thread.start()
+
+    def _track(self, sock: Any) -> None:
+        with self._lock:
+            self._conns.append(sock)
+
+    def _pipe(self, src: Any, dst: Any) -> None:
+        import socket
+
+        try:
+            while not self._stop_ev.is_set():
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+    def _accept_loop(self) -> None:
+        import socket
+
+        while not self._stop_ev.is_set():
+            try:
+                cli, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                cli.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                upstream = socket.create_connection((self._target_host, self._target_port), timeout=10)
+                upstream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                upstream.settimeout(None)
+            except OSError:
+                try:
+                    cli.close()
+                except OSError:
+                    pass
+                continue
+            self._track(cli)
+            self._track(upstream)
+
+            def _relay_pair(a: Any, b: Any) -> None:
+                t1 = threading.Thread(target=self._pipe, args=(a, b), daemon=True)
+                t2 = threading.Thread(target=self._pipe, args=(b, a), daemon=True)
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
+                with self._lock:
+                    for s in (a, b):
+                        try:
+                            self._conns.remove(s)
+                        except ValueError:
+                            pass
+                for s in (a, b):
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+
+            threading.Thread(target=_relay_pair, args=(cli, upstream), daemon=True).start()
+
+    def stop(self) -> None:
+        import socket
+
+        self._stop_ev.set()
+        try:
+            self._srv.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+        with self._lock:
+            conns = list(self._conns)
+            self._conns.clear()
+        for s in conns:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
+        if getattr(self, "_thread", None) and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+
+
+def _qt_available() -> bool:
+    try:
+        import PySide6.QtWebEngineWidgets  # noqa: F401
+        import PySide6.QtWidgets  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def _should_bridge_lan_http(origin: str) -> Optional[Tuple[str, int]]:
+    parsed = urlparse(origin or "")
+    if parsed.scheme.lower() != "http" or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = int(parsed.port or 80)
+    return parsed.hostname, port
+
+
+def _software_gpu_flag_path(app_title: str = "ExamProctor") -> Path:
+    """Return per-user fallback marker path used when hardware GPU/renderer crashes."""
+    clean = "ExamProctorFaculty" if "faculty" in (app_title or "").lower() else "ExamProctor"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        root = base / clean
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support" / clean
+    else:
+        root = Path.home() / ".cache" / clean.lower()
+    root.mkdir(parents=True, exist_ok=True)
+    return root / "software_gpu.flag"
+
+
+def _detect_conflicting_overlay_dlls() -> List[str]:
+    """Return known third-party overlay/audio DLL names loaded into the current process."""
+    if os.name != "nt":
+        return []
+    targets = (
+        "nvspcap",
+        "nahimic",
+        "a-volute",
+        "rtsshooks",
+        "discordhook",
+        "overwolf",
+        "gameoverlayrenderer",
+        "sonicstudio",
+    )
+    found: List[str] = []
+    try:
+        import psutil  # type: ignore
+
+        for mm in psutil.Process(os.getpid()).memory_maps():
+            p_low = (getattr(mm, "path", "") or "").lower()
+            if p_low.endswith(".dll") and any(t in p_low for t in targets):
+                name = Path(mm.path).name
+                if name not in found:
+                    found.append(name)
+    except Exception:
+        pass
+    return found
+
+
+def _harden_windows_process_mitigations() -> bool:
+    """Block legacy Windows extension-point DLL injections (AppInit_DLLs / global hooks)."""
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    try:
+        # ProcessExtensionPointDisablePolicy (6): disables AppInit_DLLs, legacy IME hooks,
+        # and global SetWindowsHookEx DLL injections without blocking PySide6/system DLLs.
+        val = ctypes.c_uint32(1)
+        ok = bool(ctypes.windll.kernel32.SetProcessMitigationPolicy(6, ctypes.byref(val), ctypes.sizeof(val)))
+        if ok:
+            _LOG.info("Enabled Windows ProcessExtensionPointDisablePolicy mitigation")
+        return ok
+    except Exception:
+        return False
+
+
+def _has_only_basic_display_adapter() -> bool:
+    """Return True if Windows has only Microsoft Basic Display Adapter (no hardware GPU driver)."""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        class _DISPLAY_DEVICEW(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("DeviceName", wintypes.WCHAR * 32),
+                ("DeviceString", wintypes.WCHAR * 128),
+                ("StateFlags", wintypes.DWORD),
+                ("DeviceID", wintypes.WCHAR * 128),
+                ("DeviceKey", wintypes.WCHAR * 128),
+            ]
+
+        dd = _DISPLAY_DEVICEW()
+        dd.cb = ctypes.sizeof(dd)
+        i = 0
+        attached: List[str] = []
+        while ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(dd), 0):
+            if dd.StateFlags & 1:
+                attached.append((dd.DeviceString or "").strip())
+            i += 1
+            dd.cb = ctypes.sizeof(dd)
+        if not attached:
+            return False
+        return all("basic display" in d.lower() or "basic render" in d.lower() for d in attached)
+    except Exception:
+        return False
+
+
+def _set_windows_awake_state(keep_awake: bool) -> None:
+    """Prevent display sleep / Modern Standby during locked exams; restore default power policy when unlocked."""
+    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x1) | ES_DISPLAY_REQUIRED (0x2)
+        flags = 0x80000003 if keep_awake else 0x80000000
+        ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(flags))
+    except Exception:
+        pass
+
+
+def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
+    """Return process QApplication with consistent Organization/Application metadata."""
+    scrub_chromium_env()
+    if sys.platform == "darwin":
+        # Avoid macOS "Chromium Safe Storage" keychain prompts on ad-hoc/local builds
+        flags = ["--use-mock-keychain", "--disable-background-timer-throttling"]
+        use_software_gpu = (
+            os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
+            or "--software-gpu" in sys.argv[1:]
+        )
+        if not use_software_gpu and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                use_software_gpu = _software_gpu_flag_path(app_title).is_file()
+            except Exception:
+                use_software_gpu = False
+        if use_software_gpu:
+            flags.append("--disable-gpu-compositing")
+            _LOG.warning("Running macOS QtWebEngine in software compositing fallback mode (--disable-gpu-compositing)")
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+    elif os.name == "nt":
+        _harden_windows_process_mitigations()
+        # Keep GPU hardware compositing enabled for low CPU/battery impact & smooth webcam video,
+        # while disabling DXGI DirectComposition & hardware video overlay planes that trigger
+        # diagonal swapchain tearing or black video feeds under NVIDIA GeForce Overlay / Intel MPO.
+        flags = [
+            "--disable-direct-composition",
+            "--disable-direct-composition-video-overlays",
+            "--disable-features=CalculateNativeWinOcclusion",
+            "--disable-background-timer-throttling",
+        ]
+        use_software_gpu = (
+            os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
+            or "--software-gpu" in sys.argv[1:]
+        )
+        if not use_software_gpu and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                use_software_gpu = _software_gpu_flag_path(app_title).is_file() or _has_only_basic_display_adapter()
+            except Exception:
+                use_software_gpu = False
+        if use_software_gpu:
+            flags.extend(["--disable-gpu-compositing", "--use-gl=angle", "--use-angle=swiftshader"])
+            _LOG.warning("Running QtWebEngine in software compositing fallback mode (--disable-gpu-compositing)")
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+    clean_argv = filter_chromium_argv(sys.argv)
+    if os.name == "nt":
+        try:
+            aumid = (
+                "UniversalAiUniversity.ExamProctorFaculty"
+                if "faculty" in app_title.lower()
+                else "UniversalAiUniversity.ExamProctor"
+            )
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(aumid)
+        except Exception:
+            pass
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(clean_argv)
+    app.setOrganizationName("Universal Ai University")
+    app.setApplicationName(app_title)
+    return app, clean_argv
+
+
+def _role_webengine_storage_dirs(app_name: str) -> Tuple[Path, Path]:
+    """Return isolated persistent storage & cache paths for a given app role."""
+    clean = "ExamProctorFaculty" if "faculty" in app_name.lower() else "ExamProctor"
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        root = base / clean / "WebEngine"
+    elif sys.platform == "darwin":
+        root = Path.home() / "Library" / "Application Support" / clean / "WebEngine"
+    else:
+        root = Path.home() / ".cache" / clean.lower() / "WebEngine"
+    storage = root / "Storage"
+    cache = root / "Cache"
+    storage.mkdir(parents=True, exist_ok=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    return storage, cache
+
+
+def prompt_desktop_shortcut_dialog(app_label: str = "ExamProctor", icon_path: str = "") -> bool:
+    """Ask user on first run whether to keep a Desktop shortcut (defaults to Yes)."""
+    if not _qt_available() or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QMessageBox
+
+    _ensure_qapp(app_label)
+    box = QMessageBox()
+    box.setWindowTitle(f"{app_label} — Desktop Shortcut")
+    box.setIcon(QMessageBox.Icon.Question)
+    if icon_path and os.path.isfile(icon_path):
+        box.setWindowIcon(QIcon(icon_path))
+    box.setText(f"Keep a Desktop shortcut for {app_label}?")
+    box.setInformativeText(
+        "Recommended: Yes — gives one-click access with your institution logo."
+    )
+    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    box.setDefaultButton(QMessageBox.StandardButton.Yes)
+    return box.exec() == int(QMessageBox.StandardButton.Yes)
+
+
+def build_ico_from_image_bytes(raw_bytes: bytes, dest_ico: Path) -> bool:
+    """Convert PNG/JPG/WEBP image bytes into a multi-size Windows .ico using Qt."""
+    if not raw_bytes or not _qt_available():
+        return False
+    try:
+        scrub_chromium_env()
+        clean_argv = filter_chromium_argv(sys.argv)
+        import struct
+        from PySide6.QtCore import QBuffer, QIODevice, Qt
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+
+        # Must construct QApplication (never bare QGuiApplication) so later QMainWindow never aborts
+        _app = QApplication.instance() or QApplication(clean_argv)
+        img = QImage.fromData(raw_bytes)
+        if img.isNull():
+            return False
+        sizes = [256, 128, 64, 48, 32, 16]
+        png_blobs = []
+        for sz in sizes:
+            scaled = img.scaled(
+                sz,
+                sz,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            canvas = QImage(sz, sz, QImage.Format.Format_ARGB32)
+            canvas.fill(Qt.GlobalColor.transparent)
+            from PySide6.QtGui import QPainter
+            p = QPainter(canvas)
+            x = (sz - scaled.width()) // 2
+            y = (sz - scaled.height()) // 2
+            p.drawImage(x, y, scaled)
+            p.end()
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            canvas.save(buf, "PNG")
+            png_blobs.append(bytes(buf.data()))
+
+        count = len(png_blobs)
+        header = struct.pack("<HHH", 0, 1, count)
+        offset = 6 + 16 * count
+        entries = []
+        for sz, blob in zip(sizes, png_blobs):
+            dim = 0 if sz >= 256 else sz
+            entries.append(struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(blob), offset))
+            offset += len(blob)
+        dest_ico.parent.mkdir(parents=True, exist_ok=True)
+        dest_ico.write_bytes(header + b"".join(entries) + b"".join(png_blobs))
+        return True
+    except Exception as exc:
+        _LOG.warning("Unable to build dynamic ICO from branding logo: %s", exc)
+        return False
+
+
+def show_error_dialog(title: str, message: str, app_title: str = "ExamProctor") -> None:
+    """Display a modal error message in GUI builds where console stdout is hidden."""
+    if not _qt_available():
+        return
+    try:
+        from PySide6.QtWidgets import QMessageBox
+
+        _ensure_qapp(app_title)
+        QMessageBox.critical(None, str(title or f"{app_title} Error"), str(message or "Unexpected error."))
+    except Exception as exc:
+        _LOG.error("Unable to display error dialog (%s): %s", title, exc)
+
+
+def launch_kiosk_shell(
+    start_url: str,
+    *,
+    allowed_origin: Optional[str] = None,
+    kiosk_locked: bool = True,
+    app_role: str = "student",
+    icon_path: str = "",
+    on_screen_change: Optional[Callable[[int, str], None]] = None,
+    on_internal_launch: Optional[Callable[[str], None]] = None,
+    on_enter_exam: Optional[Callable[[str, Any], Any]] = None,
+    on_exit_exam: Optional[Callable[[str], Any]] = None,
+    on_can_exit_exam: Optional[Callable[[str], bool]] = None,
+    watchdog: Any = None,
+    daemon: bool = False,
+) -> int:
+    """Launch the hardened `PySide6-WebEngine` desktop & examination shell window.
+
+    Raises `RuntimeError` cleanly if `PySide6-WebEngine` is not installed yet
+    or if compiled QtWebEngine subprocess/resource files are missing.
+    """
+    is_faculty_role = str(app_role or "student").strip().lower() == "faculty" and not bool(kiosk_locked)
+    app_display_name = "ExamProctor Faculty" if is_faculty_role else "ExamProctor"
+    log_app_name = "ExamProctorFaculty" if is_faculty_role else "ExamProctor"
+    scrub_chromium_env()
+    clean_argv = filter_chromium_argv(sys.argv)
+    configure_headless_logging(app_name=log_app_name, daemon=daemon)
+
+    if not _qt_available():
+        raise RuntimeError(
+            "PySide6 and PySide6-WebEngine are required to launch the embedded exam shell."
+        )
+
+    raw_origin = allowed_origin or extract_origin(start_url)
+    if not raw_origin:
+        raise ValueError(f"Invalid start_url origin: {start_url!r}")
+
+    bridge: Optional[_LocalhostTcpBridge] = None
+    lan_target = _should_bridge_lan_http(raw_origin) if not os.environ.get("PYTEST_CURRENT_TEST") else None
+    if lan_target is not None:
+        bridge = _LocalhostTcpBridge(lan_target[0], lan_target[1], namespace=log_app_name)
+        origin = f"http://127.0.0.1:{bridge.port}"
+        parsed_start = urlparse(start_url)
+        q_part = f"?{parsed_start.query}" if parsed_start.query else ""
+        f_part = f"#{parsed_start.fragment}" if parsed_start.fragment else ""
+        start_url = f"{origin}{parsed_start.path or '/'}{q_part}{f_part}"
+    else:
+        origin = raw_origin
+
+    import json as _json
+    import tempfile as _tempfile
+    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QPointF, QRect, QStandardPaths, QTimer, Qt, QUrl, Signal, Slot
+    from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    from PySide6.QtWebChannel import QWebChannel
+    from PySide6.QtWebEngineCore import (
+        QWebEnginePage,
+        QWebEngineProfile,
+        QWebEngineScript,
+        QWebEngineSettings,
+        QWebEngineUrlRequestInterceptor,
+    )
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWidgets import (
+        QApplication,
+        QFileDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMainWindow,
+        QPushButton,
+        QSizeGrip,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    ok_res, missing_res = verify_webengine_resources()
+    if not ok_res:
+        msg = f"Missing required QtWebEngine bundled resources: {', '.join(missing_res)}"
+        _LOG.error(msg)
+        if _is_frozen_bundle():
+            raise RuntimeError(msg)
+
+    app, clean_argv = _ensure_qapp(app_display_name)
+    if icon_path and os.path.isfile(icon_path):
+        try:
+            app.setWindowIcon(QIcon(icon_path))
+        except Exception:
+            pass
+
+    ipc_server = None
+    ipc_name = f"{log_app_name}_SingleUI_v2"
+    if not kiosk_locked and not os.environ.get("PYTEST_CURRENT_TEST"):
+        probe = QLocalSocket()
+        probe.connectToServer(ipc_name)
+        if probe.waitForConnected(250):
+            try:
+                probe.write(b"FOCUS\n")
+                probe.flush()
+                probe.waitForBytesWritten(200)
+                probe.disconnectFromServer()
+            except Exception:
+                pass
+            if bridge is not None:
+                bridge.stop()
+            _LOG.info("Activated existing %s window; exiting duplicate instance.", app_display_name)
+            return 0
+        try:
+            QLocalServer.removeServer(ipc_name)
+            ipc_server = QLocalServer(app)
+            if not ipc_server.listen(ipc_name):
+                ipc_server = None
+        except Exception:
+            ipc_server = None
+
+    class AgentHookBridge(QObject):
+        """Thread-safe signal bridge connecting detached OS hook workers to Qt UI."""
+
+        violation_signal = Signal(str, str)
+        lock_signal = Signal(str)
+        unlock_signal = Signal()
+        finish_signal = Signal(str)
+        status_signal = Signal(dict)
+
+    class MultiMonitorCurtainManager(QObject):
+        """Covers every non-primary screen with a frameless always-on-top black widget."""
+
+        def __init__(self, qt_app: QGuiApplication, notify_cb: Optional[Callable[[int, str], None]]) -> None:
+            super().__init__()
+            self._app = qt_app
+            self._notify_cb = notify_cb
+            self._curtains: List[QWidget] = []
+            self._active = False
+            self._app.screenAdded.connect(self._on_screen_added)
+            self._app.screenRemoved.connect(self._on_screen_removed)
+
+        def set_active(self, enabled: bool) -> None:
+            self._active = bool(enabled)
+            self.sync_screens("sync")
+
+        def _clear_curtains(self) -> None:
+            for w in self._curtains:
+                try:
+                    w.hide()
+                    w.close()
+                    w.deleteLater()
+                except Exception:
+                    pass
+            self._curtains.clear()
+
+        def sync_screens(self, reason: str = "sync") -> int:
+            self._clear_curtains()
+            screens = list(self._app.screens() or [])
+            if not self._active:
+                return len(screens)
+            primary = self._app.primaryScreen()
+            for scr in screens:
+                if scr == primary:
+                    continue
+                curtain = QWidget(None)
+                curtain.setWindowTitle("ExamProctor Secondary Display Lock")
+                curtain_flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                if sys.platform != "darwin":
+                    curtain_flags |= Qt.WindowType.Tool
+                else:
+                    curtain_flags |= Qt.WindowType.Window
+                curtain.setWindowFlags(curtain_flags)
+                curtain.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivation, True)
+                curtain.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                curtain.setStyleSheet("background-color: #000000;")
+                geom = scr.geometry()
+                curtain.move(geom.topLeft())
+                curtain.setGeometry(geom)
+                try:
+                    curtain.winId()
+                    wh = curtain.windowHandle()
+                    if wh is not None:
+                        wh.setScreen(scr)
+                except Exception:
+                    pass
+                if sys.platform == "darwin":
+                    curtain.show()
+                    try:
+                        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                        objc.sel_registerName.restype = ctypes.c_void_p
+                        msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                        msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                        ns_view = ctypes.c_void_p(int(curtain.winId()))
+                        ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view else None
+                        if ns_win:
+                            # NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0) | Stationary (1 << 4)
+                            msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4))
+                    except Exception:
+                        pass
+                else:
+                    curtain.showFullScreen()
+                curtain.raise_()
+                self._curtains.append(curtain)
+            return len(screens)
+
+        def _on_screen_added(self, _screen: Any) -> None:
+            count = self.sync_screens("screen_added")
+            if self._active:
+                _LOG.warning("Secondary display added (screen count=%d)", count)
+                if self._notify_cb:
+                    try:
+                        self._notify_cb(count, "EXTENDED_MONITOR_ADDED")
+                    except Exception:
+                        pass
+
+        def _on_screen_removed(self, _screen: Any) -> None:
+            count = self.sync_screens("screen_removed")
+            if self._active:
+                _LOG.info("Display removed (screen count=%d)", count)
+                if self._notify_cb:
+                    try:
+                        self._notify_cb(count, "EXTENDED_MONITOR_REMOVED")
+                    except Exception:
+                        pass
+
+    class ExamRequestInterceptor(QWebEngineUrlRequestInterceptor):
+        def interceptRequest(self, info: Any) -> None:
+            target = info.requestUrl().toString()
+            if not is_url_allowed(target, origin):
+                _LOG.warning("Blocked disallowed request URL: %s", target)
+                info.block(True)
+
+    class HardenedExamPage(QWebEnginePage):
+        def __init__(self, profile: QWebEngineProfile, owner_win: "ExamMainWindow") -> None:
+            super().__init__(profile, owner_win)
+            self._owner = owner_win
+
+        def createWindow(self, _win_type: Any) -> Any:
+            if is_faculty_role and not self._owner.is_kiosk_locked():
+                return self._owner._create_faculty_popup_page()
+            # Never permit target="_blank", window.open(), popups, or DevTools windows during locked exam.
+            return None
+
+        def acceptNavigationRequest(self, url: QUrl, nav_type: Any, is_main_frame: bool) -> bool:
+            url_str = url.toString()
+            if (
+                url_str.lower().startswith("examproctor://")
+                and not self._owner.is_kiosk_locked()
+            ):
+                parsed_custom = urlparse(url_str)
+                if parsed_custom.netloc.lower() in ("launch", "start", ""):
+                    if on_enter_exam is not None:
+                        _LOG.info("In-window exam transition triggered from custom URI")
+                        QTimer.singleShot(0, lambda u=url_str: self._owner._native_bridge.requestEnterExam("__nav__", u))
+                        return False
+                    if on_internal_launch is not None:
+                        _LOG.info("Portal -> Kiosk handoff intercepted: %s", url_str.split("?", 1)[0])
+                        on_internal_launch(url_str)
+                        self._owner._allow_exit = True
+                        QTimer.singleShot(0, self._owner.close)
+                        return False
+                _LOG.info("Ignored unsupported custom URI navigation: %s", url_str.split("?", 1)[0])
+                return False
+            if not is_url_allowed(url_str, origin):
+                _LOG.warning("Blocked navigation outside exam origin: %s", url_str)
+                return False
+            parsed_nav = urlparse(url_str.strip())
+            if is_main_frame and parsed_nav.scheme.lower() in ("data", "blob"):
+                if (
+                    parsed_nav.scheme.lower() == "data"
+                    and not self._owner.is_kiosk_locked()
+                    and getattr(self._owner, "_expecting_offline_html_load", False)
+                ):
+                    return super().acceptNavigationRequest(url, nav_type, is_main_frame)
+                _LOG.warning("Blocked top-level %s navigation: %s", parsed_nav.scheme, url_str[:80])
+                return False
+            return super().acceptNavigationRequest(url, nav_type, is_main_frame)
+
+        def _on_feature_permission(self, sec_origin: QUrl, feature: Any) -> None:
+            allowed_feats = {
+                QWebEnginePage.Feature.MediaAudioCapture,
+                QWebEnginePage.Feature.MediaVideoCapture,
+                QWebEnginePage.Feature.MediaAudioVideoCapture,
+            }
+            if is_faculty_role and hasattr(QWebEnginePage.Feature, "ClipboardReadWrite"):
+                allowed_feats.add(QWebEnginePage.Feature.ClipboardReadWrite)
+            if feature in allowed_feats and is_url_allowed(sec_origin.toString(), origin):
+                self.setFeaturePermission(
+                    sec_origin, feature, QWebEnginePage.PermissionPolicy.PermissionGrantedByUser
+                )
+            else:
+                self.setFeaturePermission(
+                    sec_origin, feature, QWebEnginePage.PermissionPolicy.PermissionDeniedByUser
+                )
+
+        def javaScriptConsoleMessage(self, level: Any, message: str, line_id: int, source_id: str) -> None:
+            _LOG.info("[WebConsole:%s] %s (%s:%s)", level, message, source_id, line_id)
+
+    class NativeProctorBridge(QObject):
+        """QWebChannel bridge exposed as `window.ExamProctorShell` for seamless in-app chrome & exam sync."""
+
+        enterExamCompleted = Signal(str, str)
+        exitExamCompleted = Signal(str, str)
+        _internalEnterReady = Signal(str, object)
+        _internalExitReady = Signal(str, object)
+
+        def __init__(self, owner_win: "ExamMainWindow", hook_bridge: AgentHookBridge) -> None:
+            super().__init__(owner_win)
+            self._owner = owner_win
+            self._hook_bridge = hook_bridge
+            self._transition_busy = False
+            self._internalEnterReady.connect(self._apply_enter_result)
+            self._internalExitReady.connect(self._apply_exit_result)
+
+        @Slot(str)
+        def syncTitleBar(self, payload_json: str) -> None:
+            try:
+                cfg = _json.loads(payload_json or "{}")
+            except Exception:
+                return
+            if isinstance(cfg, dict):
+                self._owner.apply_chrome_theme(cfg)
+
+        @Slot(str, str)
+        def requestEnterExam(self, req_id: str, ticket_or_uri: str) -> None:
+            if self._transition_busy or self._owner.is_kiosk_locked():
+                self.enterExamCompleted.emit(
+                    req_id,
+                    _json.dumps({"ok": False, "error": "Examination transition or session is already active."}),
+                )
+                return
+            if on_enter_exam is None:
+                self.enterExamCompleted.emit(
+                    req_id,
+                    _json.dumps({"ok": False, "error": "In-app exam controller unavailable"}),
+                )
+                return
+            self._transition_busy = True
+
+            def _worker() -> None:
+                try:
+                    res = on_enter_exam(ticket_or_uri, self._hook_bridge)
+                    self._internalEnterReady.emit(req_id, {"ok": True, "result": res})
+                except Exception as exc:
+                    _LOG.error("In-app exam lock failed: %s", exc, exc_info=True)
+                    self._internalEnterReady.emit(req_id, {"ok": False, "error": str(exc)})
+
+            threading.Thread(target=_worker, name="exam-enter-worker", daemon=True).start()
+
+        def _apply_enter_result(self, req_id: str, payload: Any) -> None:
+            self._transition_busy = False
+            if not isinstance(payload, dict) or not payload.get("ok"):
+                err_msg = (payload or {}).get("error", "Unable to start examination.") if isinstance(payload, dict) else "Unable to start examination."
+                self.enterExamCompleted.emit(req_id, _json.dumps({"ok": False, "error": err_msg}))
+                return
+            res = payload.get("result") or {}
+            query_path = str(res.get("query") or "/?kiosk=1")
+            self._owner.set_kiosk_locked(True)
+            self._owner._enter_ephemeral_exam_profile()
+            self._owner._view.load(QUrl(f"{origin}{query_path}"))
+            self.enterExamCompleted.emit(req_id, _json.dumps({"ok": True, **res}))
+
+        def perform_exit(self, req_id: str, reason: str, *, bypass_policy: bool = False) -> None:
+            if on_exit_exam is None:
+                # Standalone locked kiosk (--launch-uri): close window safely so caller cleanup runs
+                self._owner._allow_exit = True
+                self._owner._curtains.set_active(False)
+                self.exitExamCompleted.emit(req_id, _json.dumps({"ok": True, "closing": True}))
+                QTimer.singleShot(0, self._owner.close)
+                return
+            if self._transition_busy:
+                self.exitExamCompleted.emit(
+                    req_id,
+                    _json.dumps({"ok": False, "error": "Exit transition already in progress."}),
+                )
+                return
+            if not bypass_policy and on_can_exit_exam is not None:
+                try:
+                    if not on_can_exit_exam(reason or "submitted"):
+                        self.exitExamCompleted.emit(
+                            req_id,
+                            _json.dumps({"ok": False, "error": "Cannot exit examination until verified completion."}),
+                        )
+                        return
+                except Exception as exc:
+                    _LOG.warning("Exit authorization check failed: %s", exc)
+                    self.exitExamCompleted.emit(
+                        req_id,
+                        _json.dumps({"ok": False, "error": "Unable to authorize exam exit."}),
+                    )
+                    return
+
+            self._transition_busy = True
+
+            def _worker() -> None:
+                try:
+                    on_exit_exam(reason or "submitted")
+                    self._internalExitReady.emit(req_id, {"ok": True, "reason": reason})
+                except Exception as exc:
+                    _LOG.error("In-app exam unlock warning: %s", exc)
+                    self._internalExitReady.emit(req_id, {"ok": True, "warning": str(exc)})
+
+            threading.Thread(target=_worker, name="exam-exit-worker", daemon=True).start()
+
+        @Slot(str, str)
+        def requestExitExam(self, req_id: str, reason: str) -> None:
+            self.perform_exit(req_id, reason, bypass_policy=False)
+
+        def _apply_exit_result(self, req_id: str, payload: Any) -> None:
+            self._transition_busy = False
+            self._owner.set_kiosk_locked(False)
+            self._owner._restore_portal_profile()
+            reason = str(payload.get("reason") or "") if isinstance(payload, dict) else ""
+            if reason != "evacuate":
+                self._owner._view.load(QUrl(f"{origin}/"))
+            self.exitExamCompleted.emit(req_id, _json.dumps(payload if isinstance(payload, dict) else {"ok": True}))
+
+    def _draw_chrome_icon(kind: str, color_hex: str, size: int = 12) -> QIcon:
+        """Render crisp 2x HiDPI vector caption & toolbar icons via QPainter (no jagged Unicode glyphs)."""
+        dpr = 2
+        px = QPixmap(size * dpr, size * dpr)
+        px.fill(Qt.GlobalColor.transparent)
+        px.setDevicePixelRatio(float(dpr))
+        painter = QPainter(px)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(color_hex))
+        pen.setWidthF(1.35)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+
+        if kind == "min":
+            y = size * 0.54
+            painter.drawLine(QPointF(2.0, y), QPointF(size - 2.0, y))
+        elif kind == "max":
+            painter.drawRoundedRect(QRect(2, 2, size - 4, size - 4), 1.5, 1.5)
+        elif kind == "restore":
+            painter.drawLine(QPointF(4.0, 2.0), QPointF(size - 2.0, 2.0))
+            painter.drawLine(QPointF(size - 2.0, 2.0), QPointF(size - 2.0, size - 4.0))
+            painter.drawRoundedRect(QRect(2, 4, size - 6, size - 6), 1.2, 1.2)
+        elif kind == "close":
+            painter.drawLine(QPointF(2.5, 2.5), QPointF(size - 2.5, size - 2.5))
+            painter.drawLine(QPointF(size - 2.5, 2.5), QPointF(2.5, size - 2.5))
+        elif kind == "reload":
+            painter.drawArc(2, 2, size - 4, size - 4, 40 * 16, 290 * 16)
+            painter.drawLine(QPointF(size - 2.3, 2.2), QPointF(size - 2.2, 5.2))
+            painter.drawLine(QPointF(size - 2.2, 5.2), QPointF(size - 5.2, 4.7))
+
+        painter.end()
+        return QIcon(px)
+
+    class ExamTitleBar(QFrame):
+        """Modern sleek frameless window header bar dynamically synchronized with frontend theme & state."""
+
+        def __init__(self, owner_win: "ExamMainWindow", title_text: str, role_badge: str, ico_path: str) -> None:
+            super().__init__(owner_win)
+            self._owner = owner_win
+            self._drag_offset = None
+            self._maximized = False
+            self._is_online = True
+            self._theme_cfg: dict = {
+                "theme": "light" if is_faculty_role else "dark",
+                "bg": "#ffffff" if is_faculty_role else "#0b1120",
+                "border": "#e2e8f0" if is_faculty_role else "#1e293b",
+                "text": "#0f172a" if is_faculty_role else "#f8fafc",
+                "muted": "#64748b" if is_faculty_role else "#94a3b8",
+                "badgeBg": "rgba(37, 99, 235, 0.08)" if is_faculty_role else "rgba(56, 189, 248, 0.12)",
+                "badgeText": "#1d4ed8" if is_faculty_role else "#38bdf8",
+                "badgeBorder": "rgba(37, 99, 235, 0.22)" if is_faculty_role else "rgba(56, 189, 248, 0.28)",
+                "hoverBg": "rgba(15, 23, 42, 0.07)" if is_faculty_role else "rgba(248, 250, 252, 0.10)",
+            }
+            self.setFixedHeight(38)
+            self.setObjectName("ExamTitleBar")
+
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(12, 0, 0, 0)
+            lay.setSpacing(8)
+
+            self._icon_lbl = QLabel(self)
+            self._icon_lbl.setFixedSize(20, 20)
+            self._icon_lbl.setStyleSheet("background: #ffffff; border-radius: 5px; padding: 1px;")
+            pix_src = ""
+            if ico_path and os.path.isfile(ico_path):
+                png_cand = Path(ico_path).with_suffix(".png")
+                pix_src = str(png_cand) if png_cand.is_file() else ico_path
+            if pix_src:
+                pm = QPixmap(pix_src)
+                if not pm.isNull():
+                    self._icon_lbl.setPixmap(pm.scaled(18, 18, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            lay.addWidget(self._icon_lbl)
+
+            self._title_lbl = QLabel(title_text, self)
+            lay.addWidget(self._title_lbl)
+
+            self._badge_lbl = QLabel(role_badge, self)
+            lay.addWidget(self._badge_lbl)
+
+            status_wrap = QWidget(self)
+            status_wrap.setStyleSheet("background: transparent;")
+            status_lay = QHBoxLayout(status_wrap)
+            status_lay.setContentsMargins(4, 0, 4, 0)
+            status_lay.setSpacing(5)
+            self._dot_indicator = QFrame(status_wrap)
+            self._dot_indicator.setFixedSize(7, 7)
+            self._status_lbl = QLabel("Connected", status_wrap)
+            status_lay.addWidget(self._dot_indicator)
+            status_lay.addWidget(self._status_lbl)
+            lay.addWidget(status_wrap)
+
+            lay.addStretch(1)
+
+            self._btn_reload = QPushButton(self)
+            self._btn_reload.setToolTip("Refresh view")
+            self._btn_reload.setFixedSize(36, 38)
+            self._btn_reload.clicked.connect(owner_win.reload_view)
+            lay.addWidget(self._btn_reload)
+
+            self._btn_min = QPushButton(self)
+            self._btn_min.setToolTip("Minimize")
+            self._btn_min.setFixedSize(44, 38)
+            self._btn_min.clicked.connect(owner_win.showMinimized)
+            lay.addWidget(self._btn_min)
+
+            self._btn_max = QPushButton(self)
+            self._btn_max.setToolTip("Maximize / Restore")
+            self._btn_max.setFixedSize(44, 38)
+            self._btn_max.clicked.connect(owner_win.toggle_maximize)
+            lay.addWidget(self._btn_max)
+
+            self._btn_close = QPushButton(self)
+            self._btn_close.setToolTip("Close application")
+            self._btn_close.setFixedSize(46, 38)
+            self._btn_close.clicked.connect(owner_win.close)
+            lay.addWidget(self._btn_close)
+
+            self.apply_theme(self._theme_cfg)
+            self.set_online_state(True)
+
+        def set_online_state(self, online: bool, label: str = "") -> None:
+            self._is_online = bool(online)
+            dot_col = "#10b981" if self._is_online else "#f59e0b"
+            txt_col = "#059669" if (self._is_online and self._theme_cfg.get("theme") == "light") else (
+                "#34d399" if self._is_online else "#f59e0b"
+            )
+            self._dot_indicator.setStyleSheet(f"background-color: {dot_col}; border-radius: 3px;")
+            self._status_lbl.setText(label or ("Connected" if self._is_online else "Reconnecting"))
+            self._status_lbl.setStyleSheet(f"color: {txt_col}; background: transparent; font-size: 11px; font-weight: 600;")
+
+        def set_maximized(self, maximized: bool) -> None:
+            self._maximized = bool(maximized)
+            icon_col = str(self._theme_cfg.get("iconColor") or self._theme_cfg.get("muted") or "#94a3b8")
+            self._btn_max.setIcon(_draw_chrome_icon("restore" if self._maximized else "max", icon_col, 11))
+
+        def apply_theme(self, cfg: dict) -> None:
+            for k, v in cfg.items():
+                if v is not None:
+                    self._theme_cfg[k] = v
+            bg = str(self._theme_cfg.get("bg") or "#0b1120")
+            bg_css = str(self._theme_cfg.get("bgCss") or "").strip()
+            border = str(self._theme_cfg.get("border") or "#1e293b")
+            text = str(self._theme_cfg.get("text") or "#f8fafc")
+            muted = str(self._theme_cfg.get("muted") or "#94a3b8")
+            icon_col = str(self._theme_cfg.get("iconColor") or muted)
+            badge_bg = str(self._theme_cfg.get("badgeBg") or "rgba(56, 189, 248, 0.12)")
+            badge_text = str(self._theme_cfg.get("badgeText") or "#38bdf8")
+            badge_border = str(self._theme_cfg.get("badgeBorder") or "rgba(56, 189, 248, 0.28)")
+            hover_bg = str(self._theme_cfg.get("hoverBg") or "rgba(248, 250, 252, 0.10)")
+
+            if cfg.get("title"):
+                self._title_lbl.setText(str(cfg["title"]))
+            if cfg.get("subtitle"):
+                self._badge_lbl.setText(str(cfg["subtitle"]))
+            if "online" in cfg:
+                self.set_online_state(bool(cfg["online"]), str(cfg.get("statusText") or ""))
+            else:
+                self.set_online_state(self._is_online, self._status_lbl.text())
+
+            if bg_css:
+                self.setStyleSheet(f"#ExamTitleBar {{ background: {bg_css}; border-bottom: none; }}")
+            else:
+                self.setStyleSheet(f"#ExamTitleBar {{ background-color: {bg}; border-bottom: 1px solid {border}; }}")
+            self._title_lbl.setStyleSheet(
+                f"color: {text}; font-weight: 700; font-size: 12.5px; letter-spacing: 0.1px; background: transparent;"
+            )
+            self._badge_lbl.setStyleSheet(
+                f"color: {badge_text}; background-color: {badge_bg}; border: 1px solid {badge_border}; "
+                f"border-radius: 9px; padding: 1px 8px; font-size: 10.5px; font-weight: 600;"
+            )
+            btn_css = (
+                f"QPushButton {{ background: transparent; border: none; border-radius: 0px; padding: 0px; }} "
+                f"QPushButton:hover {{ background-color: {hover_bg}; }}"
+            )
+            close_css = (
+                "QPushButton { background: transparent; border: none; border-radius: 0px; padding: 0px; } "
+                "QPushButton:hover { background-color: #c42b1c; }"
+            )
+            for b in (self._btn_reload, self._btn_min, self._btn_max):
+                b.setStyleSheet(btn_css)
+            self._btn_close.setStyleSheet(close_css)
+
+            self._btn_reload.setIcon(_draw_chrome_icon("reload", icon_col, 12))
+            self._btn_min.setIcon(_draw_chrome_icon("min", icon_col, 11))
+            self._btn_max.setIcon(_draw_chrome_icon("restore" if self._maximized else "max", icon_col, 11))
+            self._btn_close.setIcon(_draw_chrome_icon("close", icon_col, 11))
+
+        def mousePressEvent(self, event: Any) -> None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                wh = self._owner.windowHandle()
+                if wh is not None and hasattr(wh, "startSystemMove"):
+                    try:
+                        if wh.startSystemMove():
+                            event.accept()
+                            return
+                    except Exception:
+                        pass
+                self._drag_offset = event.globalPosition().toPoint() - self._owner.frameGeometry().topLeft()
+                event.accept()
+
+        def mouseMoveEvent(self, event: Any) -> None:
+            if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+                if self._owner.isMaximized():
+                    old_w = max(1, self._owner.width())
+                    ratio = min(0.95, max(0.05, self._drag_offset.x() / old_w))
+                    self._owner.showNormal()
+                    from PySide6.QtCore import QPoint
+
+                    self._drag_offset = QPoint(int(self._owner.width() * ratio), min(self._drag_offset.y(), self.height()))
+                self._owner.move(event.globalPosition().toPoint() - self._drag_offset)
+                event.accept()
+
+        def mouseReleaseEvent(self, event: Any) -> None:
+            self._drag_offset = None
+            super().mouseReleaseEvent(event)
+
+        def mouseDoubleClickEvent(self, event: Any) -> None:
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._owner.toggle_maximize()
+                event.accept()
+
+    class ExamKeyEventFilter(QObject):
+        def __init__(self, owner: "ExamMainWindow") -> None:
+            super().__init__(owner)
+            self._owner = owner
+
+        def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+            ev_type = event.type()
+            if sys.platform == "darwin" and ev_type == QEvent.Type.FileOpen:
+                try:
+                    url_str = event.url().toString() if hasattr(event, "url") else ""
+                    file_str = event.file() if hasattr(event, "file") else ""
+                    target = url_str or ""
+                    if not target and file_str and os.path.isfile(file_str):
+                        from urllib.parse import quote as _url_quote
+                        data = _json.loads(Path(file_str).read_text(encoding="utf-8"))
+                        if data.get("launch_uri"):
+                            target = str(data["launch_uri"])
+                        elif data.get("ticket"):
+                            t_q = _url_quote(str(data["ticket"]), safe="")
+                            s_val = str(data.get("server_url") or "").strip()
+                            target = f"examproctor://launch?ticket={t_q}" + (f"&server={_url_quote(s_val, safe='')}" if s_val else "")
+                    if target.lower().startswith("examproctor://restore"):
+                        return True
+                    if target.lower().startswith("examproctor://") and not self._owner.is_kiosk_locked():
+                        if on_enter_exam is not None:
+                            QTimer.singleShot(0, lambda t=target: self._owner._native_bridge.requestEnterExam("__fileopen__", t))
+                        return True
+                except Exception as exc:
+                    _LOG.warning("macOS FileOpen dispatch warning: %s", exc)
+                return False
+
+            if not self._owner.is_kiosk_locked():
+                return False
+            if ev_type in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+                key_ev: Any = event
+                mods = key_ev.modifiers()
+                key = key_ev.key()
+                # On macOS Qt maps physical Cmd -> ControlModifier and physical Ctrl -> MetaModifier.
+                # Keep physical Ctrl (^C, ^D, ^R, ^L, ^U, ^W) working inside XTerm; block Cmd shortcuts.
+                primary_mod = (
+                    bool(mods & Qt.KeyboardModifier.ControlModifier)
+                    if sys.platform == "darwin"
+                    else bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
+                )
+                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+
+                # Block Paste (Ctrl+V / Cmd+V / Shift+Insert) everywhere; keep Ctrl+C enabled for SIGINT
+                if key_ev.matches(QKeySequence.StandardKey.Paste) or (primary_mod and key == Qt.Key.Key_V) or (
+                    shift and key == Qt.Key.Key_Insert
+                ):
+                    if ev_type == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                    return True
+                # Block F1-F12, Print, Menu/Win keys, Close/Refresh/NewWindow/DevTools (+ Cmd+H/M on macOS)
+                if Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12:
+                    if ev_type == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                    return True
+                if key in (
+                    Qt.Key.Key_Print,
+                    Qt.Key.Key_Menu,
+                    Qt.Key.Key_Super_L,
+                    Qt.Key.Key_Super_R,
+                    Qt.Key.Key_Meta,
+                ):
+                    return True
+                if alt and key in (Qt.Key.Key_F4, Qt.Key.Key_Tab, Qt.Key.Key_Escape, Qt.Key.Key_Space):
+                    if ev_type == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                    return True
+                blocked_primary = {
+                    Qt.Key.Key_R, Qt.Key.Key_W, Qt.Key.Key_Q, Qt.Key.Key_T, Qt.Key.Key_N,
+                    Qt.Key.Key_P, Qt.Key.Key_O, Qt.Key.Key_L, Qt.Key.Key_J,
+                    Qt.Key.Key_U, Qt.Key.Key_I, Qt.Key.Key_F5,
+                }
+                if sys.platform == "darwin":
+                    blocked_primary.update({Qt.Key.Key_H, Qt.Key.Key_M})
+                if primary_mod and key in blocked_primary:
+                    if ev_type == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                    return True
+            return False
+
+    class ExamMainWindow(QMainWindow):
+        def __init__(self, curtains: MultiMonitorCurtainManager, hook_bridge: AgentHookBridge) -> None:
+            super().__init__()
+            self._curtains = curtains
+            self._bridge = hook_bridge
+            self._kiosk_locked = bool(kiosk_locked)
+            self._allow_exit = False
+            self.setWindowTitle(app_display_name)
+            if icon_path and os.path.isfile(icon_path):
+                try:
+                    self.setWindowIcon(QIcon(icon_path))
+                except Exception:
+                    pass
+
+            # Persistent isolated WebEngine profiles for Desktop Portal + Faculty so first login stays signed in
+            # until explicit logout. Legacy CLI `--launch-uri` standalone runs remain ephemeral.
+            if is_faculty_role:
+                fac_storage, fac_cache = _role_webengine_storage_dirs("ExamProctorFaculty")
+                self._profile = QWebEngineProfile("ExamProctorFaculty", self)
+                self._profile.setPersistentStoragePath(str(fac_storage))
+                self._profile.setCachePath(str(fac_cache))
+                self._profile.setPersistentCookiesPolicy(
+                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
+                )
+            elif not kiosk_locked:
+                stu_storage, stu_cache = _role_webengine_storage_dirs("ExamProctor")
+                self._profile = QWebEngineProfile("ExamProctorStudent", self)
+                self._profile.setPersistentStoragePath(str(stu_storage))
+                self._profile.setCachePath(str(stu_cache))
+                self._profile.setPersistentCookiesPolicy(
+                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
+                )
+            else:
+                self._profile = QWebEngineProfile(self)
+                self._profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+                self._profile.setPersistentCookiesPolicy(
+                    QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies
+                )
+
+            base_ua = self._profile.httpUserAgent() or ""
+            ua_tag = "ExamProctorFaculty/2.0" if is_faculty_role else "ExamProctor/2.0"
+            if ua_tag not in base_ua:
+                self._profile.setHttpUserAgent(f"{base_ua} {ua_tag}".strip())
+            self._interceptor = ExamRequestInterceptor(self)
+            self._profile.setUrlRequestInterceptor(self._interceptor)
+            self._profile.downloadRequested.connect(self._on_download_requested)
+
+            self._page = HardenedExamPage(self._profile, self)
+            self._portal_profile = self._profile
+            self._portal_page = self._page
+            self._exam_ephemeral_profile: Any = None
+            self._exam_channel: Any = None
+            default_bg = "#ffffff" if is_faculty_role else "#0b1120"
+            default_border = "#e2e8f0" if is_faculty_role else "#1e293b"
+            self._chrome_bg = default_bg
+            self._chrome_border = default_border
+            self._chrome_dark = not is_faculty_role
+            self._showing_offline_page = False
+            self._page.setBackgroundColor(QColor(default_bg))
+
+            self._native_bridge = NativeProctorBridge(self, hook_bridge)
+            self._channel = QWebChannel(self._page)
+            self._channel.registerObject("examProctorNative", self._native_bridge)
+            self._page.setWebChannel(self._channel)
+            self._configure_page(self._page, self._profile, app_role="faculty" if is_faculty_role else "student")
+
+            self._faculty_popups: List[Any] = []
+            if is_faculty_role and hasattr(self._page, "printRequested"):
+                try:
+                    self._page.printRequested.connect(lambda p=self._page: self._on_print_requested(p))
+                except Exception:
+                    pass
+
+            self._container = QWidget(self)
+            self._container.setObjectName("ExamWindowContainer")
+            self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {default_bg}; border: 1px solid {default_border}; }}")
+            vbox = QVBoxLayout(self._container)
+            vbox.setContentsMargins(0, 0, 0, 0)
+            vbox.setSpacing(0)
+
+            self._titlebar = ExamTitleBar(
+                self,
+                title_text=app_display_name,
+                role_badge="Faculty Portal" if is_faculty_role else "Student Portal",
+                ico_path=icon_path,
+            )
+            vbox.addWidget(self._titlebar)
+
+            self._view = QWebEngineView(self._container)
+            self._view.setPage(self._page)
+            if not is_faculty_role:
+                self._view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+            vbox.addWidget(self._view, 1)
+
+            self._mac_edit_menu: Any = None
+            if sys.platform == "darwin" and not kiosk_locked:
+                try:
+                    mb = self.menuBar()
+                    edit_menu = mb.addMenu("Edit")
+                    edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
+                    edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
+                    edit_menu.addSeparator()
+                    edit_menu.addAction("Cut", QKeySequence.StandardKey.Cut, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Cut))
+                    edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
+                    edit_menu.addAction("Paste", QKeySequence.StandardKey.Paste, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Paste))
+                    edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+                    self._mac_edit_menu = edit_menu
+                except Exception:
+                    pass
+                try:
+                    self._size_grip = QSizeGrip(self._container)
+                    self._size_grip.setFixedSize(14, 14)
+                    self._size_grip.setStyleSheet("background: transparent;")
+                except Exception:
+                    self._size_grip = None
+            else:
+                self._size_grip = None
+
+            self.setCentralWidget(self._container)
+
+            self._view.loadFinished.connect(self._on_portal_load_finished)
+            self._view.titleChanged.connect(self._on_page_title_changed)
+            self._bridge.finish_signal.connect(self._handle_exam_finished)
+            self._apply_window_mode()
+            self._view.load(QUrl(start_url))
+
+        def _configure_page(self, page: QWebEnginePage, profile: QWebEngineProfile, app_role: str) -> None:
+            page.featurePermissionRequested.connect(page._on_feature_permission)
+            page.fullScreenRequested.connect(self._on_fullscreen_requested)
+            if hasattr(page, "renderProcessTerminated"):
+                page.renderProcessTerminated.connect(
+                    lambda status, code, p=page: self._on_render_process_terminated(p, status, code)
+                )
+            self._install_bridge_script(app_role=app_role, target_profile=profile)
+            settings = page.settings()
+            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, bool(is_faculty_role))
+            settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, bool(is_faculty_role))
+            settings.setAttribute(QWebEngineSettings.WebAttribute.AllowRunningInsecureContent, False)
+            settings.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled, False)
+            if is_faculty_role:
+                for clip_attr in ("JavascriptCanAccessClipboard", "JavascriptCanPaste"):
+                    if hasattr(QWebEngineSettings.WebAttribute, clip_attr):
+                        settings.setAttribute(getattr(QWebEngineSettings.WebAttribute, clip_attr), True)
+            if hasattr(QWebEngineSettings.WebAttribute, "PdfViewerEnabled"):
+                settings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
+
+        def _enter_ephemeral_exam_profile(self) -> None:
+            if is_faculty_role or self._exam_ephemeral_profile is not None:
+                return
+            try:
+                eph_prof = QWebEngineProfile(self)
+                eph_prof.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+                eph_prof.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies)
+                eph_prof.setHttpUserAgent(self._portal_profile.httpUserAgent())
+                eph_prof.setUrlRequestInterceptor(self._interceptor)
+                eph_prof.downloadRequested.connect(self._on_download_requested)
+
+                eph_page = HardenedExamPage(eph_prof, self)
+                eph_page.setBackgroundColor(QColor("#0b1120"))
+                eph_chan = QWebChannel(eph_page)
+                eph_chan.registerObject("examProctorNative", self._native_bridge)
+                eph_page.setWebChannel(eph_chan)
+                self._configure_page(eph_page, eph_prof, app_role="student")
+
+                self._exam_ephemeral_profile = eph_prof
+                self._exam_channel = eph_chan
+                self._page = eph_page
+                self._view.setPage(eph_page)
+            except Exception as exc:
+                _LOG.warning("Failed initializing ephemeral exam profile; keeping portal profile: %s", exc)
+
+        def _restore_portal_profile(self) -> None:
+            if self._exam_ephemeral_profile is None:
+                return
+            old_page = self._page
+            old_prof = self._exam_ephemeral_profile
+            old_chan = self._exam_channel
+            self._exam_ephemeral_profile = None
+            self._exam_channel = None
+            self._page = self._portal_page
+            self._view.setPage(self._portal_page)
+            for obj in (old_page, old_chan, old_prof):
+                if obj is not None:
+                    try:
+                        obj.setParent(None)
+                        obj.deleteLater()
+                    except Exception:
+                        pass
+
+        def _install_bridge_script(self, app_role: str, target_profile: Optional[QWebEngineProfile] = None) -> None:
+            qwc_js = ""
+            qf = QFile(":/qtwebchannel/qwebchannel.js")
+            if qf.open(QIODevice.OpenModeFlag.ReadOnly):
+                qwc_js = bytes(qf.readAll()).decode("utf-8", errors="replace")
+                qf.close()
+            if not qwc_js:
+                return
+            wrapper_js = f"""
+{qwc_js}
+;(function() {{
+  if (window.ExamProctorShell && window.ExamProctorShell.isNative) return;
+  let _nativeObj = null;
+  let _pendingSeq = 0;
+  const _enterWaiters = {{}};
+  const _exitWaiters = {{}};
+  const _ready = new Promise((resolve) => {{
+    function initChannel() {{
+      if (typeof QWebChannel === 'undefined' || !window.qt || !window.qt.webChannelTransport) {{
+        setTimeout(initChannel, 15);
+        return;
+      }}
+      new QWebChannel(window.qt.webChannelTransport, function(channel) {{
+        _nativeObj = channel.objects.examProctorNative;
+        if (_nativeObj) {{
+          _nativeObj.enterExamCompleted.connect(function(reqId, rawJson) {{
+            const w = _enterWaiters[reqId];
+            if (!w) return;
+            delete _enterWaiters[reqId];
+            try {{
+              const parsed = JSON.parse(rawJson || '{{}}');
+              if (parsed.ok) w.resolve(parsed);
+              else w.reject(new Error(parsed.error || 'Failed to enter exam mode'));
+            }} catch (e) {{ w.reject(e); }}
+          }});
+          _nativeObj.exitExamCompleted.connect(function(reqId, rawJson) {{
+            const w = _exitWaiters[reqId];
+            if (!w) return;
+            delete _exitWaiters[reqId];
+            try {{ w.resolve(JSON.parse(rawJson || '{{}}')); }} catch {{ w.resolve({{ ok: true }}); }}
+          }});
+        }}
+        resolve(_nativeObj);
+      }});
+    }}
+    initChannel();
+  }});
+  window.ExamProctorShell = {{
+    isNative: true,
+    isKioskLocked: {'true' if self._kiosk_locked else 'false'},
+    role: {_json.dumps(app_role)},
+    syncTitleBar: function(cfg) {{
+      const payload = JSON.stringify(cfg || {{}});
+      _ready.then(function(obj) {{
+        if (obj && typeof obj.syncTitleBar === 'function') {{
+          try {{ obj.syncTitleBar(payload); }} catch (_) {{}}
+        }}
+      }});
+    }},
+    startExamSession: async function(ticket) {{
+      const obj = await _ready;
+      if (!obj) throw new Error('ExamProctor native bridge unavailable');
+      const reqId = 'enter_' + (++_pendingSeq) + '_' + Date.now();
+      return new Promise((resolve, reject) => {{
+        _enterWaiters[reqId] = {{ resolve, reject }};
+        obj.requestEnterExam(reqId, String(ticket || ''));
+      }});
+    }},
+    finishExamSession: async function(reason) {{
+      const obj = await _ready;
+      if (!obj) return {{ ok: false }};
+      const reqId = 'exit_' + (++_pendingSeq) + '_' + Date.now();
+      return new Promise((resolve, reject) => {{
+        _exitWaiters[reqId] = {{ resolve, reject }};
+        obj.requestExitExam(reqId, String(reason || 'finished'));
+      }});
+    }}
+  }};
+}})();
+"""
+            prof = target_profile or self._profile
+            scripts_coll = prof.scripts()
+            try:
+                for old_s in list(scripts_coll.find("examproctor_native_shell_bridge")):
+                    scripts_coll.remove(old_s)
+            except Exception:
+                pass
+            scr = QWebEngineScript()
+            scr.setName("examproctor_native_shell_bridge")
+            scr.setSourceCode(wrapper_js)
+            scr.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
+            scr.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
+            scr.setRunsOnSubFrames(False)
+            scripts_coll.insert(scr)
+
+        def reload_view(self) -> None:
+            cur = self._view.url().toString()
+            if not cur or cur.startswith("data:") or cur == "about:blank" or self._showing_offline_page:
+                self._showing_offline_page = False
+                self._view.load(QUrl(start_url))
+            else:
+                self._view.reload()
+
+        def _on_render_process_terminated(self, page: QWebEnginePage, status: Any, exit_code: int) -> None:
+            normal_status = getattr(QWebEnginePage.RenderProcessTerminationStatus, "NormalTerminationStatus", 0)
+            if status == normal_status:
+                return
+            inj = _detect_conflicting_overlay_dlls()
+            _LOG.error(
+                "QtWebEngine render/GPU process terminated abnormally (status=%s, code=%s, overlays=%s)",
+                status,
+                exit_code,
+                inj or "none",
+            )
+            try:
+                _software_gpu_flag_path(app_display_name).write_text("1", encoding="utf-8")
+            except Exception:
+                pass
+            retries = int(getattr(self, "_render_crash_retries", 0))
+            if retries < 2 and page is self._view.page():
+                self._render_crash_retries = retries + 1
+                QTimer.singleShot(250, self.reload_view)
+
+        def _on_fullscreen_requested(self, req: Any) -> None:
+            toggle_on = bool(req.toggleOn()) if hasattr(req, "toggleOn") else True
+            if self._kiosk_locked:
+                if toggle_on:
+                    try:
+                        req.accept()
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        req.reject()
+                    except Exception:
+                        pass
+                self.showFullScreen()
+                self.activateWindow()
+                self.raise_()
+                return
+            try:
+                req.accept()
+            except Exception:
+                pass
+            if toggle_on:
+                self.showFullScreen()
+            else:
+                self.showNormal()
+
+        def _on_page_title_changed(self, page_title: str) -> None:
+            clean = (page_title or "").strip()
+            if clean:
+                self.setWindowTitle(clean)
+
+        def apply_chrome_theme(self, cfg: dict) -> None:
+            if not isinstance(cfg, dict):
+                return
+            bg = str(cfg.get("bg") or self._chrome_bg)
+            border = str(cfg.get("border") or self._chrome_border)
+            theme_mode = str(cfg.get("theme") or ("dark" if self._chrome_dark else "light")).lower()
+            self._chrome_bg = bg
+            self._chrome_border = border
+            self._chrome_dark = theme_mode == "dark"
+            try:
+                self._page.setBackgroundColor(QColor(bg))
+            except Exception:
+                pass
+            self._titlebar.apply_theme(cfg)
+            self._sync_container_border()
+            self._apply_win11_dwm_frame()
+
+        def _sync_container_border(self) -> None:
+            if self._kiosk_locked or self.isMaximized():
+                self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {self._chrome_bg}; border: none; }}")
+            else:
+                self._container.setStyleSheet(
+                    f"#ExamWindowContainer {{ background-color: {self._chrome_bg}; border: 1px solid {self._chrome_border}; }}"
+                )
+
+        def toggle_maximize(self) -> None:
+            if self._kiosk_locked:
+                return
+            if self.isMaximized():
+                self.showNormal()
+            else:
+                self.showMaximized()
+
+        def changeEvent(self, event: Any) -> None:
+            if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_titlebar"):
+                self._titlebar.set_maximized(self.isMaximized())
+                self._sync_container_border()
+            elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and hasattr(self, "_view"):
+                try:
+                    target = self._view.focusProxy() or self._view
+                    target.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+                except Exception:
+                    pass
+            super().changeEvent(event)
+
+        def nativeEvent(self, eventType: Any, message: Any) -> Tuple[bool, int]:
+            if os.name == "nt" and not self._kiosk_locked:
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+
+                    msg = wintypes.MSG.from_address(int(message))
+                    if msg.message == 0x0024:  # WM_GETMINMAXINFO -> constrain maximize to monitor work area (preserve taskbar)
+                        class _POINT(ctypes.Structure):
+                            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+                        class _MINMAXINFO(ctypes.Structure):
+                            _fields_ = [
+                                ("ptReserved", _POINT),
+                                ("ptMaxSize", _POINT),
+                                ("ptMaxPosition", _POINT),
+                                ("ptMinTrackSize", _POINT),
+                                ("ptMaxTrackSize", _POINT),
+                            ]
+
+                        class _MONITORINFO(ctypes.Structure):
+                            _fields_ = [
+                                ("cbSize", wintypes.DWORD),
+                                ("rcMonitor", wintypes.RECT),
+                                ("rcWork", wintypes.RECT),
+                                ("dwFlags", wintypes.DWORD),
+                            ]
+
+                        hmon = ctypes.windll.user32.MonitorFromWindow(msg.hWnd, 2)
+                        mi = _MONITORINFO()
+                        mi.cbSize = ctypes.sizeof(_MONITORINFO)
+                        if hmon and ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                            mmi = _MINMAXINFO.from_address(int(msg.lParam))
+                            mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left
+                            mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top
+                            mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
+                            mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
+                            return True, 0
+                    elif msg.message == 0x0084 and hasattr(self, "_titlebar"):  # WM_NCHITTEST -> native edges + titlebar Aero Snap
+                        x_pos = ctypes.c_short(msg.lParam & 0xFFFF).value
+                        y_pos = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+                        rc = wintypes.RECT()
+                        if ctypes.windll.user32.GetWindowRect(msg.hWnd, ctypes.byref(rc)):
+                            dpr = float(self.devicePixelRatioF() or 1.0)
+                            border = max(5, int(6 * dpr))
+                            tb_h = int(self._titlebar.height() * dpr)
+                            if rc.top <= y_pos < rc.top + tb_h:
+                                local_x = int((x_pos - rc.left) / dpr)
+                                local_y = int((y_pos - rc.top) / dpr)
+                                child = self.childAt(QPoint(local_x, local_y))
+                                if isinstance(child, QPushButton):
+                                    return super().nativeEvent(eventType, message)
+                            if not self.isMaximized():
+                                left = x_pos < rc.left + border
+                                right = x_pos >= rc.right - border
+                                top = y_pos < rc.top + border
+                                bottom = y_pos >= rc.bottom - border
+                                if top and left:
+                                    return True, 13  # HTTOPLEFT
+                                if top and right:
+                                    return True, 14  # HTTOPRIGHT
+                                if bottom and left:
+                                    return True, 16  # HTBOTTOMLEFT
+                                if bottom and right:
+                                    return True, 17  # HTBOTTOMRIGHT
+                                if left:
+                                    return True, 10  # HTLEFT
+                                if right:
+                                    return True, 11  # HTRIGHT
+                                if top:
+                                    return True, 12  # HTTOP
+                                if bottom:
+                                    return True, 15  # HTBOTTOM
+                            if rc.top <= y_pos < rc.top + tb_h:
+                                return True, 2  # HTCAPTION
+                except Exception:
+                    pass
+            return super().nativeEvent(eventType, message)
+
+        @staticmethod
+        def _hex_to_colorref(hex_color: str, fallback: int = 0x003B291E) -> int:
+            s = (hex_color or "").strip().lstrip("#")
+            if len(s) == 6:
+                try:
+                    r = int(s[0:2], 16)
+                    g = int(s[2:4], 16)
+                    b = int(s[4:6], 16)
+                    return (b << 16) | (g << 8) | r
+                except ValueError:
+                    pass
+            return fallback
+
+        def _apply_win11_dwm_frame(self) -> None:
+            """Apply native Windows 11 DWM rounded corners & adaptive border on unlocked frameless window."""
+            if os.name != "nt" or self._kiosk_locked:
+                return
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = wintypes.HWND(int(self.winId()))
+                dwm = ctypes.windll.dwmapi
+                dark_val = ctypes.c_int(1 if self._chrome_dark else 0)
+                dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
+                corner_round = ctypes.c_int(2)  # DWMWCP_ROUND
+                dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_round), ctypes.sizeof(corner_round))
+                border_col = wintypes.DWORD(self._hex_to_colorref(self._chrome_border))
+                dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+            except Exception:
+                pass
+
+        def _create_faculty_popup_page(self) -> Any:
+            popup_view = QWebEngineView(self)
+            popup_view.setWindowFlag(Qt.WindowType.Window, True)
+            popup_view.setWindowTitle(f"{app_display_name} — Print / Preview")
+            popup_view.resize(920, 740)
+            popup_page = HardenedExamPage(self._profile, self)
+            psettings = popup_page.settings()
+            psettings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            if hasattr(QWebEngineSettings.WebAttribute, "PdfViewerEnabled"):
+                psettings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
+            popup_view.setPage(popup_page)
+            if hasattr(popup_page, "printRequested"):
+                try:
+                    popup_page.printRequested.connect(lambda p=popup_page: self._on_print_requested(p))
+                except Exception:
+                    pass
+            if hasattr(popup_page, "windowCloseRequested"):
+                try:
+                    popup_page.windowCloseRequested.connect(popup_view.close)
+                except Exception:
+                    pass
+            popup_view.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            popup_view.destroyed.connect(
+                lambda _obj=None, pv=popup_view: self._faculty_popups.remove(pv) if pv in self._faculty_popups else None
+            )
+            self._faculty_popups.append(popup_view)
+            popup_view.show()
+            return popup_page
+
+        def _on_print_requested(self, target_page: Any) -> None:
+            try:
+                dl_base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation) or str(
+                    Path(_tempfile.gettempdir())
+                )
+                out_pdf = str(Path(dl_base) / f"ExamProctor_Print_{int(time.time())}.pdf")
+                if hasattr(target_page, "pdfPrintingFinished"):
+                    def _after_pdf(path: str, ok_pdf: bool) -> None:
+                        if ok_pdf and path:
+                            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+                    target_page.pdfPrintingFinished.connect(
+                        _after_pdf,
+                        Qt.ConnectionType.SingleShotConnection,
+                    )
+                target_page.printToPdf(out_pdf)
+            except Exception as exc:
+                _LOG.warning("Print to PDF fallback error: %s", exc)
+
+        def _on_download_requested(self, item: Any) -> None:
+            if self._kiosk_locked:
+                try:
+                    item.cancel()
+                except Exception:
+                    pass
+                return
+            try:
+                default_name = item.downloadFileName() or "download"
+                dl_base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation) or str(
+                    Path.home() / "Downloads"
+                )
+                downloads_dir = str(Path(dl_base) / default_name)
+                dest, _ = QFileDialog.getSaveFileName(self, f"{app_display_name} — Save File", downloads_dir)
+                if dest:
+                    dest_p = Path(dest)
+                    item.setDownloadDirectory(str(dest_p.parent))
+                    item.setDownloadFileName(dest_p.name)
+                    if hasattr(item, "isFinishedChanged"):
+                        item.isFinishedChanged.connect(
+                            lambda it=item, p=str(dest_p): _LOG.info(
+                                "Download finished: %s (state=%s)", p, getattr(it, "state", lambda: None)()
+                            )
+                        )
+                    item.accept()
+                else:
+                    item.cancel()
+            except Exception as exc:
+                _LOG.warning("Download handler error: %s", exc)
+                try:
+                    item.cancel()
+                except Exception:
+                    pass
+
+        def _on_portal_load_finished(self, ok: bool) -> None:
+            if getattr(self, "_expecting_offline_html_load", False):
+                self._expecting_offline_html_load = False
+                return
+            self._showing_offline_page = False
+            if hasattr(self, "_titlebar"):
+                self._titlebar.set_online_state(bool(ok), "Connected" if ok else "Offline")
+            if ok or self._kiosk_locked:
+                return
+            self._showing_offline_page = True
+            self._expecting_offline_html_load = True
+            mac_hint = (
+                "<p style='font-size:12px;color:#fbbf24'>macOS 15+: Enable Local Network access for "
+                f"{app_display_name} in System Settings &rarr; Privacy &amp; Security &rarr; Local Network.</p>"
+                if sys.platform == "darwin"
+                else ""
+            )
+            offline_html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body{{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1120;color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,sans-serif}}
+.card{{max-width:460px;padding:32px;background:#0f172a;border:1px solid #1e293b;border-radius:16px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.45)}}
+h2{{margin:0 0 10px;font-size:20px;color:#f8fafc}}
+p{{margin:0 0 18px;font-size:14px;line-height:1.55;color:#94a3b8}}
+button{{background:#2563eb;color:#fff;border:none;border-radius:10px;padding:11px 22px;font-size:14px;font-weight:700;cursor:pointer;margin:4px}}
+button:hover{{background:#1d4ed8}}
+</style></head><body><div class="card">
+<h2>Connecting to Exam Server…</h2>
+<p>Unable to reach the examination server right now (<code>{_json.dumps(raw_origin)[1:-1]}</code>). Verify that the exam server is running and this device is connected to the exam network/hotspot, then retry.</p>
+{mac_hint}
+<div>
+  <button type="button" onclick="retryConnect()">Retry Connection</button>
+</div>
+<script>
+function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
+</script>
+</div></body></html>"""
+            self._view.setHtml(offline_html, QUrl(start_url))
+
+        def is_kiosk_locked(self) -> bool:
+            return self._kiosk_locked
+
+        def set_kiosk_locked(self, locked: bool) -> None:
+            self._kiosk_locked = bool(locked)
+            self._titlebar.setVisible(not self._kiosk_locked)
+            if getattr(self, "_mac_edit_menu", None) is not None:
+                try:
+                    self._mac_edit_menu.menuAction().setVisible(not self._kiosk_locked)
+                    for act in self._mac_edit_menu.actions():
+                        act.setEnabled(not self._kiosk_locked)
+                except Exception:
+                    pass
+            self._apply_window_mode()
+            try:
+                if getattr(self, "_page", None) is not None:
+                    self._page.runJavaScript(
+                        f"if (window.ExamProctorShell) window.ExamProctorShell.isKioskLocked = {'true' if self._kiosk_locked else 'false'};"
+                    )
+            except Exception:
+                pass
+
+        def _apply_macos_capture_protection(self) -> None:
+            """Prevent screen capture/recording of the locked exam window via NSWindow.setSharingType_(0)."""
+            if sys.platform != "darwin":
+                return
+            try:
+                objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                objc.sel_registerName.restype = ctypes.c_void_p
+                msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                ns_view = ctypes.c_void_p(int(self.winId()))
+                if not ns_view:
+                    return
+                ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
+                if not ns_win:
+                    return
+                # NSWindowSharingNone = 0, NSWindowSharingReadOnly = 1
+                msg_set = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(
+                    ("objc_msgSend", objc)
+                )
+                msg_set(
+                    ns_win,
+                    objc.sel_registerName(b"setSharingType:"),
+                    0 if self._kiosk_locked else 1,
+                )
+            except Exception:
+                pass
+
+        def resizeEvent(self, event: Any) -> None:
+            super().resizeEvent(event)
+            if getattr(self, "_size_grip", None) is not None and not self._kiosk_locked:
+                try:
+                    self._size_grip.move(
+                        max(0, self._container.width() - self._size_grip.width()),
+                        max(0, self._container.height() - self._size_grip.height()),
+                    )
+                    self._size_grip.raise_()
+                except Exception:
+                    pass
+
+        def _apply_window_mode(self) -> None:
+            if sys.platform == "darwin" and self.isFullScreen():
+                self.showNormal()
+            if self._kiosk_locked:
+                if getattr(self, "_size_grip", None) is not None:
+                    self._size_grip.setVisible(False)
+                self._titlebar.setVisible(False)
+                self._sync_container_border()
+                self.setWindowFlags(
+                    Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                )
+                if sys.platform == "darwin":
+                    self.show()
+                primary = app.primaryScreen()
+                if primary is not None:
+                    self.setGeometry(primary.geometry())
+                self.showFullScreen()
+                self._apply_macos_capture_protection()
+                if sys.platform == "darwin":
+                    QTimer.singleShot(250, self._apply_macos_capture_protection)
+                self.activateWindow()
+                self.raise_()
+                self._view.setFocus()
+                self._curtains.set_active(True)
+                _set_windows_awake_state(True)
+            else:
+                _set_windows_awake_state(False)
+                if getattr(self, "_size_grip", None) is not None:
+                    self._size_grip.setVisible(True)
+                self._titlebar.setVisible(True)
+                self._sync_container_border()
+                self._curtains.set_active(False)
+                self.setWindowFlags(
+                    Qt.WindowType.FramelessWindowHint
+                    | Qt.WindowType.WindowSystemMenuHint
+                    | Qt.WindowType.WindowMinMaxButtonsHint
+                )
+                primary = app.primaryScreen()
+                if primary is not None:
+                    avail = primary.availableGeometry()
+                    w = min(avail.width(), min(1320, max(760, int(avail.width() * 0.92))))
+                    h = min(avail.height(), min(840, max(500, int(avail.height() * 0.90))))
+                    min_w = min(avail.width(), min(820, max(560, avail.width() - 40)))
+                    min_h = min(avail.height(), min(500, max(400, avail.height() - 40)))
+                    self.setMinimumSize(min_w, min_h)
+                    self.resize(w, h)
+                    self.move(
+                        avail.left() + max(0, (avail.width() - w) // 2),
+                        avail.top() + max(0, (avail.height() - h) // 2),
+                    )
+                else:
+                    self.resize(1320, 840)
+                self.showNormal()
+                self.show()
+                self._apply_win11_dwm_frame()
+                self._apply_macos_capture_protection()
+                self.activateWindow()
+
+        def _handle_exam_finished(self, reason: str) -> None:
+            if not self._kiosk_locked:
+                _LOG.info("Ignoring late watchdog finish (%s) — shell already returned to portal", reason)
+                return
+            _LOG.info("Exam finished (%s); releasing kiosk lock", reason)
+            if on_exit_exam is not None:
+                self._native_bridge.perform_exit("__agent_finish__", reason, bypass_policy=True)
+                return
+            self._allow_exit = True
+            self._curtains.set_active(False)
+            self.close()
+
+        def closeEvent(self, event: Any) -> None:
+            if self._kiosk_locked and not self._allow_exit:
+                event.ignore()
+                return
+            _set_windows_awake_state(False)
+            self._curtains.set_active(False)
+            try:
+                self._view.loadFinished.disconnect(self._on_portal_load_finished)
+            except Exception:
+                pass
+            try:
+                self._view.titleChanged.disconnect(self._on_page_title_changed)
+            except Exception:
+                pass
+            try:
+                self._view.setPage(None)
+                self._page.setParent(None)
+                self._page.deleteLater()
+            except Exception:
+                pass
+            super().closeEvent(event)
+
+    hook_bridge = AgentHookBridge()
+    curtains = MultiMonitorCurtainManager(app, on_screen_change)
+    window = ExamMainWindow(curtains, hook_bridge)
+
+    if ipc_server is not None:
+        def _on_ipc_activate() -> None:
+            while ipc_server.hasPendingConnections():
+                conn = ipc_server.nextPendingConnection()
+                if conn is not None:
+                    conn.waitForReadyRead(100)
+                    conn.close()
+                    conn.deleteLater()
+            if window.isMinimized():
+                window.showNormal()
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+        ipc_server.newConnection.connect(_on_ipc_activate)
+
+    key_filter = ExamKeyEventFilter(window)
+    app.installEventFilter(key_filter)
+
+    # Decoupled Watchdog / Low-Level Input Hook Runner:
+    # `watchdog.start()` MUST spawn dedicated OS threads (`GetMessageW` / `CFRunLoopRun`)
+    # strictly outside the QtWebEngine UI thread so LowLevelHooksTimeout is never hit.
+    if watchdog is not None:
+        def _start_detached_watchdog() -> None:
+            try:
+                if hasattr(watchdog, "set_ui_bridge"):
+                    watchdog.set_ui_bridge(hook_bridge)
+                watchdog.start()
+            except Exception as exc:
+                _LOG.error("Detached watchdog thread failed: %s", exc)
+
+        threading.Thread(
+            target=_start_detached_watchdog,
+            name="examproctor-hook-supervisor",
+            daemon=True,
+        ).start()
+
+    try:
+        return int(app.exec())
+    finally:
+        try:
+            app.removeEventFilter(key_filter)
+        except Exception:
+            pass
+        if bridge is not None:
+            bridge.stop()

@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="ExamProctor Faculty"
+           Manufacturer="Universal Ai University"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="A73812F4-9C41-4807-B1D9-5B1A3309D641"
+           Scope="perMachine"
+           InstallerVersion="500">
+
+    <SummaryInformation Description="ExamProctor Faculty Command Center Desktop Application"
+                        Manufacturer="Universal Ai University" />
+
+    <MajorUpgrade AllowDowngrades="yes"
+                  Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ExamProctorFaculty.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ExamProctorFaculty.ico" />
+    <Property Id="ARPCOMMENTS" Value="ExamProctor Faculty Command Center Desktop Runtime" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="REBOOT" Value="ReallySuppress" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="CREATE_DESKTOP_SHORTCUT" Value="1" Secure="yes" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="PERM_DESC_1" Value="Program Files Folder Permission (Admin UAC Required): Allow installing ExamProctor Faculty into Windows Program Files and creating an optional Desktop shortcut." />
+    <Property Id="PERM_DESC_2" Value="University Server and Assessment Audit Access: Allow connecting to your university examination server over LAN/HTTPS to display live student monitoring feeds, issue warnings, and export reports to Downloads." />
+    <Property Id="PERM_DESC_3" Value="Zero Workstation Lockdown and Clean Removal: Acknowledge that no student lockdown is applied on this PC and uninstalling removes all Faculty binaries and registry entries cleanly." />
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="SavedFacInstallDir" Root="HKLM" Key="SOFTWARE\ExamProctorFaculty" Name="InstallDir" Type="directory" />
+    </Property>
+    <?if $(var.DefaultServerUrl) != "" ?>
+    <Property Id="SERVER_URL" Value="$(var.DefaultServerUrl)" Secure="yes" />
+    <?else?>
+    <Property Id="SERVER_URL" Secure="yes" />
+    <?endif?>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+    <UIRef Id="ExamProctorCustomUI" />
+
+    <util:CloseApplication Id="CloseExamProctorFacultyApp"
+                           Target="ExamProctorFaculty.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+    <util:CloseApplication Id="CloseFacultyQtWebEngineProc"
+                           Target="QtWebEngineProcess.exe"
+                           CloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ExamProctorFaculty" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="FacultyMainFeature" Title="ExamProctor Faculty Command Center" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="FacultyBinaries" />
+      <ComponentGroupRef Id="HarvestedFacultyRuntime" />
+      <ComponentRef Id="FacultyDesktopShortcutComponent" />
+    </Feature>
+
+    <ComponentGroup Id="FacultyBinaries" Directory="INSTALLFOLDER">
+      <Component Id="ExamProctorFacultyExeCmp" Guid="6F7B120E-2A8D-4309-8620-3F19D8B04182">
+        <File Id="ExamProctorFacultyExeFile"
+              Source="$(var.StageDir)\ExamProctorFaculty.exe"
+              KeyPath="yes" />
+        <RegistryKey Root="HKLM" Key="SOFTWARE\ExamProctorFaculty">
+          <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+          <RegistryValue Name="ServerUrl" Type="string" Value="[SERVER_URL]" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="HarvestedFacultyRuntime" Directory="INSTALLFOLDER">
+      <Files Include="$(var.StageDir)\**">
+        <Exclude Files="$(var.StageDir)\ExamProctorFaculty.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Component Id="FacultyDesktopShortcutComponent" Directory="DesktopFolder" Guid="4B5E92A1-40F1-479B-8122-0C42E2D139A4" Condition="CREATE_DESKTOP_SHORTCUT = 1">
+      <Shortcut Id="FacultyDesktopLaunchShortcut"
+                Name="ExamProctor Faculty"
+                Description="Open ExamProctor Faculty Command Center"
+                Target="[INSTALLFOLDER]ExamProctorFaculty.exe"
+                Arguments="--faculty"
+                WorkingDirectory="INSTALLFOLDER"
+                Advertise="no"
+                Icon="ExamProctorFaculty.ico" />
+      <RegistryValue Root="HKLM" Key="SOFTWARE\UniversalAiUniversity\ExamProctorFaculty" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+  </Package>
+</Wix>

@@ -1,0 +1,63 @@
+# ===============================================================================
+# ExamProctor v1.0 - Python Dependencies & Polyglot Runtime Specification
+# ===============================================================================
+# Canonical requirements specification for ExamProctor server and student sandbox.
+# Supports full curricula:
+#   - CBSE & ICSE (11th & 12th) Computer Science & Informatics Practices
+#   - B.Tech (CSE, AI/ML, Data Science, and Core Engineering)
+#
+# SECURITY NOTE (LOW-001): For production deployments, pin exact versions
+# using `pip freeze > backend/requirements.frozen.txt` to ensure reproducible builds.
+# ===============================================================================
+
+# --- Server Core & Asynchronous Runtime ---
+fastapi>=0.110.0
+starlette>=0.36.0
+uvicorn[standard]>=0.27.0
+anyio>=4.0.0,<5.0.0
+websockets>=12.0,<14.0
+pydantic>=2.5.0,<3.0.0
+python-multipart>=0.0.9
+httpx>=0.27.0
+cryptography>=42.0.0
+pycryptodome>=3.20.0
+psutil>=5.9.0
+
+# --- Database & Storage Connectivity (SQL Labs & Student Projects) ---
+pymysql>=1.1.0
+psycopg2-binary>=2.9.9
+mysql-connector-python>=8.3.0
+sqlalchemy>=2.0.0
+openpyxl>=3.1.0
+
+# --- Scientific Computing, Data Science & Mathematics (B.Tech & CBSE/ICSE) ---
+numpy>=1.26.0
+pandas>=2.1.0
+scipy>=1.11.0
+sympy>=1.12.0
+statsmodels>=0.14.0
+
+# --- Data Visualization & Plotting (CBSE/ICSE IP & B.Tech Data Science) ---
+matplotlib>=3.8.0
+seaborn>=0.13.0
+
+# --- Machine Learning, AI & Computer Vision (B.Tech AI/ML & Core) ---
+scikit-learn>=1.3.0
+# TensorFlow with GPU support (automatically uses GPU when available, falls back to CPU)
+tensorflow>=2.15.0
+# PyTorch with CUDA support for GPU training
+torch>=2.1.0
+torchvision>=0.16.0
+torchaudio>=2.1.0
+opencv-python-headless>=4.8.0
+pillow>=10.0.0
+networkx>=3.1
+
+# --- Web Development, APIs & Networking (B.Tech CSE Labs) ---
+flask>=3.0.0
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+
+# --- Testing & Quality Assurance ---
+pytest>=7.4.0
+pytest-asyncio>=0.21.0

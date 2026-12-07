@@ -1,0 +1,27 @@
+#!/bin/bash
+set -euo pipefail
+
+mkdir -p "/Library/Application Support/ExamProctor" "/Library/Logs/ExamProctor"
+chmod 755 "/Library/Application Support/ExamProctor" "/Library/Logs/ExamProctor"
+
+if [ -d "/Applications/ExamProctor.app" ]; then
+  chown -R root:wheel "/Applications/ExamProctor.app" 2>/dev/null || true
+  xattr -rd com.apple.quarantine "/Applications/ExamProctor.app" 2>/dev/null || true
+fi
+
+PLIST="/Library/LaunchDaemons/com.examproctor.daemon.plist"
+if [ -f "$PLIST" ]; then
+  chown root:wheel "$PLIST"
+  chmod 644 "$PLIST"
+  launchctl enable system/com.examproctor.daemon 2>/dev/null || true
+  launchctl bootstrap system "$PLIST" 2>/dev/null || \
+    launchctl load -w "$PLIST" 2>/dev/null || true
+fi
+
+# Register custom examproctor:// URL handler and .examproctor document type with LaunchServices
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "$LSREGISTER" ] && [ -d "/Applications/ExamProctor.app" ]; then
+  "$LSREGISTER" -f -R -trusted "/Applications/ExamProctor.app" >/dev/null 2>&1 || true
+fi
+
+exit 0

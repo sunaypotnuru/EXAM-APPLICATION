@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+
+if [ -d "/Applications/ExamProctor Faculty.app" ]; then
+  chown -R root:wheel "/Applications/ExamProctor Faculty.app" 2>/dev/null || true
+  xattr -rd com.apple.quarantine "/Applications/ExamProctor Faculty.app" 2>/dev/null || true
+fi
+
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ -x "$LSREGISTER" ] && [ -d "/Applications/ExamProctor Faculty.app" ]; then
+  "$LSREGISTER" -f -R -trusted "/Applications/ExamProctor Faculty.app" >/dev/null 2>&1 || true
+fi
+
+exit 0
