@@ -508,6 +508,7 @@ def run_restore_flow() -> int:
         resp = send_daemon_command({"verb": "RESTORE_ALL"})
         if resp.get("ok"):
             _LOG.info("Workstation restored cleanly via privileged daemon.")
+            _ensure_explorer_running(wait_before_spawn_s=1.8)
             return 0
     except Exception as exc:
         _LOG.warning("Privileged daemon restore unavailable (%s); running local fallback.", exc)
@@ -518,7 +519,9 @@ def run_restore_flow() -> int:
             pa.Watchdog._restore_system_policies("")
         except Exception as exc:
             _LOG.error("Local Windows restoration error: %s", exc)
+            _ensure_explorer_running(wait_before_spawn_s=1.8)
             return 1
+        _ensure_explorer_running(wait_before_spawn_s=1.8)
     else:
         try:
             import proctor_agent_posix as pap  # type: ignore
@@ -529,15 +532,37 @@ def run_restore_flow() -> int:
     return 0
 
 
-def _ensure_explorer_running() -> None:
+def _ensure_explorer_running(wait_before_spawn_s: float = 0.0) -> None:
     if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     try:
+        import ctypes
         import psutil as _ps_chk  # type: ignore
 
-        has_exp = any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_chk.process_iter(["name"]))
-        if not has_exp:
-            subprocess.Popen(["explorer.exe"])
+        def _shell_alive() -> bool:
+            has_proc = any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_chk.process_iter(["name"]))
+            has_tray = bool(ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None))
+            return has_proc and has_tray
+
+        if _shell_alive():
+            return
+        if wait_before_spawn_s > 0:
+            deadline = time.monotonic() + float(wait_before_spawn_s)
+            while time.monotonic() < deadline:
+                if _shell_alive():
+                    return
+                time.sleep(0.25)
+        if not _shell_alive():
+            exp_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+            if not os.path.isfile(exp_exe):
+                exp_exe = "explorer.exe"
+            flags = 0x01000000 | 0x00000008 | 0x00000200  # BREAKAWAY | DETACHED | NEW_GROUP
+            try:
+                subprocess.Popen([exp_exe], shell=False, creationflags=flags)
+                return
+            except OSError:
+                pass
+            subprocess.Popen([exp_exe], shell=False, creationflags=0x00000008 | 0x00000200)
     except Exception:
         pass
 
@@ -633,6 +658,7 @@ def run_locked_exam(intent: LaunchIntent) -> int:
             send_daemon_command({"verb": "RESTORE_ALL"})
         except Exception:
             pass
+        _ensure_explorer_running(wait_before_spawn_s=1.8)
 
 
 def create_in_app_exam_controller(default_server_url: str):
@@ -689,6 +715,7 @@ def create_in_app_exam_controller(default_server_url: str):
             except Exception as exc:
                 if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
                     _LOG.warning("RESTORE_ALL during in-app unlock (%s): %s", reason, exc)
+            _ensure_explorer_running(wait_before_spawn_s=1.8)
         return {"ok": True}
 
     def _enter_exam(ticket_or_uri: str, hook_bridge: Any = None) -> Dict[str, Any]:

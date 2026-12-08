@@ -2192,7 +2192,11 @@ class Watchdog:
         self._ui_bridge: Any = None
         self._exam_started: Optional[bool] = None
         self._exam_status: str = ""
-        self._is_sanitized: bool = True
+        self._is_sanitized: bool = False if (
+            IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"))
+        ) else True
+        self._initial_cleanup_done: bool = False
+        self._svc_kill_times: Dict[int, float] = {}
         self._reported_idle_vcam: bool = False
         self._drives = self._removable_drives()
         self.vm_hint = self._detect_vm()
@@ -3683,6 +3687,10 @@ class Watchdog:
                         pass
                 try:
                     parent.kill()
+                    try:
+                        parent.wait(timeout=0.35)
+                    except (psutil.TimeoutExpired, psutil.NoSuchProcess):
+                        pass
                 except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     pass
                 if not parent.is_running():
@@ -3727,10 +3735,45 @@ class Watchdog:
                 pass
         return True
 
+    def _daemon_kill_pids(self, pids: List[int]) -> set:
+        """Ask privileged ExamProctorService (LocalSystem) to terminate stubborn/elevated PIDs."""
+        if not IS_WINDOWS or not pids or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"):
+            return set()
+        now = time.monotonic()
+        due: List[int] = []
+        times = getattr(self, "_svc_kill_times", None)
+        if times is None:
+            times = {}
+            self._svc_kill_times = times
+        for p in pids:
+            try:
+                ip = int(p)
+            except (TypeError, ValueError):
+                continue
+            if ip <= 4:
+                continue
+            if (now - times.get(ip, 0.0)) >= 8.0:
+                times[ip] = now
+                due.append(ip)
+        if not due:
+            return set()
+        try:
+            try:
+                from windows_service import send_pipe_request  # type: ignore
+            except ImportError:
+                from client_agent.windows_service import send_pipe_request  # type: ignore
+            resp = send_pipe_request({"verb": "KILL_PROHIBITED_PIDS", "pids": due}, timeout_sec=5.0)
+            if isinstance(resp, dict) and resp.get("ok"):
+                return {int(x) for x in (resp.get("killed") or [])}
+        except Exception:
+            pass
+        return set()
+
     def _stop_remote_services(self, process_names: Optional[set] = None) -> None:
         """Stop Windows services backing remote-desktop/screen-sharing tools (throttled per service)."""
         if not IS_WINDOWS:
             return
+
         targets = []
         if process_names is None:
             targets = list(ALL_REMOTE_SHARING_SERVICES)
@@ -3843,7 +3886,7 @@ class Watchdog:
             pass
 
     def _initial_cleanup(self) -> None:
-        """Immediate pre-exam cleanup sweep to terminate all prohibited applications cleanly and suppress taskbar."""
+        """Immediate pre-exam cleanup sweep to terminate all prohibited & open apps cleanly and suppress taskbar."""
         self._stop_remote_services(None)
         kill_task_manager()
         hide_taskbar_global()
@@ -3855,30 +3898,55 @@ class Watchdog:
             pass
         self._scan_window_titles()
         me = os.getpid()
+        exam_pid = int(getattr(self, "_exam_pid", 0) or 0)
         killed = set()
-        failed = []
-        vis_pids = self._visible_window_pids()
+        failed_by_pid: Dict[int, str] = {}
         for sweep in range(3):
             try:
                 procs = self._process_snapshot()
             except Exception:
                 break
+            vis_pids = self._visible_window_pids()
             sweep_prohibited = 0
+            failed_by_pid = {}
             for pid, _ppid, name in procs:
-                if is_blacklisted_process(name) and pid != me:
-                    if name in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE and vis_pids is not None and pid not in vis_pids:
-                        continue
-                    sweep_prohibited += 1
-                    if name not in killed:
-                        killed.add(name)
-                        if not self._kill_tree(pid, procs, image_name=name):
-                            if sweep == 2:
-                                failed.append(name)
-            if sweep_prohibited == 0:
-                break
-            time.sleep(0.15)
+                if pid == me or pid == exam_pid:
+                    continue
+                low = (name or "").lower().strip()
+                is_bl = is_blacklisted_process(name)
+                if is_bl and name in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE and vis_pids is not None and pid not in vis_pids:
+                    continue
+                is_vis = bool(
+                    vis_pids is not None
+                    and pid in vis_pids
+                    and low
+                    and low not in SYSTEM_PROTECTED_PROCESSES
+                    and low not in self._STRICT_WINDOW_KEEP_EXES
+                    and not self._is_verified_system_exe(pid, low)
+                )
+                if not (is_bl or is_vis):
+                    continue
+                sweep_prohibited += 1
+                if self._kill_tree(pid, procs, image_name=name):
+                    killed.add(name)
+                else:
+                    failed_by_pid[pid] = name
+            if not failed_by_pid:
+                if sweep_prohibited == 0:
+                    break
+            else:
+                elevated_killed = self._daemon_kill_pids(list(failed_by_pid.keys()))
+                for kpid in list(failed_by_pid.keys()):
+                    if kpid in elevated_killed:
+                        killed.add(failed_by_pid.pop(kpid))
+            time.sleep(0.18)
 
+        failed = [
+            nm for pid, nm in failed_by_pid.items()
+            if not (is_blacklisted_process(nm) and nm in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE)
+        ]
         self._is_sanitized = (len(failed) == 0)
+        self._initial_cleanup_done = True
         if killed:
             clean_list = ", ".join(sorted(n.replace('.exe', '') for n in killed))
             print(f"[AGENT] Initial pre-exam cleanup terminated: {clean_list}")
@@ -3905,6 +3973,7 @@ class Watchdog:
         exam_pid = int(getattr(self, "_exam_pid", 0) or 0)
         killed_names = set()
         prohibited_running = []
+        failed_entries = []
         vis_pids = self._visible_window_pids()
         for pid, _ppid, name in procs:
             if pid == me or pid == exam_pid:
@@ -3922,20 +3991,28 @@ class Watchdog:
             if is_blacklisted or is_unpermitted_visible_app:
                 if is_blacklisted and name in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE and vis_pids is not None and pid not in vis_pids:
                     continue
-                if name in killed_names:
-                    # Already targeted this executable in this scan cycle
-                    self._kill_tree(pid, procs, image_name=name)
-                    continue
-                killed_names.add(name)
                 success = self._kill_tree(pid, procs, image_name=name)
                 ev_type = "BLACKLISTED_PROCESS_KILLED" if is_blacklisted else "UNAUTHORIZED_APP_KILLED"
                 if success:
-                    self.report(ev_type, f"Terminated prohibited application '{name}' (PID {pid})", throttle_s=15, process=name)
+                    if name not in killed_names:
+                        killed_names.add(name)
+                        self.report(ev_type, f"Terminated prohibited application '{name}' (PID {pid})", throttle_s=15, process=name)
+                else:
+                    failed_entries.append((pid, name, is_blacklisted, ev_type))
+        if failed_entries:
+            elevated_killed = self._daemon_kill_pids([e[0] for e in failed_entries])
+            for pid, name, is_blacklisted, ev_type in failed_entries:
+                if pid in elevated_killed:
+                    if name not in killed_names:
+                        killed_names.add(name)
+                        self.report(ev_type, f"Terminated prohibited application '{name}' (PID {pid})", throttle_s=15, process=name)
                 elif is_blacklisted:
                     if name in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE:
                         continue
                     prohibited_running.append(name)
                     self.report("BLACKLISTED_PROCESS_DETECTED", f"Prohibited application '{name}' is running (PID {pid}) and could not be terminated automatically", throttle_s=30, process=name)
+                else:
+                    prohibited_running.append(name)
         if killed_names:
             self._stop_remote_services(killed_names)
         if not prohibited_running:
@@ -3943,7 +4020,8 @@ class Watchdog:
         self._is_sanitized = (len(prohibited_running) == 0)
 
     def watchdog_loop(self) -> None:
-        self._initial_cleanup()
+        if not getattr(self, "_initial_cleanup_done", False):
+            self._initial_cleanup()
         if self.vm_hint:
             self.report("VIRTUAL_MACHINE_DETECTED", f"Workstation appears to be a virtual machine: {self.vm_hint}", throttle_s=600)
         while self.running:
@@ -4704,6 +4782,12 @@ class Watchdog:
             orig_excepthook(exc_type, exc_val, exc_tb)
 
         sys.excepthook = on_exception
+
+        if IS_WINDOWS and not getattr(self, "_initial_cleanup_done", False):
+            try:
+                self._initial_cleanup()
+            except Exception:
+                pass
 
         targets = [
             self.heartbeat_loop,

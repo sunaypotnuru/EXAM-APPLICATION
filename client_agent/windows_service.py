@@ -65,6 +65,21 @@ ALLOWED_VERBS = frozenset({
     "ENTER_EXAM_LOCK",
     "HEARTBEAT_PING",
     "RESTORE_ALL",
+    "KILL_PROHIBITED_PIDS",
+})
+
+_PROTECTED_SYSTEM_EXES = frozenset({
+    "system", "idle", "registry", "smss.exe", "csrss.exe", "wininit.exe",
+    "services.exe", "lsass.exe", "lsm.exe", "svchost.exe", "winlogon.exe",
+    "dwm.exe", "fontdrvhost.exe", "conhost.exe", "sihost.exe", "ctfmon.exe",
+    "taskhostw.exe", "runtimebroker.exe", "explorer.exe", "audiodg.exe",
+    "shellexperiencehost.exe", "searchhost.exe", "searchapp.exe",
+    "startmenuexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe",
+    "lockapp.exe", "logonui.exe", "consent.exe", "smartscreen.exe",
+    "credentialuibroker.exe", "securityhealthsystray.exe", "securityhealthservice.exe",
+    "securityhealthhost.exe", "msmpeng.exe", "nissrv.exe", "searchindexer.exe",
+    "werfault.exe", "examproctor.exe", "examproctorservice.exe",
+    "examproctorfaculty.exe", "qtwebengineprocess.exe",
 })
 
 
@@ -397,7 +412,161 @@ class WindowsRecoveryCoordinator:
                 self._restore_unlocked(ckpt)
                 return {"ok": True, "verb": verb, "restored": True}
 
+            if verb == "KILL_PROHIBITED_PIDS":
+                if (
+                    self._active_pid
+                    and caller_pid
+                    and caller_pid != self._active_pid
+                    and _is_process_alive(self._active_pid, self._active_create_time)
+                ):
+                    return {"ok": False, "error": "PID mismatch on KILL_PROHIBITED_PIDS"}
+                raw_pids = req.get("pids") or []
+                if not isinstance(raw_pids, list):
+                    return {"ok": False, "error": "Invalid pids payload"}
+                killed, failed = self._kill_prohibited_pids(raw_pids, caller_pid=caller_pid)
+                return {"ok": True, "verb": verb, "killed": killed, "failed": failed}
+
         return {"ok": False, "error": "Unhandled state"}
+
+    @staticmethod
+    def _kill_prohibited_pids(raw_pids: list, caller_pid: int = 0) -> Tuple[List[int], List[int]]:
+        """Terminate non-system prohibited processes with LocalSystem privileges."""
+        killed: List[int] = []
+        failed: List[int] = []
+        if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return killed, failed
+        try:
+            import psutil  # type: ignore
+        except Exception:
+            return killed, failed
+
+        me = os.getpid()
+        protected_pids = {0, 4, me}
+        if caller_pid and caller_pid > 4:
+            protected_pids.add(caller_pid)
+            try:
+                cur = psutil.Process(caller_pid)
+                for _ in range(12):
+                    par = cur.parent()
+                    if not par or par.pid <= 4 or par.pid in protected_pids:
+                        break
+                    protected_pids.add(par.pid)
+                    cur = par
+            except Exception:
+                pass
+
+        seen: set[int] = set()
+        for item in raw_pids[:64]:
+            try:
+                pid = int(item)
+            except (TypeError, ValueError):
+                continue
+            if pid <= 4 or pid in protected_pids or pid in seen:
+                continue
+            seen.add(pid)
+            try:
+                proc = psutil.Process(pid)
+                pname = (proc.name() or "").lower().strip()
+                if not pname or pname in _PROTECTED_SYSTEM_EXES:
+                    continue
+                for child in proc.children(recursive=True):
+                    try:
+                        cname = (child.name() or "").lower().strip()
+                        if child.pid not in protected_pids and cname not in _PROTECTED_SYSTEM_EXES:
+                            child.kill()
+                    except Exception:
+                        pass
+                proc.kill()
+                try:
+                    proc.wait(timeout=0.4)
+                except Exception:
+                    pass
+                if psutil.pid_exists(pid):
+                    WindowsRecoveryCoordinator._safe_run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)], timeout=3.0
+                    )
+                if not psutil.pid_exists(pid):
+                    killed.append(pid)
+                else:
+                    failed.append(pid)
+            except (psutil.NoSuchProcess, psutil.ZombieProcess):
+                killed.append(pid)
+            except Exception:
+                failed.append(pid)
+        return killed, failed
+
+    @staticmethod
+    def _spawn_explorer_in_console_session() -> bool:
+        """Launch explorer.exe in the active Windows desktop user session from LocalSystem (Session 0)."""
+        if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        try:
+            k32 = ctypes.windll.kernel32
+            wts = ctypes.windll.wtsapi32
+            adv = ctypes.windll.advapi32
+            uenv = ctypes.windll.userenv
+            sess_id = k32.WTSGetActiveConsoleSessionId()
+            if sess_id == 0xFFFFFFFF:
+                return False
+            h_token = wintypes.HANDLE()
+            if not wts.WTSQueryUserToken(sess_id, ctypes.byref(h_token)):
+                return False
+            h_primary = wintypes.HANDLE()
+            env_ptr = ctypes.c_void_p()
+            try:
+                if not adv.DuplicateTokenEx(h_token, 0x02000000, None, 2, 1, ctypes.byref(h_primary)):
+                    return False
+                if not uenv.CreateEnvironmentBlock(ctypes.byref(env_ptr), h_primary, False):
+                    env_ptr = ctypes.c_void_p()
+
+                class _STARTUPINFOW(ctypes.Structure):
+                    _fields_ = [
+                        ("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR),
+                        ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
+                        ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                        ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+                        ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
+                        ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                        ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+                        ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+                        ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE),
+                        ("hStdError", wintypes.HANDLE),
+                    ]
+
+                class _PROCESS_INFORMATION(ctypes.Structure):
+                    _fields_ = [
+                        ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+                        ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
+                    ]
+
+                si = _STARTUPINFOW()
+                si.cb = ctypes.sizeof(_STARTUPINFOW)
+                si.lpDesktop = "winsta0\\default"
+                pi = _PROCESS_INFORMATION()
+                exp_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+                flags = 0x00000400  # CREATE_UNICODE_ENVIRONMENT
+                ok = bool(
+                    adv.CreateProcessAsUserW(
+                        h_primary, exp_exe, None, None, None, False, flags, env_ptr, None, ctypes.byref(si), ctypes.byref(pi)
+                    )
+                )
+                if ok:
+                    k32.CloseHandle(pi.hThread)
+                    k32.CloseHandle(pi.hProcess)
+                return ok
+            finally:
+                if env_ptr:
+                    try:
+                        uenv.DestroyEnvironmentBlock(env_ptr)
+                    except Exception:
+                        pass
+                if h_primary:
+                    k32.CloseHandle(h_primary)
+                if h_token:
+                    k32.CloseHandle(h_token)
+        except Exception as exc:
+            _LOG.warning("Failed spawning console session explorer.exe: %s", exc)
+            return False
 
     @staticmethod
     def _firewall_rule_name(server_url: str) -> str:
@@ -689,6 +858,21 @@ class WindowsRecoveryCoordinator:
                     pass
                 # Refresh explorer.exe cleanly with AutoRestartShell=1 so touchpad gestures work immediately
                 self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
+                exp_alive = False
+                deadline = time.monotonic() + 3.5
+                while time.monotonic() < deadline:
+                    try:
+                        import psutil as _ps_exp  # type: ignore
+                        if any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_exp.process_iter(["name"])):
+                            exp_alive = True
+                            break
+                    except Exception:
+                        time.sleep(0.5)
+                        break
+                    time.sleep(0.2)
+                if not exp_alive:
+                    _LOG.warning("winlogon did not auto-restart explorer.exe within 3.5s; spawning interactive session shell.")
+                    self._spawn_explorer_in_console_session()
             except Exception:
                 pass
             self._bt_cancel_ev.set()

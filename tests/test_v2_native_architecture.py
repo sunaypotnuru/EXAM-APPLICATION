@@ -1208,6 +1208,92 @@ def test_false_positive_anomaly_safeguards(client, fac):
     assert p1["points_added"] == 0 and p1["severity"] == "INFO"
 
 
+def test_daemon_kill_prohibited_pids_and_explorer_recovery(tmp_path, monkeypatch):
+    import windows_service as ws_mod
+
+    assert "KILL_PROHIBITED_PIDS" in ws_mod.ALLOWED_VERBS
+    assert "explorer.exe" in ws_mod._PROTECTED_SYSTEM_EXES
+    assert "examproctor.exe" in ws_mod._PROTECTED_SYSTEM_EXES
+
+    coord = ws_mod.WindowsRecoveryCoordinator(
+        state_dir=tmp_path,
+        system_executor=lambda op, payload: None,
+    )
+    coord.handle_request(
+        {"verb": "ENTER_EXAM_LOCK", "ticket_proof": "proof-kill-1234", "agent_pid": os.getpid()},
+        caller_pid=os.getpid(),
+    )
+    bad = coord.handle_request({"verb": "KILL_PROHIBITED_PIDS", "pids": [12345]}, caller_pid=999999)
+    assert bad["ok"] is False
+
+    seen_pids = []
+    monkeypatch.setattr(
+        coord,
+        "_kill_prohibited_pids",
+        staticmethod(lambda raw, caller_pid=0: (seen_pids.extend(raw) or [12345], [])),
+    )
+    ok = coord.handle_request({"verb": "KILL_PROHIBITED_PIDS", "pids": [12345]}, caller_pid=os.getpid())
+    assert ok["ok"] is True
+    assert seen_pids == [12345]
+
+    svc_src = (CLIENT_AGENT / "windows_service.py").read_text(encoding="utf-8")
+    assert "_spawn_explorer_in_console_session" in svc_src
+    ap_src = (CLIENT_AGENT / "app_main.py").read_text(encoding="utf-8")
+    assert ap_src.count("_ensure_explorer_running(wait_before_spawn_s=1.8)") >= 3
+
+
+def test_pre_exam_cleanup_kills_visible_apps_and_escalates(monkeypatch):
+    import proctor_agent as pa
+
+    wd = object.__new__(pa.Watchdog)
+    wd._exam_pid = 0
+    wd._svc_kill_times = {}
+    wd._worker_threads = []
+    wd._initial_cleanup_done = False
+    wd._is_sanitized = False
+
+    monkeypatch.setattr(wd, "_stop_remote_services", lambda *_a, **_k: None)
+    monkeypatch.setattr(pa, "kill_task_manager", lambda: True)
+    monkeypatch.setattr(pa, "hide_taskbar_global", lambda: None)
+    monkeypatch.setattr(wd, "_close_open_explorer_windows", lambda: None)
+    monkeypatch.setattr(wd, "_scan_window_titles", lambda: None)
+    monkeypatch.setattr(wd, "_is_verified_system_exe", lambda pid, low: False)
+
+    pass_num = {"n": 0}
+    def _fake_snap():
+        pass_num["n"] += 1
+        if pass_num["n"] == 1:
+            return [
+                (501, 4, "chatgpt classic.exe"),
+                (502, 4, "solvent.exe"),
+                (503, 4, "explorer.exe"),
+            ]
+        return [(503, 4, "explorer.exe")]
+
+    monkeypatch.setattr(wd, "_process_snapshot", _fake_snap)
+    monkeypatch.setattr(wd, "_visible_window_pids", lambda: {502, 503})
+    killed_user = []
+    escalated = []
+    monkeypatch.setattr(
+        wd,
+        "_kill_tree",
+        lambda pid, procs, image_name="": (False if pid == 501 else (killed_user.append(pid) or True)),
+    )
+    monkeypatch.setattr(
+        wd,
+        "_daemon_kill_pids",
+        lambda pids: (escalated.extend(pids) or set(pids)),
+    )
+
+    wd._initial_cleanup()
+    assert 502 in killed_user
+    assert 501 in escalated
+    assert 503 not in killed_user and 503 not in escalated
+    assert wd._initial_cleanup_done is True
+    assert wd._is_sanitized is True
+
+
+
 
 
 
