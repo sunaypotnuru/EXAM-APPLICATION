@@ -170,7 +170,7 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda: tmp_path / "missing_prefs.json")
     monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda: "")
     assert app_main.load_saved_server_url() == app_main.DEFAULT_SERVER_URL
-    assert app_main.DEFAULT_SERVER_URL == "http://10.0.29.58:8473"
+    assert app_main.DEFAULT_SERVER_URL == "http://10.0.15.91:8473"
 
     # Prefs JSON works without secrets
     prefs = tmp_path / "prefs.json"
@@ -620,10 +620,13 @@ def test_direct_lab_login_removed_and_single_window_frontend_wiring():
     assert "Direct Lab Entry" not in stu_dash
     assert "StudentLoginModal" not in stu_app
 
-    # Single-window in-app ExamProctorShell bridge + persistent portal login + 3 dashboard KPIs only
+    # Single-window in-app ExamProctorShell bridge + persistent portal login (native only) + 3 dashboard KPIs only
     assert "ExamProctorShell?.startExamSession" in stu_dash
     assert "ExamProctorShell?.finishExamSession" in stu_app
     assert "localStorage.getItem('uai_portal_token')" in api_js
+    assert "_isNativeAppRuntime" in api_js
+    assert "lockControls: Boolean(launchModal || launchBusy)" in stu_dash
+    assert "set_window_controls_locked" in (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
     assert "Proctor Runtime" not in stu_dash
 
     # WiX MSI shortcuts & upfront MSI multi-page setup UI (License/Privacy -> Permissions -> Folder)
@@ -716,6 +719,21 @@ def test_windows_pipe_roundtrip_and_caller_enforcement(tmp_path):
         restored = windows_service.send_pipe_request({"verb": "RESTORE_ALL"}, pipe_name=pipe_name, timeout_sec=5.0)
         assert restored["ok"] is True
         assert [op for op, _ in ops] == ["preclean_services", "enter_exam_lock", "restore_all"]
+
+        # Handler exception must still return a JSON error frame instead of closing pipe with 0 bytes
+        coord.handle_request = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("simulated timeout"))
+        err_resp = windows_service.send_pipe_request({"verb": "GET_STATUS"}, pipe_name=pipe_name, timeout_sec=5.0)
+        assert err_resp["ok"] is False
+        assert "simulated timeout" in err_resp["error"]
+
+        # _safe_run must swallow TimeoutExpired / OSError instead of crashing the pipe handler
+        import subprocess as _sp
+        orig_run = _sp.run
+        try:
+            _sp.run = lambda *a, **kw: (_ for _ in ()).throw(_sp.TimeoutExpired(cmd="powershell", timeout=5))
+            windows_service.WindowsRecoveryCoordinator._safe_run(["powershell", "-Command", "Start-Sleep 9"], timeout=1.0)
+        finally:
+            _sp.run = orig_run
     finally:
         stop_ev.set()
         try:

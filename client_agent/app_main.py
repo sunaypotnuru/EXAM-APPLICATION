@@ -59,7 +59,7 @@ except Exception:
 
 _LOG = get_logger("app_main")
 
-DEFAULT_SERVER_URL = "http://10.0.29.58:8473"
+DEFAULT_SERVER_URL = "http://10.0.15.91:8473"
 
 
 @dataclass
@@ -495,6 +495,13 @@ def send_daemon_command(req: Dict[str, Any]) -> Dict[str, Any]:
     return send_unix_request(req)
 
 
+def _assert_daemon_ok(resp: Any) -> Dict[str, Any]:
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        err = (resp or {}).get("error") if isinstance(resp, dict) else "Invalid daemon response"
+        raise RuntimeError(str(err or "Daemon rejected request"))
+    return resp
+
+
 def run_restore_flow() -> int:
     """Restore OS state via privileged daemon, falling back to local user cleanup."""
     try:
@@ -557,7 +564,7 @@ def run_locked_exam(intent: LaunchIntent) -> int:
     bootstrap_tok = str(creds.get("kiosk_bootstrap_token") or "")
 
     try:
-        send_daemon_command({"verb": "PRECLEAN_SERVICES"})
+        _assert_daemon_ok(send_daemon_command({"verb": "PRECLEAN_SERVICES"}))
     except Exception as exc:
         if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
             raise RuntimeError(f"Privileged ExamProctor daemon unavailable: {exc}") from exc
@@ -577,7 +584,7 @@ def run_locked_exam(intent: LaunchIntent) -> int:
         watchdog.info["session_epoch"] = int(creds.get("session_epoch") or 0)
 
     try:
-        send_daemon_command({
+        _assert_daemon_ok(send_daemon_command({
             "verb": "ENTER_EXAM_LOCK",
             "ticket_proof": intent.ticket[:24],
             "agent_pid": os.getpid(),
@@ -585,7 +592,7 @@ def run_locked_exam(intent: LaunchIntent) -> int:
             "server_url": srv,
             "user_state_dir": state_dir,
             **_posix_lock_metadata(state_dir),
-        })
+        }))
     except Exception as exc:
         if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
             try:
@@ -725,7 +732,7 @@ def create_in_app_exam_controller(default_server_url: str):
         bootstrap_tok = str(creds.get("kiosk_bootstrap_token") or "")
 
         try:
-            send_daemon_command({"verb": "PRECLEAN_SERVICES"})
+            _assert_daemon_ok(send_daemon_command({"verb": "PRECLEAN_SERVICES"}))
         except Exception as exc:
             if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
                 raise RuntimeError(f"Privileged ExamProctor daemon unavailable: {exc}") from exc
@@ -744,7 +751,7 @@ def create_in_app_exam_controller(default_server_url: str):
             wd.info["session_epoch"] = int(creds.get("session_epoch") or 0)
 
         try:
-            send_daemon_command({
+            _assert_daemon_ok(send_daemon_command({
                 "verb": "ENTER_EXAM_LOCK",
                 "ticket_proof": ticket[:24],
                 "agent_pid": os.getpid(),
@@ -752,7 +759,7 @@ def create_in_app_exam_controller(default_server_url: str):
                 "server_url": resolved_srv,
                 "user_state_dir": state_dir,
                 **_posix_lock_metadata(state_dir),
-            })
+            }))
         except Exception as exc:
             try:
                 wd.stop()

@@ -228,6 +228,13 @@ jobs:
         run: |
           pip install psutil PySide6 PySide6-Addons certifi
 
+      - name: Run macOS native shell & daemon self-checks
+        if: runner.os == 'macOS'
+        run: |
+          python client_agent/app_main.py --self-check
+          python client_agent/app_main.py --faculty --self-check
+          python client_agent/posix_daemon.py --self-check
+
       - name: Run cross-platform pytest suite (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
@@ -452,6 +459,41 @@ jobs:
           test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctor-*.dmg' -print -quit)"
           test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.pkg' -print -quit)"
           test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.dmg' -print -quit)"
+
+      - name: Download frontend dist for Mac verification tests
+        if: runner.os == 'macOS'
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Verify macOS app signatures, DMG/PKG payloads, and Intel/ARM64 tests
+        if: runner.os == 'macOS'
+        env:
+          DB_BACKEND: sqlite
+          SUPER_ADMIN_EMAIL: admin@example.test
+          SUPER_ADMIN_PASSWORD: TestAdmin#2026
+          REQUIRE_AGENT_DEFAULT: 'false'
+        run: |
+          codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_student/Applications/ExamProctor.app"
+          codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app"
+          for dmg in build/macos/out/*.dmg; do
+            hdiutil verify "$dmg"
+          done
+          for pkg in build/macos/out/*.pkg; do
+            rm -rf /tmp/pkg_verify
+            pkgutil --expand "$pkg" /tmp/pkg_verify
+            ls -la /tmp/pkg_verify
+            rm -rf /tmp/pkg_verify
+          done
+          python3 -m pip install fastapi starlette "uvicorn[standard]" "anyio>=4,<5" "websockets>=12,<14" "pydantic>=2.5,<3" python-multipart httpx cryptography pycryptodome psutil sqlalchemy pymysql openpyxl requests pytest pytest-asyncio pyyaml
+          python3 -m pytest \
+            tests/test_cross_platform_agent.py \
+            tests/test_cross_platform_downloads.py \
+            tests/test_v2_native_architecture.py \
+            tests/test_trackpad_gesture_blocking.py \
+            tests/test_web_shell_and_logging.py \
+            -q --tb=short
 
       - name: Upload native installer artifacts
         uses: actions/upload-artifact@v4

@@ -200,6 +200,8 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
           ...(prev[m.roll_number] || {}),
           _deltaAt: Date.now(),
           ...(m.status ? { status: m.status } : {}),
+          ...(m.online !== undefined ? { online: m.online } : {}),
+          ...(m.agent_online !== undefined ? { agent_online: m.agent_online } : {}),
           ...(m.is_locked !== undefined ? { is_locked: m.is_locked } : {}),
           ...(m.is_paused !== undefined ? { is_paused: m.is_paused } : {}),
         },

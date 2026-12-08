@@ -1013,6 +1013,7 @@ def launch_kiosk_shell(
                 )
                 return
             self._transition_busy = True
+            self._owner.set_window_controls_locked(True)
 
             def _worker() -> None:
                 try:
@@ -1028,6 +1029,7 @@ def launch_kiosk_shell(
             self._transition_busy = False
             if not isinstance(payload, dict) or not payload.get("ok"):
                 err_msg = (payload or {}).get("error", "Unable to start examination.") if isinstance(payload, dict) else "Unable to start examination."
+                self._owner.set_window_controls_locked(self._owner._kiosk_locked or bool(self._owner._controls_locked))
                 self.enterExamCompleted.emit(req_id, _json.dumps({"ok": False, "error": err_msg}))
                 return
             res = payload.get("result") or {}
@@ -1068,6 +1070,7 @@ def launch_kiosk_shell(
                     return
 
             self._transition_busy = True
+            self._owner.set_window_controls_locked(True)
 
             def _worker() -> None:
                 try:
@@ -1085,7 +1088,9 @@ def launch_kiosk_shell(
 
         def _apply_exit_result(self, req_id: str, payload: Any) -> None:
             self._transition_busy = False
+            self._owner._controls_locked = False
             self._owner.set_kiosk_locked(False)
+            self._owner.set_window_controls_locked(False)
             self._owner._restore_portal_profile()
             reason = str(payload.get("reason") or "") if isinstance(payload, dict) else ""
             if reason != "evacuate":
@@ -1135,6 +1140,7 @@ def launch_kiosk_shell(
             self._drag_offset = None
             self._maximized = False
             self._is_online = True
+            self._controls_locked = False
             self._theme_cfg: dict = {
                 "theme": "light" if is_faculty_role else "dark",
                 "bg": "#ffffff" if is_faculty_role else "#0b1120",
@@ -1195,7 +1201,7 @@ def launch_kiosk_shell(
             self._btn_min = QPushButton(self)
             self._btn_min.setToolTip("Minimize")
             self._btn_min.setFixedSize(44, 38)
-            self._btn_min.clicked.connect(owner_win.showMinimized)
+            self._btn_min.clicked.connect(owner_win.request_minimize)
             lay.addWidget(self._btn_min)
 
             self._btn_max = QPushButton(self)
@@ -1227,6 +1233,10 @@ def launch_kiosk_shell(
             self._maximized = bool(maximized)
             icon_col = str(self._theme_cfg.get("iconColor") or self._theme_cfg.get("muted") or "#94a3b8")
             self._btn_max.setIcon(_draw_chrome_icon("restore" if self._maximized else "max", icon_col, 11))
+
+        def set_controls_locked(self, locked: bool) -> None:
+            self._controls_locked = bool(locked)
+            self.apply_theme({})
 
         def apply_theme(self, cfg: dict) -> None:
             for k, v in cfg.items():
@@ -1267,18 +1277,27 @@ def launch_kiosk_shell(
                 f"QPushButton {{ background: transparent; border: none; border-radius: 0px; padding: 0px; }} "
                 f"QPushButton:hover {{ background-color: {hover_bg}; }}"
             )
+            disabled_btn_css = (
+                "QPushButton { background: transparent; border: none; border-radius: 0px; padding: 0px; }"
+            )
             close_css = (
                 "QPushButton { background: transparent; border: none; border-radius: 0px; padding: 0px; } "
                 "QPushButton:hover { background-color: #c42b1c; }"
             )
+            locked = bool(getattr(self, "_controls_locked", False))
+            ctrl_icon_col = "#475569" if (locked and self._theme_cfg.get("theme") == "dark") else ("#cbd5e1" if locked else icon_col)
             for b in (self._btn_reload, self._btn_min, self._btn_max):
-                b.setStyleSheet(btn_css)
-            self._btn_close.setStyleSheet(close_css)
+                b.setEnabled(not locked)
+                b.setStyleSheet(disabled_btn_css if locked else btn_css)
+            self._btn_close.setEnabled(not locked)
+            self._btn_close.setStyleSheet(disabled_btn_css if locked else close_css)
+            self._btn_min.setToolTip("Disabled during exam start" if locked else "Minimize")
+            self._btn_close.setToolTip("Disabled during exam start" if locked else "Close application")
 
-            self._btn_reload.setIcon(_draw_chrome_icon("reload", icon_col, 12))
-            self._btn_min.setIcon(_draw_chrome_icon("min", icon_col, 11))
-            self._btn_max.setIcon(_draw_chrome_icon("restore" if self._maximized else "max", icon_col, 11))
-            self._btn_close.setIcon(_draw_chrome_icon("close", icon_col, 11))
+            self._btn_reload.setIcon(_draw_chrome_icon("reload", ctrl_icon_col, 12))
+            self._btn_min.setIcon(_draw_chrome_icon("min", ctrl_icon_col, 11))
+            self._btn_max.setIcon(_draw_chrome_icon("restore" if self._maximized else "max", ctrl_icon_col, 11))
+            self._btn_close.setIcon(_draw_chrome_icon("close", ctrl_icon_col, 11))
 
         def mousePressEvent(self, event: Any) -> None:
             if event.button() == Qt.MouseButton.LeftButton:
@@ -1346,6 +1365,16 @@ def launch_kiosk_shell(
                 return False
 
             if not self._owner.is_kiosk_locked():
+                if getattr(self._owner, "_controls_locked", False) and ev_type in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
+                    kev: Any = event
+                    mods = kev.modifiers()
+                    k = kev.key()
+                    is_refresh = k == Qt.Key.Key_F5 or ((mods & Qt.KeyboardModifier.ControlModifier) and k == Qt.Key.Key_R)
+                    is_close = (mods & Qt.KeyboardModifier.AltModifier) and k == Qt.Key.Key_F4
+                    if is_refresh or is_close:
+                        if ev_type == QEvent.Type.ShortcutOverride:
+                            event.accept()
+                        return True
                 return False
             if ev_type in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
                 key_ev: Any = event
@@ -1404,6 +1433,7 @@ def launch_kiosk_shell(
             self._curtains = curtains
             self._bridge = hook_bridge
             self._kiosk_locked = bool(kiosk_locked)
+            self._controls_locked = bool(kiosk_locked) and not is_faculty_role
             self._allow_exit = False
             self.setWindowTitle(app_display_name)
             if icon_path and os.path.isfile(icon_path):
@@ -1745,9 +1775,20 @@ def launch_kiosk_shell(
             if clean:
                 self.setWindowTitle(clean)
 
+        def set_window_controls_locked(self, locked: bool) -> None:
+            if is_faculty_role:
+                self._controls_locked = False
+                return
+            effective = bool(locked) or self._kiosk_locked or bool(getattr(self._native_bridge, "_transition_busy", False))
+            self._controls_locked = effective
+            if hasattr(self, "_titlebar"):
+                self._titlebar.set_controls_locked(effective)
+
         def apply_chrome_theme(self, cfg: dict) -> None:
             if not isinstance(cfg, dict):
                 return
+            if "lockControls" in cfg and not is_faculty_role:
+                self.set_window_controls_locked(bool(cfg.get("lockControls")))
             bg = str(cfg.get("bg") or self._chrome_bg)
             border = str(cfg.get("border") or self._chrome_border)
             theme_mode = str(cfg.get("theme") or ("dark" if self._chrome_dark else "light")).lower()
@@ -1770,8 +1811,13 @@ def launch_kiosk_shell(
                     f"#ExamWindowContainer {{ background-color: {self._chrome_bg}; border: 1px solid {self._chrome_border}; }}"
                 )
 
+        def request_minimize(self) -> None:
+            if self._kiosk_locked or self._controls_locked or bool(getattr(self._native_bridge, "_transition_busy", False)):
+                return
+            self.showMinimized()
+
         def toggle_maximize(self) -> None:
-            if self._kiosk_locked:
+            if self._kiosk_locked or self._controls_locked:
                 return
             if self.isMaximized():
                 self.showNormal()
@@ -1780,6 +1826,16 @@ def launch_kiosk_shell(
 
         def changeEvent(self, event: Any) -> None:
             if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_titlebar"):
+                if (self._kiosk_locked or self._controls_locked) and self.isMinimized():
+                    QTimer.singleShot(
+                        0,
+                        lambda: (
+                            self.showFullScreen() if self._kiosk_locked else self.showNormal(),
+                            self.activateWindow(),
+                            self.raise_(),
+                        ),
+                    )
+                    return
                 self._titlebar.set_maximized(self.isMaximized())
                 self._sync_container_border()
             elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and hasattr(self, "_view"):
@@ -2152,7 +2208,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             self.close()
 
         def closeEvent(self, event: Any) -> None:
-            if self._kiosk_locked and not self._allow_exit:
+            if (
+                self._kiosk_locked
+                or self._controls_locked
+                or bool(getattr(self._native_bridge, "_transition_busy", False))
+            ) and not self._allow_exit:
                 event.ignore()
                 return
             _set_windows_awake_state(False)

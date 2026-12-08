@@ -287,6 +287,7 @@ class WindowsRecoveryCoordinator:
         self._active_create_time: Optional[float] = None
         self._stop_ev = threading.Event()
         self._watchdog_thread: Optional[threading.Thread] = None
+        self._bt_cancel_ev = threading.Event()
 
     def recover_stale_checkpoint_if_needed(self) -> bool:
         """Boot / startup invariant: roll back any leftover checkpoint whose agent PID is dead."""
@@ -404,6 +405,19 @@ class WindowsRecoveryCoordinator:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         return f"ExamProctor - Lock (Port {port})"
 
+    @staticmethod
+    def _safe_run(cmd: list[str], timeout: float = 8.0) -> None:
+        try:
+            subprocess.run(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            _LOG.warning("Non-fatal command error/timeout (%s): %s", cmd[0] if cmd else "", exc)
+
     def _run_op(self, op_name: str, payload: Dict[str, Any]) -> None:
         if self._exec_hook is not None:
             self._exec_hook(op_name, payload)
@@ -429,23 +443,38 @@ class WindowsRecoveryCoordinator:
             )
             svcs = tuple(s for s in raw_svcs if s not in _oem_non_remote)
             for svc in svcs:
-                subprocess.run(["sc", "stop", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
-                subprocess.run(["sc", "config", svc, "start=", "disabled"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
+                self._safe_run(["sc", "stop", svc], timeout=3.0)
+                self._safe_run(["sc", "config", svc, "start=", "disabled"], timeout=3.0)
         elif op_name == "enter_exam_lock":
             server_url = str(payload.get("server_url") or "")
             parsed = urlparse(server_url)
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
             rule = payload.get("firewall_rule") or self._firewall_rule_name(server_url)
-            subprocess.run(
+            self._safe_run(
                 ["netsh", "advfirewall", "firewall", "add", "rule", f"name={rule}", "dir=out", "action=allow", "protocol=TCP", f"remoteport={port}"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                timeout=5.0,
             )
-            subprocess.run(["net", "stop", "bthserv", "/y"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
-            subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                 "Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') } | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
-            )
+            self._bt_cancel_ev.clear()
+
+            def _disable_bt_audio() -> None:
+                if self._bt_cancel_ev.is_set():
+                    return
+                self._safe_run(["net", "stop", "bthserv", "/y"], timeout=8.0)
+                if self._bt_cancel_ev.is_set():
+                    return
+                self._safe_run(
+                    [
+                        "powershell",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-Command",
+                        "Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') } | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue",
+                    ],
+                    timeout=12.0,
+                )
+
+            threading.Thread(target=_disable_bt_audio, name="win-bt-lock", daemon=True).start()
             if pa is not None:
                 try:
                     import winreg
@@ -524,7 +553,7 @@ class WindowsRecoveryCoordinator:
                             pass
 
                     # Restart explorer.exe once while AutoRestartShell=1 and wait for winlogon respawn before locking AutoRestartShell=0
-                    subprocess.run(["taskkill", "/F", "/IM", "explorer.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False)
+                    self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
                     deadline = time.monotonic() + 2.5
                     while time.monotonic() < deadline:
                         try:
@@ -659,20 +688,24 @@ class WindowsRecoveryCoordinator:
                 except OSError:
                     pass
                 # Refresh explorer.exe cleanly with AutoRestartShell=1 so touchpad gestures work immediately
-                subprocess.run(["taskkill", "/F", "/IM", "explorer.exe"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False)
+                self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
             except Exception:
                 pass
+            self._bt_cancel_ev.set()
             rule = str(payload.get("firewall_rule") or "")
             if rule:
-                subprocess.run(
-                    ["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
-                )
-            subprocess.run(["net", "start", "bthserv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
-            subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                 "Get-PnpDevice -Class Bluetooth, AudioEndpoint -Status Error, Degraded -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+                self._safe_run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], timeout=5.0)
+            self._safe_run(["net", "start", "bthserv"], timeout=8.0)
+            self._safe_run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    "Get-PnpDevice -Class Bluetooth, AudioEndpoint -Status Error, Degraded -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue",
+                ],
+                timeout=12.0,
             )
 
     def _restore_unlocked(self, ckpt: Dict[str, Any]) -> None:
@@ -822,27 +855,32 @@ def _serve_connected_pipe(
     caller_verifier: Optional[Callable[[int, str], bool]],
 ) -> None:
     try:
-        ok, cpid, err = verify_pipe_caller(h_pipe, override_verifier=caller_verifier)
-        if not ok:
-            resp = json.dumps({"ok": False, "error": err}).encode("utf-8")
-        else:
-            buf = ctypes.create_string_buffer(65536)
-            nread = wintypes.DWORD(0)
-            if k32.ReadFile(h_pipe, buf, 65535, ctypes.byref(nread), None) and nread.value > 0:
-                try:
-                    req = json.loads(buf.raw[: nread.value].decode("utf-8"))
-                except Exception:
-                    req = {}
-                out = coordinator.handle_request(req, caller_pid=cpid)
-                resp = json.dumps(out).encode("utf-8")
+        resp = json.dumps({"ok": False, "error": "Unknown pipe handler error"}).encode("utf-8")
+        try:
+            ok, cpid, err = verify_pipe_caller(h_pipe, override_verifier=caller_verifier)
+            if not ok:
+                resp = json.dumps({"ok": False, "error": err}).encode("utf-8")
             else:
-                resp = json.dumps({"ok": False, "error": "Empty IPC request"}).encode("utf-8")
+                buf = ctypes.create_string_buffer(65536)
+                nread = wintypes.DWORD(0)
+                if k32.ReadFile(h_pipe, buf, 65535, ctypes.byref(nread), None) and nread.value > 0:
+                    try:
+                        req = json.loads(buf.raw[: nread.value].decode("utf-8"))
+                    except Exception:
+                        req = {}
+                    out = coordinator.handle_request(req, caller_pid=cpid)
+                    resp = json.dumps(out).encode("utf-8")
+                else:
+                    resp = json.dumps({"ok": False, "error": "Empty IPC request"}).encode("utf-8")
+        except Exception as exc:
+            _LOG.warning("Named Pipe request handler error: %s", exc, exc_info=True)
+            resp = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
         written = wintypes.DWORD(0)
         k32.WriteFile(h_pipe, resp, len(resp), ctypes.byref(written), None)
         k32.FlushFileBuffers(h_pipe)
         k32.DisconnectNamedPipe(h_pipe)
     except Exception as exc:
-        _LOG.warning("Named Pipe request handler error: %s", exc)
+        _LOG.warning("Named Pipe I/O error: %s", exc)
     finally:
         k32.CloseHandle(h_pipe)
 
@@ -900,7 +938,7 @@ def run_named_pipe_server(
             ).start()
 
 
-def send_pipe_request(req: Dict[str, Any], pipe_name: str = PIPE_NAME, timeout_sec: float = 8.0) -> Dict[str, Any]:
+def send_pipe_request(req: Dict[str, Any], pipe_name: str = PIPE_NAME, timeout_sec: float = 15.0) -> Dict[str, Any]:
     """Client helper called by User-Session `app_main.py` to talk to `ExamProctorService`."""
     if os.name != "nt":
         raise RuntimeError("Windows Named Pipe client requires Windows")
@@ -913,6 +951,8 @@ def send_pipe_request(req: Dict[str, Any], pipe_name: str = PIPE_NAME, timeout_s
                 fh.write(payload)
                 fh.flush()
                 raw = fh.read(65536)
+                if not raw:
+                    raise OSError(f"Empty response from {SERVICE_NAME} pipe")
                 return json.loads(raw.decode("utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             last_err = exc
@@ -981,6 +1021,7 @@ def main(argv: Optional[list] = None) -> int:
                 win32event.SetEvent(self._h_wait)
 
             def SvcDoRun(self):
+                _LOG.info("ExamProctorService starting; pipe=%s", PIPE_NAME)
                 coord.recover_stale_checkpoint_if_needed()
                 coord.start_orphan_watchdog()
                 threading.Thread(

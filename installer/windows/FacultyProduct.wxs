@@ -21,7 +21,7 @@
     <Icon Id="ExamProctorFaculty.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="ExamProctorFaculty.ico" />
     <Property Id="ARPCOMMENTS" Value="ExamProctor Faculty Command Center Desktop Runtime" />
-    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <Property Id="REBOOT" Value="ReallySuppress" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="CREATE_DESKTOP_SHORTCUT" Value="1" Secure="yes" />

@@ -364,15 +364,15 @@ export default function FacultyView() {
 
   const logout = () => {
     const tok = tokens.faculty();
-    tokens.setFaculty(null);
-    setUser(null);
-    setBootError('');
-    window.location.hash = '';
     if (tok) {
       facultyApi.logout().catch(() => {
         /* local session cleared immediately */
       });
     }
+    tokens.setFaculty(null);
+    setUser(null);
+    setBootError('');
+    window.location.hash = '';
   };
 
   return (

@@ -38,23 +38,41 @@ export const draftStore = {
   remove: (key) => store.set(key, null),
 };
 
+const _isNativeAppRuntime = () => {
+  const { isStudentNative, isFacultyNative } = detectNativeRuntime();
+  return isStudentNative || isFacultyNative;
+};
+
 export const tokens = {
   student: () => store.get('uai_student_token'),
   setStudent: (t) => store.set('uai_student_token', t),
   portal: () => {
-    try { return localStorage.getItem('uai_portal_token') || store.get('uai_portal_token'); } catch { return store.get('uai_portal_token'); }
+    if (_isNativeAppRuntime()) {
+      try { return localStorage.getItem('uai_portal_token') || store.get('uai_portal_token'); } catch { return store.get('uai_portal_token'); }
+    }
+    try { localStorage.removeItem('uai_portal_token'); } catch { /* ignore */ }
+    return store.get('uai_portal_token');
   },
   setPortal: (t) => {
     store.set('uai_portal_token', t);
     try {
-      if (t) localStorage.setItem('uai_portal_token', t);
+      if (t && _isNativeAppRuntime()) localStorage.setItem('uai_portal_token', t);
       else localStorage.removeItem('uai_portal_token');
     } catch { /* ignore */ }
   },
-  faculty: () => store.get('uai_faculty_token') || (() => { try { return localStorage.getItem('uai_faculty_token'); } catch { return null; } })(),
+  faculty: () => {
+    if (_isNativeAppRuntime()) {
+      return store.get('uai_faculty_token') || (() => { try { return localStorage.getItem('uai_faculty_token'); } catch { return null; } })();
+    }
+    try { localStorage.removeItem('uai_faculty_token'); } catch { /* ignore */ }
+    return store.get('uai_faculty_token');
+  },
   setFaculty: (t, remember = true) => {
     store.set('uai_faculty_token', t);
-    try { if (remember && t) localStorage.setItem('uai_faculty_token', t); else localStorage.removeItem('uai_faculty_token'); } catch { /* ignore */ }
+    try {
+      if (remember && t && _isNativeAppRuntime()) localStorage.setItem('uai_faculty_token', t);
+      else localStorage.removeItem('uai_faculty_token');
+    } catch { /* ignore */ }
   },
 };
 

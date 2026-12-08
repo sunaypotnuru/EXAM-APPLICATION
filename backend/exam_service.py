@@ -4521,7 +4521,12 @@ class ExamService:
                 source="SERVER",
             )
             hub.publish_faculty(
-                "candidate_changed", slot["id"], roll_number=cand["roll_number"]
+                "candidate_changed",
+                slot["id"],
+                roll_number=cand["roll_number"],
+                status="ACTIVE",
+                online=bool(pres.get("browser_online")),
+                agent_online=bool(pres.get("agent_online")),
             )
             return cand
 

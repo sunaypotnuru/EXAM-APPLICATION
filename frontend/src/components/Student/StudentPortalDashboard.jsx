@@ -159,6 +159,7 @@ export default function StudentPortalDashboard() {
         title: branding?.short_name ? `${branding.short_name} · ExamProctor` : 'ExamProctor',
         subtitle: 'Student Portal',
         online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+        lockControls: false,
       });
       return;
     }
@@ -177,8 +178,9 @@ export default function StudentPortalDashboard() {
       title: branding?.short_name ? `${branding.short_name} · ExamProctor` : 'ExamProctor',
       subtitle: student?.roll_number ? `Student Portal · ${student.roll_number}` : 'Student Portal',
       online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+      lockControls: Boolean(launchModal || launchBusy),
     });
-  }, [portalDark, student, signedIn, branding?.short_name]);
+  }, [portalDark, student, signedIn, branding?.short_name, launchModal, launchBusy]);
 
   useEffect(() => {
     const onPortalUnauth = () => {

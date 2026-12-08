@@ -21,7 +21,7 @@
     <Icon Id="ExamProctor.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="ExamProctor.ico" />
     <Property Id="ARPCOMMENTS" Value="ExamProctor Secure Examination Desktop Runtime" />
-    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <Property Id="REBOOT" Value="ReallySuppress" />
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="CREATE_DESKTOP_SHORTCUT" Value="1" Secure="yes" />
