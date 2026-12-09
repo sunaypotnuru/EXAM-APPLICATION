@@ -91,7 +91,9 @@ def test_web_shell_argv_filtering_and_url_allowlist():
     assert web_shell.is_url_allowed("javascript:alert(1)", origin) is False
 
 
-def test_verify_webengine_resources_checks_subprocess_and_pak(tmp_path):
+def test_verify_webengine_resources_checks_subprocess_and_pak(tmp_path, monkeypatch):
+    for var in ("QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH"):
+        monkeypatch.delenv(var, raising=False)
     ok_missing, missing = web_shell.verify_webengine_resources([tmp_path])
     assert ok_missing is False
     assert len(missing) == 3
@@ -309,6 +311,8 @@ sys.stderr.flush()
 os._exit(0)
 """
     env = dict(os.environ)
+    for var in ("QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH"):
+        env.pop(var, None)
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
     env["PYTHONFAULTHANDLER"] = "1"

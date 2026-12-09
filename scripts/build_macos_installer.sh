@@ -159,6 +159,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   write_build_config "student" "Student"
   "$PYTHON_BIN" -m nuitka \
     --standalone \
+    --assume-yes-for-downloads \
     --macos-create-app-bundle \
     --macos-app-name="ExamProctor" \
     --macos-signed-app-name="in.universalai.examproctor" \
@@ -200,6 +201,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   echo "=== [4/7] Compiling examproctor-daemon (LaunchDaemon helper) ==="
   "$PYTHON_BIN" -m nuitka \
     --standalone \
+    --assume-yes-for-downloads \
     --include-module=logging_setup \
     --include-module=proctor_agent \
     --include-module=proctor_agent_posix \
@@ -326,6 +328,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   write_build_config "faculty" "Faculty"
   "$PYTHON_BIN" -m nuitka \
     --standalone \
+    --assume-yes-for-downloads \
     --macos-create-app-bundle \
     --macos-app-name="ExamProctor Faculty" \
     --macos-signed-app-name="in.universalai.examproctor.faculty" \

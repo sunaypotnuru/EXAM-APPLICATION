@@ -246,7 +246,12 @@ def verify_webengine_resources(search_roots: Iterable[Path] = ()) -> Tuple[bool,
         req_hit = _find_under_roots((req,))
         if req_hit is None:
             missing.append(req)
-        elif req == "icudtl.dat" and not os.environ.get("QTWEBENGINE_RESOURCES_PATH"):
+        elif (
+            req == "icudtl.dat"
+            and not os.environ.get("QTWEBENGINE_RESOURCES_PATH")
+            and req_hit.is_file()
+            and req_hit.stat().st_size > 0
+        ):
             os.environ["QTWEBENGINE_RESOURCES_PATH"] = str(req_hit.parent)
 
     locales_hit = _find_under_roots(("qtwebengine_locales",))
