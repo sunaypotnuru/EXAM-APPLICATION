@@ -1330,6 +1330,189 @@ def test_touchpad_tap_keys_and_snapshot_ordering_and_explorer_session_restart():
     assert "ProcessIdToSessionId" in ap_src
 
 
+def test_publish_results_and_student_transcript_flow(client, fac):
+    """Verify marks/transcripts remain redacted until Faculty publishes them, then serve transcript + HTML export."""
+    # 1. Create a DRAFT MCQ slot (fast deterministic submission + auto-evaluation)
+    create_res = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIRESULTSTEST01",
+            "exam_title": "Data Structures Transcript Exam",
+            "subject_code": "CS201",
+            "subject_name": "Data Structures",
+            "faculty_in_charge": "Dr. Test Faculty",
+            "exam_type": "MCQ",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "require_agent": False,
+            "entry_password": "enter-tr",
+            "viva_password": "viva-tr",
+            "finish_password": "finish-tr",
+        },
+    )
+    assert create_res.status_code == 200, create_res.text
+    slot_id = create_res.json().get("id") or create_res.json()["slot"]["id"]
+
+    # Publishing a DRAFT slot must fail with 400
+    draft_pub = client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    )
+    assert draft_pub.status_code == 400
+
+    # Add a question set with 1 MCQ question
+    paper_res = client.put(
+        f"/api/faculty/slots/{slot_id}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "Set A",
+            "sync_all_sets": False,
+            "questions": [
+                {
+                    "id": "q1",
+                    "prompt": "What is O(1) lookup structure?",
+                    "options": [
+                        {"id": "A", "text": "LinkedList"},
+                        {"id": "B", "text": "HashMap"},
+                        {"id": "C", "text": "BinaryTree"},
+                        {"id": "D", "text": "Stack"},
+                    ],
+                    "correct_option": "B",
+                    "marks": 10,
+                }
+            ],
+        },
+    )
+    assert paper_res.status_code == 200, paper_res.text
+
+    # Enroll student & launch slot
+    roll = "UAITRANSCRIPT01"
+    stu_reg = client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Aarav Transcript", "year": "2nd Year", "password": "pw-tr"},
+    )
+    assert stu_reg.status_code == 200, stu_reg.text
+    enr = client.post(
+        f"/api/faculty/slots/{slot_id}/candidates",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Aarav Transcript"},
+    )
+    assert enr.status_code == 200, enr.text
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+
+    # Student signs in to Portal, starts exam, submits MCQ, faculty grades
+    plog = client.post(
+        "/api/student/portal-login",
+        json={"identifier": roll, "password": "pw-tr"},
+        headers={"User-Agent": EXAMPROCTOR_UA},
+    )
+    assert plog.status_code == 200, plog.text
+    pheaders = {"Authorization": f"Bearer {plog.json()['token']}", "User-Agent": EXAMPROCTOR_UA}
+
+    # Student cannot publish results
+    unauth_pub = client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=pheaders,
+        json={"published": True},
+    )
+    assert unauth_pub.status_code in (401, 403)
+
+    slog = client.post(
+        "/api/student/login",
+        json={"roll_number": roll, "password": "pw-tr", "exam_lab_id": "UAIRESULTSTEST01", "entry_password": "enter-tr"},
+        headers={"User-Agent": EXAMPROCTOR_UA},
+    )
+    assert slog.status_code == 200, slog.text
+    sheaders = {"Authorization": f"Bearer {slog.json()['token']}", "User-Agent": EXAMPROCTOR_UA}
+    assert client.post("/api/student/start", headers=sheaders, json={"vm_hint": ""}).status_code == 200
+    assert client.post(
+        "/api/student/mcq/response",
+        headers=sheaders,
+        json={"question_id": "q1", "selected_option": "B", "marked_review": False},
+    ).status_code == 200
+    sub_res = client.post("/api/student/mcq/submit", headers=sheaders, json={"password": "finish-tr"})
+    assert sub_res.status_code == 200, sub_res.text
+
+    # Faculty enters marks & concludes exam
+    grade_res = client.put(
+        f"/api/faculty/slots/{slot_id}/candidates/{roll}/marks",
+        headers=fac,
+        json={"faculty_marks": 9.5, "faculty_remarks": "Strong algorithmic explanation."},
+    )
+    assert grade_res.status_code == 200, grade_res.text
+    assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=fac).status_code == 200
+
+    # BEFORE publishing: Portal must redact scores/marks and deny transcript endpoints (403)
+    pre_exams = client.get("/api/student/portal/exams", headers=pheaders)
+    assert pre_exams.status_code == 200
+    pre_entry = next(e for e in pre_exams.json()["completed"] if e["slot_id"] == slot_id)
+    assert pre_entry["results_published"] is False
+    assert pre_entry["submission"]["score"] is None
+    assert pre_entry["submission"]["faculty_marks"] is None
+    assert pre_entry["submission"]["faculty_remarks"] == ""
+    assert pre_entry["submission"]["transcript_available"] is False
+    assert client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders).status_code == 403
+    assert client.get(f"/api/student/portal/exams/{slot_id}/transcript/download", headers=pheaders).status_code == 403
+
+    # AFTER publishing: Portal exposes marks and serves official JSON + downloadable HTML transcript
+    pub_res = client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    )
+    assert pub_res.status_code == 200, pub_res.text
+    assert pub_res.json()["results_published"] is True
+
+    post_exams = client.get("/api/student/portal/exams", headers=pheaders)
+    assert post_exams.status_code == 200
+    post_entry = next(e for e in post_exams.json()["completed"] if e["slot_id"] == slot_id)
+    assert post_entry["results_published"] is True
+    assert post_entry["submission"]["faculty_marks"] == 9.5
+    assert post_entry["submission"]["faculty_remarks"] == "Strong algorithmic explanation."
+    assert post_entry["submission"]["transcript_available"] is True
+
+    tr_res = client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders)
+    assert tr_res.status_code == 200, tr_res.text
+    tr_json = tr_res.json()
+    assert tr_json["student"]["roll_number"] == roll
+    assert tr_json["examination"]["exam_lab_id"] == "UAIRESULTSTEST01"
+    assert tr_json["result"]["final_marks"] == 9.5
+    assert tr_json["result"]["auto_score"] == 10.0
+    assert tr_json["result"]["faculty_remarks"] == "Strong algorithmic explanation."
+    assert "enter-tr" not in json.dumps(tr_json)
+    assert "finish-tr" not in json.dumps(tr_json)
+
+    dl_res = client.get(f"/api/student/portal/exams/{slot_id}/transcript/download", headers=pheaders)
+    assert dl_res.status_code == 200
+    assert "text/html" in (dl_res.headers.get("content-type") or "")
+    assert "Transcript_" in (dl_res.headers.get("content-disposition") or "")
+    assert "Data Structures Transcript Exam" in dl_res.text
+    assert "Strong algorithmic explanation." in dl_res.text
+
+    # Unpublishing hides marks and re-blocks transcript access
+    unpub_res = client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": False},
+    )
+    assert unpub_res.status_code == 200
+    assert unpub_res.json()["results_published"] is False
+    recheck = client.get(f"/api/student/portal/exams/{slot_id}", headers=pheaders).json()
+    assert recheck["results_published"] is False
+    assert recheck["submission"]["faculty_marks"] is None
+    assert client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders).status_code == 403
+
+    # Verify Frontend UI wiring
+    rt_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "ResultsTab.jsx").read_text(encoding="utf-8")
+    assert "publishResults" in rt_src and "Publish Marks & Transcripts" in rt_src
+    spd_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
+    assert "portalTranscript" in spd_src and "downloadPortalTranscript" in spd_src and "View Transcript" in spd_src
+
+
+
 
 
 

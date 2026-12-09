@@ -512,6 +512,8 @@ jobs:
               for label, cmd in apps:
                   env = dict(os.environ)
                   env.setdefault("QT_QPA_PLATFORM", "offscreen")
+                  env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+                  env["PYTHONFAULTHANDLER"] = "1"
                   proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                   time.sleep(5)
                   rc = proc.poll()
@@ -524,7 +526,13 @@ jobs:
                       print(f"{label} macOS launch smoke test OK (alive 5s)")
                   else:
                       out, err = proc.communicate(timeout=3)
-                      raise RuntimeError(f"{label} exited early with rc={rc}\nSTDOUT:\n{out[-1500:]}\nSTDERR:\n{err[-1500:]}")
+                      import glob
+                      ips_files = sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/ExamProctor*.ips")), key=os.path.getmtime)
+                      ips_tail = ""
+                      if ips_files:
+                          with open(ips_files[-1], errors="replace") as fh:
+                              ips_tail = fh.read()[:3500]
+                      raise RuntimeError(f"{label} exited early with rc={rc}\nSTDOUT:\n{out[-1500:]}\nSTDERR:\n{err[-1500:]}\nIPS:\n{ips_tail}")
           finally:
               srv.shutdown()
               srv.server_close()

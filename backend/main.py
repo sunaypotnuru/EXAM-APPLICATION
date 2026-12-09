@@ -1022,6 +1022,10 @@ class MarksReq(BaseModel):
     faculty_remarks: Optional[str] = ""
 
 
+class PublishResultsReq(BaseModel):
+    published: bool = True
+
+
 class SubjectIn(BaseModel):
     id: Optional[str] = None
     subject_code: str
@@ -1320,6 +1324,24 @@ def student_portal_exams(roll: str = Depends(student_portal_auth)):
 @app.get("/api/student/portal/exams/{slot_id}")
 def student_portal_exam_detail(slot_id: str, roll: str = Depends(student_portal_auth)):
     return service.get_student_portal_exam_detail(roll, slot_id)
+
+
+@app.get("/api/student/portal/exams/{slot_id}/transcript")
+def student_portal_exam_transcript(slot_id: str, roll: str = Depends(student_portal_auth)):
+    return service.get_student_portal_transcript(roll, slot_id)
+
+
+@app.get("/api/student/portal/exams/{slot_id}/transcript/download")
+def student_portal_exam_transcript_download(slot_id: str, roll: str = Depends(student_portal_auth)):
+    transcript = service.get_student_portal_transcript(roll, slot_id)
+    html_doc = service.render_student_portal_transcript_html(transcript)
+    lab = re.sub(r"[^A-Za-z0-9._\-]", "_", str((transcript.get("examination") or {}).get("exam_lab_id") or slot_id))[:40]
+    safe_roll = re.sub(r"[^A-Za-z0-9._\-]", "_", roll)[:32]
+    return Response(
+        content=html_doc,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="Transcript_{safe_roll}_{lab}.html"'},
+    )
 
 
 @app.get("/api/student/portal/profile")
@@ -4626,6 +4648,14 @@ def reopen_slot(slot_id: str, user=Depends(faculty_editor)):
     _assert_slot_access(slot, user)
     service.reopen_slot(slot_id, user)
     return _slot_detail(slot_id)
+
+
+@app.post("/api/faculty/slots/{slot_id}/publish-results")
+def publish_slot_results(slot_id: str, req: PublishResultsReq, user=Depends(faculty_editor)):
+    slot = service.require_slot(slot_id)
+    _assert_slot_access(slot, user, require_owner=True)
+    service.publish_slot_results(slot["id"], req.published, user)
+    return _slot_detail(slot["id"])
 
 
 @app.post("/api/faculty/slots/{slot_id}/clone")

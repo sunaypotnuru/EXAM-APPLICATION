@@ -116,6 +116,8 @@ export default function StudentPortalDashboard() {
 
   const [search, setSearch] = useState('');
   const [detailSlot, setDetailSlot] = useState(null);
+  const [transcriptModal, setTranscriptModal] = useState(null);
+  const [transcriptBusy, setTranscriptBusy] = useState(false);
   const [launchModal, setLaunchModal] = useState(null);
   const [entryPw, setEntryPw] = useState('');
   const [showEntryPw, setShowEntryPw] = useState(false);
@@ -829,7 +831,12 @@ export default function StudentPortalDashboard() {
           {/* -------------------- RESULTS & TRANSCRIPTS -------------------- */}
           {portalPage === 'results' && (
             <div className="stu-pcard">
-              <h3 style={{ marginTop: 0 }}>Submitted &amp; Evaluated Assessments</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+                <h3 style={{ margin: 0 }}>Published Results &amp; Official Transcripts</h3>
+                <span className="stu-portal-muted" style={{ fontSize: '.82rem' }}>
+                  Marks and downloadable transcripts appear automatically once published by faculty.
+                </span>
+              </div>
               {exams.completed.length === 0 ? (
                 <div className="stu-portal-muted" style={{ padding: '18px 0' }}>No completed examinations recorded yet.</div>
               ) : (
@@ -843,25 +850,58 @@ export default function StudentPortalDashboard() {
                         <th>Submitted</th>
                         <th>Score / Faculty Marks</th>
                         <th>Remarks</th>
+                        <th>Transcript</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {exams.completed.map((item) => (
-                        <tr key={item.slot_id}>
-                          <td><b>{item.exam_title}</b></td>
-                          <td className="mono">{item.subject_code || item.exam_lab_id}</td>
-                          <td><span className="stu-tag">{item.candidate_status}</span></td>
-                          <td>{item.submission?.submitted_at ? fmtWhen(item.submission.submitted_at) : '—'}</td>
-                          <td>
-                            {item.submission?.faculty_marks != null
-                              ? <b>{item.submission.faculty_marks}{item.submission.max_score ? ` / ${item.submission.max_score}` : ''}</b>
-                              : item.submission?.score != null
-                                ? `${item.submission.score}${item.submission.max_score ? ` / ${item.submission.max_score}` : ''}`
-                                : 'Pending evaluation'}
-                          </td>
-                          <td>{item.submission?.faculty_remarks || '—'}</td>
-                        </tr>
-                      ))}
+                      {exams.completed.map((item) => {
+                        const isPub = !!item.results_published;
+                        const sub = item.submission;
+                        const finalScore = sub?.faculty_marks != null ? sub.faculty_marks : sub?.score;
+                        return (
+                          <tr key={item.slot_id}>
+                            <td><b>{item.exam_title}</b></td>
+                            <td className="mono">{item.subject_code || item.exam_lab_id}</td>
+                            <td><span className="stu-tag">{item.candidate_status}</span></td>
+                            <td>{sub?.submitted_at ? fmtWhen(sub.submitted_at) : '—'}</td>
+                            <td>
+                              {!isPub ? (
+                                <span className="stu-portal-muted">Awaiting publication</span>
+                              ) : finalScore != null ? (
+                                <b>{finalScore}{sub?.max_score ? ` / ${sub.max_score}` : ''}</b>
+                              ) : (
+                                'Evaluated'
+                              )}
+                            </td>
+                            <td>{isPub ? (sub?.faculty_remarks || '—') : '—'}</td>
+                            <td>
+                              {isPub ? (
+                                <button
+                                  type="button"
+                                  className="stu-pbtn sm primary"
+                                  disabled={transcriptBusy}
+                                  onClick={async () => {
+                                    setError('');
+                                    setTranscriptBusy(true);
+                                    try {
+                                      const res = await studentApi.portalTranscript(item.slot_id);
+                                      setTranscriptModal(res);
+                                    } catch (e) {
+                                      setError(e.message || 'Unable to load transcript');
+                                    } finally {
+                                      setTranscriptBusy(false);
+                                    }
+                                  }}
+                                >
+                                  <FileText size={13} /> View Transcript
+                                </button>
+                              ) : (
+                                <span className="stu-portal-muted" style={{ fontSize: '.8rem' }}>Not Published</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1048,6 +1088,100 @@ export default function StudentPortalDashboard() {
                     </button>
                   </div>
                 </form>
+              </div>
+            </div>
+          )}
+
+          {transcriptModal && (
+            <div className="stu-pmodal-bg" role="dialog" aria-modal="true" {...backdropDismissHandlers(() => setTranscriptModal(null), false)}>
+              <div className="stu-pcard" style={{ width: '100%', maxWidth: 680, padding: 24, maxHeight: '90vh', overflowY: 'auto' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, borderBottom: '1px solid rgba(148,163,184,0.25)', paddingBottom: 12, marginBottom: 14 }}>
+                  <div>
+                    <div className="stu-portal-muted" style={{ fontSize: '.78rem', fontWeight: 700, textTransform: 'uppercase' }}>
+                      {transcriptModal.institution?.institution_name || 'Examination Transcript'}
+                    </div>
+                    <h3 style={{ margin: '2px 0 0' }}>{transcriptModal.examination?.exam_title}</h3>
+                    <div className="stu-portal-muted" style={{ fontSize: '.82rem' }}>
+                      {transcriptModal.examination?.subject_code}{transcriptModal.examination?.subject_name ? ` — ${transcriptModal.examination.subject_name}` : ''} · {transcriptModal.examination?.exam_lab_id}
+                    </div>
+                  </div>
+                  <button type="button" className="stu-icon-btn" aria-label="Close transcript" onClick={() => setTranscriptModal(null)}><X size={18} /></button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10, marginBottom: 16 }}>
+                  <div className="stu-pkpi" style={{ cursor: 'default' }}>
+                    <span>Final Score</span>
+                    <strong>
+                      {transcriptModal.result?.final_marks != null
+                        ? `${transcriptModal.result.final_marks}${transcriptModal.result?.max_score ? ` / ${transcriptModal.result.max_score}` : ''}`
+                        : '—'}
+                    </strong>
+                    <small>{transcriptModal.result?.percentage != null ? `${transcriptModal.result.percentage}%` : 'Evaluated'}</small>
+                  </div>
+                  <div className="stu-pkpi" style={{ cursor: 'default' }}>
+                    <span>Grade / Status</span>
+                    <strong>{transcriptModal.result?.grade || '—'}</strong>
+                    <small>{transcriptModal.result?.result_status}</small>
+                  </div>
+                  <div className="stu-pkpi" style={{ cursor: 'default' }}>
+                    <span>Auto / Faculty</span>
+                    <strong>
+                      {transcriptModal.result?.auto_score != null ? transcriptModal.result.auto_score : '—'}
+                      {' / '}
+                      {transcriptModal.result?.faculty_marks != null ? transcriptModal.result.faculty_marks : '—'}
+                    </strong>
+                    <small>{transcriptModal.result?.submit_mode || '—'}</small>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8, fontSize: '.84rem', marginBottom: 14 }}>
+                  <div><b>Student:</b> {transcriptModal.student?.full_name} ({transcriptModal.student?.roll_number})</div>
+                  <div><b>Faculty:</b> {transcriptModal.examination?.faculty_in_charge || '—'}</div>
+                  <div><b>Published:</b> {transcriptModal.examination?.results_published_at ? fmtWhen(transcriptModal.examination.results_published_at) : '—'}</div>
+                  <div><b>Seal:</b> <span className="mono">{transcriptModal.result?.verification_seal || 'Verified'}</span></div>
+                </div>
+
+                {transcriptModal.result?.faculty_remarks && (
+                  <div className="stu-portal-alert ok" style={{ marginBottom: 14 }}>
+                    <Award size={16} />
+                    <span><b>Faculty Remarks:</b> {transcriptModal.result.faculty_remarks}</span>
+                  </div>
+                )}
+
+                {Array.isArray(transcriptModal.result?.breakdown) && transcriptModal.result.breakdown.length > 0 && (
+                  <div style={{ overflowX: 'auto', marginBottom: 14 }}>
+                    <table className="stu-ptable">
+                      <thead>
+                        <tr><th>Component</th><th>Outcome</th><th>Score</th></tr>
+                      </thead>
+                      <tbody>
+                        {transcriptModal.result.breakdown.map((b, i) => (
+                          <tr key={`${b.label}-${i}`}>
+                            <td>{b.label}</td>
+                            <td>{'correct' in b ? `${b.correct} / ${b.total} correct` : (b.passed ? 'PASS' : 'FAIL')}</td>
+                            <td><b>{b.score} / {b.max_score}</b></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="stu-pbtn sm ghost"
+                    onClick={() => studentApi.downloadPortalTranscript(
+                      transcriptModal.examination?.slot_id,
+                      `Transcript_${transcriptModal.student?.roll_number || 'student'}_${transcriptModal.examination?.exam_lab_id || 'exam'}.html`
+                    ).catch((e) => setError(e.message || 'Download failed'))}
+                  >
+                    <Download size={14} /> Download Transcript
+                  </button>
+                  <button type="button" className="stu-pbtn sm primary" onClick={() => setTranscriptModal(null)}>
+                    Close
+                  </button>
+                </div>
               </div>
             </div>
           )}

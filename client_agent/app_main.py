@@ -761,9 +761,8 @@ def create_in_app_exam_controller(default_server_url: str):
             ticket = parsed_intent.ticket
             if parsed_intent.server_url:
                 parsed_srv = urlparse(parsed_intent.server_url)
-                if parsed_srv.hostname not in ("127.0.0.1", "localhost"):
-                    if (parsed_srv.scheme.lower(), parsed_srv.netloc.lower()) != (base_parsed.scheme.lower(), base_parsed.netloc.lower()):
-                        raise ValueError(f"Mismatched launch server origin: {parsed_intent.server_url}")
+                if parsed_srv.scheme.lower() in ("http", "https") and parsed_srv.netloc:
+                    srv = _normalize_server_url(parsed_intent.server_url)
 
         if not srv or not ticket:
             raise ValueError("Invalid launch ticket or server configuration")
@@ -926,6 +925,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 on_enter_exam=enter_exam_cb,
                 on_exit_exam=exit_exam_cb,
                 on_can_exit_exam=can_exit_cb,
+                on_restore=run_restore_flow,
             )
         finally:
             exit_exam_cb("window_closed")

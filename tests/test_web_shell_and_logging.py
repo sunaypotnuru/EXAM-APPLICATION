@@ -208,72 +208,70 @@ def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_pro
     assert "app.installEventFilter" not in ws_src
     assert "class _ExamQApplication(QApplication)" in ws_src
     assert "def _configure_shortcut_guards(" in ws_src
+    assert "def _sync_page_actions(" in ws_src
     assert "class _HardenedWebView(QWebEngineView)" in ws_src
+    assert 'platformName() or "").lower() == "cocoa"' in ws_src
 
     try:
-        from PySide6.QtCore import QDynamicPropertyChangeEvent, QEvent, QPointF, Qt, QTimer
-        from PySide6.QtGui import QHoverEvent
-        from PySide6.QtWebEngineWidgets import QWebEngineView
-        from PySide6.QtWidgets import QApplication
+        import PySide6.QtWebEngineWidgets  # noqa: F401
     except Exception:
         return  # PySide6-WebEngine not installed in minimal backend-only venv
 
-    prev_qpa = os.environ.get("QT_QPA_PLATFORM")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    try:
-        import http.server
-        import threading
+    import subprocess
 
-        class _Ok(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self.end_headers()
-                self.wfile.write(b"<html><body><h1>Portal OK</h1></body></html>")
+    script = f"""
+import http.server, os, sys, threading
+sys.path.insert(0, {repr(str(CLIENT_AGENT_DIR))})
+import web_shell
+from PySide6.QtCore import QDynamicPropertyChangeEvent, QEvent, QPointF, QTimer
+from PySide6.QtGui import QHoverEvent
 
-            def log_message(self, *args):
-                pass
+class _Ok(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<html><body><h1>Portal OK</h1></body></html>")
+    def log_message(self, *args):
+        pass
 
-        srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-        try:
-            app, _ = web_shell._ensure_qapp("ExamProctor")
-            QTimer.singleShot(
-                150,
-                lambda: [
-                    app.sendEvent(
-                        w,
-                        QHoverEvent(
-                            QEvent.Type.HoverMove,
-                            QPointF(10, 10),
-                            QPointF(10, 10),
-                            QPointF(5, 5),
-                        ),
-                    )
-                    for w in app.topLevelWidgets()
-                ],
+srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+try:
+    app, _ = web_shell._ensure_qapp("ExamProctor")
+    QTimer.singleShot(
+        180,
+        lambda: [
+            app.sendEvent(
+                w,
+                QHoverEvent(QEvent.Type.HoverMove, QPointF(10, 10), QPointF(10, 10), QPointF(5, 5)),
             )
-            QTimer.singleShot(
-                220,
-                lambda: [
-                    app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
-                    for w in app.topLevelWidgets()
-                ],
-            )
-            QTimer.singleShot(350, app.quit)
-            rc = web_shell.launch_kiosk_shell(
-                f"http://127.0.0.1:{srv.server_address[1]}/",
-                kiosk_locked=False,
-                app_role="student",
-            )
-            assert rc == 0
-        finally:
-            srv.shutdown()
-            srv.server_close()
-    finally:
-        if prev_qpa is None:
-            os.environ.pop("QT_QPA_PLATFORM", None)
-        else:
-            os.environ["QT_QPA_PLATFORM"] = prev_qpa
+            for w in app.topLevelWidgets()
+        ],
+    )
+    QTimer.singleShot(
+        260,
+        lambda: [
+            app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
+            for w in app.topLevelWidgets()
+        ],
+    )
+    QTimer.singleShot(420, app.quit)
+    rc = web_shell.launch_kiosk_shell(
+        f"http://127.0.0.1:{{srv.server_address[1]}}/",
+        kiosk_locked=False,
+        app_role="student",
+    )
+    assert rc == 0, f"Unexpected rc={{rc}}"
+finally:
+    srv.shutdown()
+    srv.server_close()
+"""
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+    env["PYTHONFAULTHANDLER"] = "1"
+    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"QtWebEngine smoke subprocess failed rc={proc.returncode}:\nSTDOUT:{proc.stdout[-800:]}\nSTDERR:{proc.stderr[-800:]}"
 
 

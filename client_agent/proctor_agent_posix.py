@@ -2665,6 +2665,19 @@ class MacEventTap:
         except (OSError, AttributeError):
             return MacEventTap.trusted()
 
+    @staticmethod
+    def request_input_monitoring_access() -> bool:
+        """Trigger macOS Input Monitoring TCC registration/prompt via IOHIDRequestAccess(1)."""
+        if not IS_MAC:
+            return True
+        try:
+            iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+            iokit.IOHIDRequestAccess.argtypes = [ctypes.c_uint32]
+            iokit.IOHIDRequestAccess.restype = ctypes.c_bool
+            return bool(iokit.IOHIDRequestAccess(1))
+        except (OSError, AttributeError):
+            return MacEventTap.input_monitoring_trusted()
+
     def run(self, running, on_ready=None) -> str:
         """Blocks in the CFRunLoop until stop(). Returns '' on a clean stop or an error string."""
         try:
@@ -3788,7 +3801,18 @@ def _make_watchdog_class():
 
         def keyboard_loop(self) -> None:
             opened_settings = False
+            opened_listen_settings = False
+            requested_im = False
             while self.running:
+                if IS_MAC and MacEventTap.trusted() and not MacEventTap.input_monitoring_trusted():
+                    if not requested_im:
+                        requested_im = True
+                        MacEventTap.request_input_monitoring_access()
+                    if not MacEventTap.input_monitoring_trusted() and not opened_listen_settings:
+                        opened_listen_settings = True
+                        self._reported_im_missing = True
+                        self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission not yet granted; prompting in System Settings.", throttle_s=300)
+                        _run(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"])
                 if IS_MAC:
                     backend = self._tap = MacEventTap(
                         self._on_block,
@@ -4309,14 +4333,17 @@ def _make_watchdog_class():
                             im_ok = MacEventTap.input_monitoring_trusted()
                             if im_ok:
                                 self._mac_im_seen = True
-                            elif getattr(self, "_mac_im_seen", False) or active_ticks >= 16:
-                                self.report("INPUT_MONITORING_REVOKED", "macOS Input Monitoring permission is missing or was revoked during the exam; closing kiosk.", throttle_s=30)
+                            elif getattr(self, "_mac_im_seen", False):
+                                self.report("INPUT_MONITORING_REVOKED", "macOS Input Monitoring permission was revoked during the exam; closing kiosk.", throttle_s=30)
                                 self._flush_final()
                                 self.enforcing = False
                                 self.running = False
                                 self._terminate_kiosk_browser("input_monitoring_revoked")
                                 threading.Thread(target=self.stop, daemon=True, name="posix-tcc-stop").start()
                                 break
+                            elif active_ticks >= 16 and not getattr(self, "_reported_im_missing", False):
+                                self._reported_im_missing = True
+                                self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission missing (kCGSessionEventTap fallback active).", throttle_s=300)
                         except Exception:
                             pass
                     if active_ticks == 1 or active_ticks % 20 == 0:

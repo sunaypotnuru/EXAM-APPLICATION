@@ -421,6 +421,11 @@ export const studentApi = {
   portalLogin: (body) => request(null, 'POST', '/student/portal-login', body),
   portalExams: () => pApi('GET', '/student/portal/exams'),
   portalExamDetail: (slotId) => pApi('GET', `/student/portal/exams/${enc(slotId)}`),
+  portalTranscript: (slotId) => pApi('GET', `/student/portal/exams/${enc(slotId)}/transcript`),
+  downloadPortalTranscript: async (slotId, fallbackName = 'Transcript.html') => {
+    const { blob, disposition } = await _fetchBlob('portal', `/student/portal/exams/${enc(slotId)}/transcript/download`, { fallbackError: 'Transcript download failed' });
+    return _triggerBlobDownload(blob, disposition, fallbackName);
+  },
   portalLaunchExam: (slot_id, entry_password) => pApi('POST', '/student/portal/launch-exam', { slot_id, entry_password }),
   portalProfile: () => pApi('GET', '/student/portal/profile'),
   portalUpdateProfile: (profile_pic_b64) => pApi('POST', '/student/portal/profile', { profile_pic_b64 }),
@@ -574,6 +579,7 @@ export const facultyApi = {
   launch: (id) => f('POST', `/faculty/slots/${enc(id)}/launch`),
   complete: (id) => f('POST', `/faculty/slots/${enc(id)}/complete`),
   reopen: (id) => f('POST', `/faculty/slots/${enc(id)}/reopen`),
+  publishResults: (id, published = true) => f('POST', `/faculty/slots/${enc(id)}/publish-results`, { published: !!published }),
   clone: (id, exam_lab_id) => f('POST', `/faculty/slots/${enc(id)}/clone`, { exam_lab_id }),
   deleteSlot: (id) => f('DELETE', `/faculty/slots/${enc(id)}`),
   removeSlot: (id) => f('DELETE', `/faculty/slots/${enc(id)}`),

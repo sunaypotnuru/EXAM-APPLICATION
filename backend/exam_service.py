@@ -3840,16 +3840,33 @@ class ExamService:
             "EVALUATED",
             "GRADED",
         )
+        results_published = bool(slot.get("results_published", False))
         sub_info = None
         if submission:
-            sub_info = {
-                "submitted_at": submission.get("submitted_at"),
-                "submit_mode": submission.get("submit_mode"),
-                "score": submission.get("score"),
-                "max_score": submission.get("max_score"),
-                "faculty_marks": submission.get("faculty_marks"),
-                "faculty_remarks": submission.get("faculty_remarks") or "",
-            }
+            if results_published:
+                sub_info = {
+                    "submitted_at": submission.get("submitted_at"),
+                    "submit_mode": submission.get("submit_mode"),
+                    "score": submission.get("score"),
+                    "max_score": submission.get("max_score"),
+                    "faculty_marks": submission.get("faculty_marks"),
+                    "faculty_remarks": submission.get("faculty_remarks") or "",
+                    "graded_at": submission.get("graded_at"),
+                    "graded_by": submission.get("graded_by") or "",
+                    "transcript_available": True,
+                }
+            else:
+                sub_info = {
+                    "submitted_at": submission.get("submitted_at"),
+                    "submit_mode": submission.get("submit_mode"),
+                    "score": None,
+                    "max_score": None,
+                    "faculty_marks": None,
+                    "faculty_remarks": "",
+                    "graded_at": None,
+                    "graded_by": "",
+                    "transcript_available": False,
+                }
         # Never expose entry_password, viva_password, finish_password, or question_sets
         return {
             "slot_id": slot["id"],
@@ -3865,6 +3882,8 @@ class ExamService:
             "duration_mins": int(slot.get("duration_mins") or 0),
             "extra_mins": int(cand.get("extra_mins") or 0),
             "status": slot.get("status") or "DRAFT",
+            "results_published": results_published,
+            "results_published_at": slot.get("results_published_at") if results_published else None,
             "exam_type": slot.get("exam_type") or "LAB",
             "allowed_languages": list(slot.get("allowed_languages") or []),
             "require_agent": bool(slot.get("require_agent", True)),
@@ -3924,7 +3943,7 @@ class ExamService:
             )
             slot_st = entry["status"]
             cand_st = entry["candidate_status"]
-            if slot_st == "COMPLETED" or cand_st in ("SUBMITTED", "COMPLETED", "TERMINATED", "EVICTED", "ABSENT"):
+            if slot_st == "COMPLETED" or cand_st in ("SUBMITTED", "COMPLETED", "EVALUATED", "GRADED", "TERMINATED", "EVICTED", "ABSENT"):
                 completed.append(entry)
             elif slot_st == "LAUNCHED":
                 live.append(entry)
@@ -3948,6 +3967,266 @@ class ExamService:
         return self._sanitize_portal_slot_entry(
             slot, cand, subs[0] if subs else None
         )
+
+    @staticmethod
+    def _grade_band(percentage: Optional[float]) -> str:
+        if percentage is None:
+            return "—"
+        if percentage >= 90:
+            return "O"
+        if percentage >= 80:
+            return "A+"
+        if percentage >= 70:
+            return "A"
+        if percentage >= 60:
+            return "B+"
+        if percentage >= 50:
+            return "B"
+        if percentage >= 40:
+            return "C"
+        return "F"
+
+    def publish_slot_results(
+        self,
+        slot_id: str,
+        published: bool,
+        actor: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True)
+        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+            raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
+        if published and str(slot.get("status") or "").upper() == "DRAFT":
+            raise ServiceError(400, "Cannot publish marks or transcripts for a draft examination slot.")
+        now_ts = utcnow()
+        actor_email = (actor.get("email") or "") if actor else ""
+        patch = {
+            "results_published": bool(published),
+            "results_published_at": now_ts if published else None,
+            "results_published_by": actor_email if published else "",
+            "updated_at": now_ts,
+        }
+        updated_rows = repo.update("exam_slots", patch, {"id": slot["id"]})
+        with self._cache_lock:
+            self._slot_cache.pop(slot["id"], None)
+            self._summary_cache.pop(slot["id"], None)
+        self.audit(
+            actor_email,
+            actor.get("role") or "FACULTY",
+            "RESULTS_PUBLISHED" if published else "RESULTS_UNPUBLISHED",
+            slot["id"],
+            slot.get("exam_lab_id") or slot["id"],
+            {"results_published": bool(published), "published_at": now_ts if published else None},
+        )
+        hub.publish_faculty(
+            "slot_changed",
+            slot["id"],
+            results_published=bool(published),
+        )
+        return updated_rows[0] if updated_rows else {**slot, **patch}
+
+    def get_student_portal_transcript(
+        self, roll_number: str, slot_id: str
+    ) -> Dict[str, Any]:
+        clean_roll = (roll_number or "").strip().upper()
+        slot = self.get_slot((slot_id or "").strip())
+        cand = self.get_candidate(slot["id"], clean_roll, fresh=True) if slot else None
+        if not slot or not cand:
+            raise ServiceError(404, "Examination slot enrollment not found.")
+        if not bool(slot.get("results_published", False)):
+            raise ServiceError(
+                403, "Marks and transcript have not been published by faculty yet."
+            )
+
+        stu_rows = repo.select("academic_students", {"roll_number": clean_roll}, limit=1)
+        stu_rec = stu_rows[0] if stu_rows else {}
+        subs = repo.select(
+            "final_submissions",
+            {"slot_id": slot["id"], "roll_number": clean_roll},
+            limit=1,
+        )
+        sub = subs[0] if subs else None
+        branding = self.get_system_settings() if hasattr(self, "get_system_settings") else {}
+
+        qs_rows = repo.select(
+            "question_sets", {"id": f"{slot['id']}:{cand.get('assigned_set') or 'SET_A'}"}, limit=1
+        )
+        qs_max = float((qs_rows[0] or {}).get("total_marks") or 0) if qs_rows else 0.0
+
+        auto_score = sub.get("score") if sub else None
+        max_score = sub.get("max_score") if (sub and sub.get("max_score") is not None) else (qs_max if qs_max > 0 else None)
+        faculty_marks = sub.get("faculty_marks") if sub else None
+        final_marks = faculty_marks if faculty_marks is not None else auto_score
+
+        pct = None
+        if final_marks is not None and max_score and float(max_score) > 0:
+            pct = round((float(final_marks) / float(max_score)) * 100.0, 2)
+
+        cand_status = str(cand.get("status") or "REGISTERED")
+        eval_obj = (sub.get("evaluation") or {}) if sub else {}
+        if isinstance(eval_obj, str):
+            try:
+                eval_obj = json.loads(eval_obj)
+            except Exception:
+                eval_obj = {}
+
+        breakdown: List[Dict[str, Any]] = []
+        exam_type = str(slot.get("exam_type") or "LAB").upper()
+        if exam_type == "MCQ":
+            for sec in eval_obj.get("sections") or []:
+                breakdown.append({
+                    "label": str(sec.get("section_name") or "Section"),
+                    "attempted": int(sec.get("attempted") or 0),
+                    "total": int(sec.get("total_questions") or 0),
+                    "correct": int(sec.get("correct") or 0),
+                    "score": float(sec.get("score") or 0),
+                    "max_score": float(sec.get("max_score") or 0),
+                })
+        else:
+            hidden_idx = 0
+            for idx, item in enumerate(eval_obj.get("results") or [], start=1):
+                is_hid = bool(item.get("hidden"))
+                if is_hid:
+                    hidden_idx += 1
+                    lbl = f"Hidden Test Case {hidden_idx}"
+                else:
+                    lbl = str(item.get("name") or item.get("id") or f"Test Case {idx}")
+                pts = float(item.get("points") or item.get("weight") or 0)
+                passed = bool(item.get("passed"))
+                breakdown.append({
+                    "label": lbl,
+                    "hidden": is_hid,
+                    "passed": passed,
+                    "score": pts if passed else 0.0,
+                    "max_score": pts,
+                })
+
+        hmac_sig = str((sub or {}).get("hmac_signature") or "")
+        return {
+            "institution": {
+                "institution_name": branding.get("institution_name") or "Universal Ai University",
+                "short_name": branding.get("short_name") or "ExamProctor",
+                "subtitle": branding.get("subtitle") or "Official Examination Transcript",
+            },
+            "student": {
+                "roll_number": clean_roll,
+                "full_name": stu_rec.get("full_name") or cand.get("full_name") or clean_roll,
+                "department": stu_rec.get("department") or slot.get("department") or "",
+                "year": stu_rec.get("year") or slot.get("target_year") or "",
+                "section": stu_rec.get("section") or "",
+                "email": stu_rec.get("email") or "",
+            },
+            "examination": {
+                "slot_id": slot["id"],
+                "exam_lab_id": slot.get("exam_lab_id") or "",
+                "exam_title": slot.get("exam_title") or "",
+                "subject_code": slot.get("subject_code") or "",
+                "subject_name": slot.get("subject_name") or "",
+                "exam_type": exam_type,
+                "faculty_in_charge": slot.get("faculty_in_charge") or "",
+                "department": slot.get("department") or "",
+                "duration_mins": int(slot.get("duration_mins") or 0),
+                "scheduled_start": slot.get("scheduled_start"),
+                "completed_at": slot.get("completed_at"),
+                "results_published_at": slot.get("results_published_at"),
+                "results_published_by": slot.get("results_published_by") or "",
+            },
+            "result": {
+                "candidate_status": cand_status,
+                "assigned_set": cand.get("assigned_set") or "SET_A",
+                "submitted_at": (sub or {}).get("submitted_at"),
+                "submit_mode": (sub or {}).get("submit_mode") or ("ABSENT" if not sub else "SUBMITTED"),
+                "verification_seal": f"{hmac_sig[:16]}…" if hmac_sig else "",
+                "auto_score": auto_score,
+                "max_score": max_score,
+                "faculty_marks": faculty_marks,
+                "final_marks": final_marks,
+                "percentage": pct,
+                "grade": self._grade_band(pct),
+                "result_status": (
+                    "ABSENT"
+                    if cand_status == "REGISTERED" and not sub
+                    else ("PASS" if (pct is not None and pct >= 40.0) else ("FAIL" if pct is not None else "EVALUATED"))
+                ),
+                "faculty_remarks": (sub or {}).get("faculty_remarks") or "",
+                "graded_at": (sub or {}).get("graded_at"),
+                "graded_by": (sub or {}).get("graded_by") or "",
+                "breakdown": breakdown,
+            },
+        }
+
+    @staticmethod
+    def render_student_portal_transcript_html(transcript: Dict[str, Any]) -> str:
+        import html as _html
+
+        inst = transcript.get("institution") or {}
+        stu = transcript.get("student") or {}
+        exam = transcript.get("examination") or {}
+        res = transcript.get("result") or {}
+        esc = lambda v: _html.escape(str(v if v is not None else "—"))
+        max_s = res.get("max_score")
+        final_m = res.get("final_marks")
+        auto_s = res.get("auto_score")
+        fac_m = res.get("faculty_marks")
+        score_str = f"{final_m} / {max_s}" if (final_m is not None and max_s) else (str(final_m) if final_m is not None else "—")
+        rows_html = ""
+        for b in res.get("breakdown") or []:
+            if "correct" in b:
+                rows_html += (
+                    f"<tr><td>{esc(b.get('label'))}</td>"
+                    f"<td>{esc(b.get('correct'))} / {esc(b.get('total'))} correct</td>"
+                    f"<td>{esc(b.get('score'))} / {esc(b.get('max_score'))}</td></tr>"
+                )
+            else:
+                st = "PASS" if b.get("passed") else "FAIL"
+                rows_html += (
+                    f"<tr><td>{esc(b.get('label'))}</td>"
+                    f"<td>{st}</td>"
+                    f"<td>{esc(b.get('score'))} / {esc(b.get('max_score'))}</td></tr>"
+                )
+        breakdown_sec = (
+            f"<h3>Evaluation Breakdown</h3><table><thead><tr><th>Component</th><th>Outcome</th><th>Score</th></tr></thead><tbody>{rows_html}</tbody></table>"
+            if rows_html
+            else ""
+        )
+        return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Transcript - {esc(stu.get('roll_number'))} - {esc(exam.get('exam_lab_id'))}</title>
+<style>
+body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#0f172a;margin:32px auto;max-width:780px;line-height:1.5;}}
+.hdr{{border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-end;}}
+h1{{margin:0;font-size:22px;}} h2{{margin:4px 0 0;font-size:15px;color:#475569;font-weight:600;}}
+.grid{{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin-bottom:18px;}}
+.kv b{{display:block;font-size:11px;text-transform:uppercase;color:#64748b;letter-spacing:.04em;}}
+.score-box{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0;}}
+.stat{{border:1px solid #cbd5e1;border-radius:8px;padding:12px;text-align:center;}}
+.stat span{{display:block;font-size:11px;color:#64748b;text-transform:uppercase;}}
+.stat strong{{font-size:18px;color:#0f172a;}}
+table{{width:100%;border-collapse:collapse;margin-top:10px;}}
+th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px;}}
+th{{background:#f1f5f9;}}
+.ftr{{margin-top:24px;padding-top:12px;border-top:1px dashed #cbd5e1;font-size:12px;color:#475569;display:flex;justify-content:space-between;}}
+@media print{{body{{margin:14mm;}}}}
+</style></head><body>
+<div class="hdr"><div><h1>{esc(inst.get('institution_name'))}</h1><h2>Official Examination Transcript — {esc(exam.get('exam_title'))}</h2></div>
+<div style="text-align:right;font-size:12px;color:#475569"><div>Lab ID: <b>{esc(exam.get('exam_lab_id'))}</b></div><div>Published: {esc(exam.get('results_published_at'))}</div></div></div>
+<div class="grid">
+<div class="kv"><b>Roll Number</b>{esc(stu.get('roll_number'))}</div>
+<div class="kv"><b>Student Name</b>{esc(stu.get('full_name'))}</div>
+<div class="kv"><b>Department / Year</b>{esc(stu.get('department'))}{f" · {esc(stu.get('year'))}" if stu.get('year') else ""}</div>
+<div class="kv"><b>Subject</b>{esc(exam.get('subject_code'))}{f" — {esc(exam.get('subject_name'))}" if exam.get('subject_name') else ""}</div>
+<div class="kv"><b>Faculty In-Charge</b>{esc(exam.get('faculty_in_charge'))}</div>
+<div class="kv"><b>Submission Mode &amp; Status</b>{esc(res.get('submit_mode'))} ({esc(res.get('candidate_status'))})</div>
+</div>
+<div class="score-box">
+<div class="stat"><span>Final Score</span><strong>{esc(score_str)}</strong></div>
+<div class="stat"><span>Percentage</span><strong>{esc(f"{res.get('percentage')}%" if res.get('percentage') is not None else "—")}</strong></div>
+<div class="stat"><span>Grade / Outcome</span><strong>{esc(res.get('grade'))} ({esc(res.get('result_status'))})</strong></div>
+<div class="stat"><span>Auto / Faculty</span><strong>{esc(auto_s if auto_s is not None else "—")} / {esc(fac_m if fac_m is not None else "—")}</strong></div>
+</div>
+<p><b>Faculty Remarks:</b> {esc(res.get('faculty_remarks') or 'None')}</p>
+{breakdown_sec}
+<div class="ftr"><span>Issued by: {esc(exam.get('results_published_by') or exam.get('faculty_in_charge'))}</span><span>Verification Seal: {esc(res.get('verification_seal') or 'Verified Record')}</span></div>
+</body></html>"""
 
     def get_student_portal_profile(self, roll_number: str) -> Dict[str, Any]:
         clean_roll = (roll_number or "").strip().upper()

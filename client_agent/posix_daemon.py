@@ -338,12 +338,12 @@ class PosixRecoveryCoordinator:
 
         return {"ok": False, "error": "Unhandled state"}
 
-    def _run_op(self, op_name: str, payload: Dict[str, Any]) -> None:
+    def _run_op(self, op_name: str, payload: Dict[str, Any]) -> bool:
         if self._exec_hook is not None:
-            self._exec_hook(op_name, payload)
-            return
+            res = self._exec_hook(op_name, payload)
+            return True if res is None else bool(res)
         if os.name == "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
-            return
+            return True
         try:
             import proctor_agent_posix as pap  # type: ignore
         except Exception:
@@ -352,6 +352,7 @@ class PosixRecoveryCoordinator:
             except Exception:
                 pap = None  # type: ignore
 
+        ok = True
         if op_name == "preclean_services" and IS_MAC:
             subprocess.run(["launchctl", "stop", "org.chromium.chromoting"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             subprocess.run(["launchctl", "stop", "com.google.chrome_remote_desktop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -360,24 +361,27 @@ class PosixRecoveryCoordinator:
             c_user = str(payload.get("console_user") or "")
             if pap is not None:
                 try:
-                    pap.restore_posix_dock_state(user_state, target_user=c_user)
+                    ok = bool(pap.restore_posix_dock_state(user_state, target_user=c_user))
                 except Exception as exc:
                     _LOG.error("restore_posix_dock_state failed: %s", exc)
+                    ok = False
             ca_sha1 = str(payload.get("ca_sha1") or "").strip()
             if IS_MAC and ca_sha1:
                 subprocess.run(
                     ["security", "delete-certificate", "-Z", ca_sha1, "/Library/Keychains/System.keychain"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
                 )
+        return ok
 
     def _restore_unlocked(self, ckpt: Dict[str, Any]) -> None:
-        self._run_op("restore_all", ckpt)
+        restored_ok = self._run_op("restore_all", ckpt)
         self._active_pid = None
         self._active_create_time = None
-        try:
-            self._ckpt_file.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if restored_ok:
+            try:
+                self._ckpt_file.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def run_unix_socket_server(

@@ -1195,9 +1195,34 @@ def test_macos_byod_launcher_and_restore_hardening():
     assert not (PROJECT_ROOT / "launch_exam_kiosk.sh").exists()
     assert not (PROJECT_ROOT / "restore_workstation.sh").exists()
     assert "input_monitoring_trusted" in posix_src
+    assert "request_input_monitoring_access" in posix_src
+    assert "INPUT_MONITORING_MISSING" in posix_src
     assert "restore_posix_dock_state" in posix_src
     assert "recovery_checkpoint.json" in daemon_src
     assert "RESTORE_ALL" in daemon_src
+
+
+def test_posix_daemon_preserves_checkpoint_when_boot_restore_returns_false(tmp_path):
+    """Ensure boot-time restore at loginwindow keeps recovery_checkpoint.json until user session is active."""
+    import posix_daemon
+
+    calls = []
+    coord = posix_daemon.PosixRecoveryCoordinator(
+        state_dir=tmp_path,
+        system_executor=lambda op, payload: calls.append(op) or (False if op == "restore_all" else True),
+    )
+    ckpt_data = {"exam_active": True, "agent_pid": 999999, "user_state_dir": str(tmp_path)}
+    coord._ckpt_file.write_text(json.dumps(ckpt_data), encoding="utf-8")
+    coord.recover_stale_checkpoint_if_needed()
+    assert calls == ["restore_all"]
+    assert coord._ckpt_file.exists()
+
+    coord2 = posix_daemon.PosixRecoveryCoordinator(
+        state_dir=tmp_path,
+        system_executor=lambda op, payload: True,
+    )
+    coord2.recover_stale_checkpoint_if_needed()
+    assert not coord2._ckpt_file.exists()
 
 
 def test_macos_switch_3_warnings_then_lock_and_mac_only_speech(tmp_path):

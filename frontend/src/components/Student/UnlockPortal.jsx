@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
-import { unlockApi } from '../../services/api';
+import { unlockApi, studentApi } from '../../services/api';
 
 export default function UnlockPortal() {
   const { branding } = useBranding();
@@ -703,7 +703,7 @@ export default function UnlockPortal() {
                     <a href="/api/kiosk/installer/windows" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> Windows
                     </a>
-                    <a href="/api/kiosk/installer/macos" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('macos')} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> macOS
                     </a>
                     <a href="/api/kiosk/installer/linux" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>

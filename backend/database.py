@@ -77,6 +77,7 @@ BOOL_COLUMNS = {
     "shuffle_questions",
     "shuffle_options",
     "negative_marking",
+    "results_published",
     "is_locked",
     "is_paused",
     "is_directory",
@@ -211,6 +212,9 @@ class SupabaseBackend:
             "late_entry_mins",
             "scheduled_start",
             "status",
+            "results_published",
+            "results_published_at",
+            "results_published_by",
             "exam_type",
             "allow_viva_pause",
             "shuffle_questions",
@@ -452,6 +456,8 @@ class SupabaseBackend:
                 r.setdefault("shuffle_options", True)
                 r.setdefault("negative_marking", False)
                 r.setdefault("negative_factor", 0.25)
+                r.setdefault("results_published", False)
+                r.setdefault("results_published_by", "")
                 if isinstance(r.get("assigned_invigilators"), str):
                     try:
                         r["assigned_invigilators"] = json.loads(
@@ -1452,6 +1458,9 @@ class SQLiteBackend:
                 ("shuffle_options", "INTEGER DEFAULT 1"),
                 ("negative_marking", "INTEGER DEFAULT 0"),
                 ("negative_factor", "REAL DEFAULT 0.25"),
+                ("results_published", "INTEGER DEFAULT 0"),
+                ("results_published_at", "TEXT"),
+                ("results_published_by", "TEXT DEFAULT ''"),
                 ("updated_at", "TEXT"),
             ])
 

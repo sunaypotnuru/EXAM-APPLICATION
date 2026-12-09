@@ -666,7 +666,7 @@ def test_student_faculty_runtime_and_installer_isolation():
         assert app_main.run_self_check("faculty") == 0
 
     ws_src = (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
-    assert "QApplication.instance() or QApplication(clean_argv)" in ws_src
+    assert "QApplication.instance() or _ExamQApplication(clean_argv)" in ws_src
     assert 'QWebEngineProfile("ExamProctorFaculty", self)' in ws_src
 
     for wxs_name in ("Product.wxs", "FacultyProduct.wxs"):

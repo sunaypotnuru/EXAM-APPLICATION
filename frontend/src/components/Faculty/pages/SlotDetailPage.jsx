@@ -296,7 +296,7 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
             {activeTab === 'candidates' && <CandidatesTab slot={slot} editor={editor} owner={isOwner} user={user} />}
             {!isInvigilator && activeTab === 'papers' && <PapersTab slot={slot} editor={isOwner} onSaved={reload} user={user} />}
             {activeTab === 'anomalies' && <SlotAnomaliesTab slot={slot} go={go} />}
-            {!isInvigilator && activeTab === 'results' && <ResultsTab slot={slot} editor={isOwner} user={user} />}
+            {!isInvigilator && activeTab === 'results' && <ResultsTab slot={slot} editor={isOwner} user={user} onSlotUpdated={reload} />}
             {!isInvigilator && activeTab === 'similarity' && <SimilarityTab slot={slot} />}
             {!isInvigilator && activeTab === 'activity' && <ActivityTab slot={slot} />}
           </>

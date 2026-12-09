@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS public.exam_slots (
     negative_marking   BOOLEAN NOT NULL DEFAULT FALSE,
     negative_factor    NUMERIC NOT NULL DEFAULT 0.25,
     status             TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'LAUNCHED', 'COMPLETED')),
+    results_published  BOOLEAN NOT NULL DEFAULT FALSE,
+    results_published_at TIMESTAMPTZ,
+    results_published_by TEXT NOT NULL DEFAULT '',
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     launched_at        TIMESTAMPTZ,
     completed_at       TIMESTAMPTZ,
@@ -361,6 +364,9 @@ ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS negative_factor NUMERIC N
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS auto_lock BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS max_violations INTEGER NOT NULL DEFAULT 10 CHECK (max_violations BETWEEN 1 AND 1000);
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS audio_proctoring BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published_at TIMESTAMPTZ;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.exam_slots DROP CONSTRAINT IF EXISTS exam_slots_exam_type_check;
 ALTER TABLE public.exam_slots ADD CONSTRAINT exam_slots_exam_type_check CHECK (exam_type IN ('LAB', 'MCQ'));

@@ -32,7 +32,7 @@ import re
 import sys
 import threading
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 try:
@@ -499,16 +499,61 @@ def _has_only_basic_display_adapter() -> bool:
         return False
 
 
+_MAC_SLEEP_LOCK = threading.Lock()
+_MAC_SLEEP_ASSERTION_ID: Optional[int] = None
+
+
 def _set_windows_awake_state(keep_awake: bool) -> None:
-    """Prevent display sleep / Modern Standby during locked exams; restore default power policy when unlocked."""
-    if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+    """Prevent display sleep / Modern Standby during locked exams on Windows & macOS."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
         return
-    try:
-        # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x1) | ES_DISPLAY_REQUIRED (0x2)
-        flags = 0x80000003 if keep_awake else 0x80000000
-        ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(flags))
-    except Exception:
-        pass
+    if os.name == "nt":
+        try:
+            # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x1) | ES_DISPLAY_REQUIRED (0x2)
+            flags = 0x80000003 if keep_awake else 0x80000000
+            ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint32(flags))
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        global _MAC_SLEEP_ASSERTION_ID
+        with _MAC_SLEEP_LOCK:
+            try:
+                iokit = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/IOKit.framework/IOKit")
+                cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+                cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+                cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+                cf.CFRelease.argtypes = [ctypes.c_void_p]
+                iokit.IOPMAssertionCreateWithName.argtypes = [
+                    ctypes.c_void_p,
+                    ctypes.c_uint32,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(ctypes.c_uint32),
+                ]
+                iokit.IOPMAssertionCreateWithName.restype = ctypes.c_int32
+                iokit.IOPMAssertionRelease.argtypes = [ctypes.c_uint32]
+                iokit.IOPMAssertionRelease.restype = ctypes.c_int32
+
+                if _MAC_SLEEP_ASSERTION_ID is not None:
+                    iokit.IOPMAssertionRelease(ctypes.c_uint32(_MAC_SLEEP_ASSERTION_ID))
+                    _MAC_SLEEP_ASSERTION_ID = None
+
+                if keep_awake:
+                    # kIOPMAssertionTypePreventUserIdleDisplaySleep, kCFStringEncodingUTF8 = 0x08000100
+                    a_type = cf.CFStringCreateWithCString(None, b"PreventUserIdleDisplaySleep", 0x08000100)
+                    a_name = cf.CFStringCreateWithCString(None, b"ExamProctor Active Examination", 0x08000100)
+                    aid = ctypes.c_uint32(0)
+                    try:
+                        if a_type and a_name:
+                            rc = iokit.IOPMAssertionCreateWithName(a_type, 255, a_name, ctypes.byref(aid))
+                            if rc == 0:
+                                _MAC_SLEEP_ASSERTION_ID = int(aid.value)
+                    finally:
+                        if a_type:
+                            cf.CFRelease(a_type)
+                        if a_name:
+                            cf.CFRelease(a_name)
+            except Exception:
+                pass
 
 
 def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
@@ -647,10 +692,9 @@ def build_ico_from_image_bytes(raw_bytes: bytes, dest_ico: Path) -> bool:
         import struct
         from PySide6.QtCore import QBuffer, QIODevice, Qt
         from PySide6.QtGui import QImage
-        from PySide6.QtWidgets import QApplication
 
-        # Must construct QApplication (never bare QGuiApplication) so later QMainWindow never aborts
-        _app = QApplication.instance() or QApplication(clean_argv)
+        # Must reuse _ensure_qapp so process mitigations/AUMID/FileOpen subclass remain intact
+        _app, _ = _ensure_qapp()
         img = QImage.fromData(raw_bytes)
         if img.isNull():
             return False
@@ -717,6 +761,7 @@ def launch_kiosk_shell(
     on_enter_exam: Optional[Callable[[str, Any], Any]] = None,
     on_exit_exam: Optional[Callable[[str], Any]] = None,
     on_can_exit_exam: Optional[Callable[[str], bool]] = None,
+    on_restore: Optional[Callable[[], Any]] = None,
     watchdog: Any = None,
     daemon: bool = False,
 ) -> int:
@@ -890,19 +935,20 @@ def launch_kiosk_shell(
                     pass
                 if sys.platform == "darwin":
                     curtain.show()
-                    try:
-                        objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
-                        objc.sel_registerName.argtypes = [ctypes.c_char_p]
-                        objc.sel_registerName.restype = ctypes.c_void_p
-                        msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
-                        msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
-                        ns_view = ctypes.c_void_p(int(curtain.winId()))
-                        ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view else None
-                        if ns_win:
-                            # NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0) | Stationary (1 << 4)
-                            msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4))
-                    except Exception:
-                        pass
+                    if (self._app.platformName() or "").lower() == "cocoa":
+                        try:
+                            objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                            objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                            objc.sel_registerName.restype = ctypes.c_void_p
+                            msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                            msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                            ns_view = ctypes.c_void_p(int(curtain.winId()))
+                            ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view else None
+                            if ns_win:
+                                # NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0) | Stationary (1 << 4)
+                                msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4))
+                        except Exception:
+                            pass
                 else:
                     curtain.showFullScreen()
                 curtain.raise_()
@@ -1055,13 +1101,29 @@ def launch_kiosk_shell(
             threading.Thread(target=_worker, name="exam-enter-worker", daemon=True).start()
 
         def _apply_enter_result(self, req_id: str, payload: Any) -> None:
+            nonlocal origin, bridge, lan_target, start_url
             self._transition_busy = False
             if not isinstance(payload, dict) or not payload.get("ok"):
                 err_msg = (payload or {}).get("error", "Unable to start examination.") if isinstance(payload, dict) else "Unable to start examination."
-                self._owner.set_window_controls_locked(self._owner._kiosk_locked or bool(self._owner._controls_locked))
+                self._owner.set_window_controls_locked(bool(self._owner._kiosk_locked))
                 self.enterExamCompleted.emit(req_id, _json.dumps({"ok": False, "error": err_msg}))
                 return
             res = payload.get("result") or {}
+            resolved_srv = extract_origin(str(res.get("server_url") or ""))
+            if resolved_srv and req_id == "__fileopen__" and resolved_srv != extract_origin(raw_origin):
+                new_lan = _should_bridge_lan_http(resolved_srv) if not os.environ.get("PYTEST_CURRENT_TEST") else None
+                if new_lan is not None:
+                    if bridge is not None:
+                        try:
+                            bridge.stop()
+                        except Exception:
+                            pass
+                    lan_target = new_lan
+                    bridge = _LocalhostTcpBridge(new_lan[0], new_lan[1], namespace=log_app_name)
+                    origin = f"http://127.0.0.1:{bridge.port}"
+                else:
+                    origin = resolved_srv
+                start_url = f"{origin}/"
             query_path = str(res.get("query") or "/?kiosk=1")
             self._owner.set_kiosk_locked(True)
             self._owner._enter_ephemeral_exam_profile()
@@ -1538,6 +1600,12 @@ def launch_kiosk_shell(
                             f"&server={_url_quote(s_val, safe='')}" if s_val else ""
                         )
                 if target.lower().startswith("examproctor://restore"):
+                    if not self.is_kiosk_locked() and on_restore is not None:
+                        threading.Thread(
+                            target=lambda: on_restore(),
+                            name="examproctor-macos-restore",
+                            daemon=True,
+                        ).start()
                     return True
                 if target.lower().startswith("examproctor://") and not self.is_kiosk_locked():
                     if on_enter_exam is not None:
@@ -1613,6 +1681,35 @@ def launch_kiosk_shell(
             for seq_spec in exam_specs:
                 _add_guard(self._exam_shortcuts, seq_spec)
 
+        def _sync_page_actions(self, page: Optional[QWebEnginePage] = None) -> None:
+            """Disable WebEngine Paste/ViewSource/Reload QActions during locked student exams."""
+            if is_faculty_role:
+                return
+            target_page = page or getattr(self, "_page", None)
+            if target_page is None:
+                return
+            locked = bool(self._kiosk_locked)
+            blocked_actions = ("Paste", "PasteAndMatchStyle", "ViewSource", "InspectElement", "Reload", "ReloadAndBypassCache")
+            if not hasattr(self, "_saved_action_shortcuts"):
+                self._saved_action_shortcuts: Dict[str, QKeySequence] = {}
+            for wa_name in blocked_actions:
+                wa = getattr(QWebEnginePage.WebAction, wa_name, None)
+                if wa is None:
+                    continue
+                act = target_page.action(wa)
+                if act is None:
+                    continue
+                if wa_name not in self._saved_action_shortcuts and not act.shortcut().isEmpty():
+                    self._saved_action_shortcuts[wa_name] = QKeySequence(act.shortcut())
+                if locked:
+                    act.setEnabled(False)
+                    act.setShortcut(QKeySequence())
+                else:
+                    act.setEnabled(wa_name in ("Paste", "PasteAndMatchStyle", "Reload", "ReloadAndBypassCache"))
+                    saved_sc = self._saved_action_shortcuts.get(wa_name)
+                    if saved_sc is not None and wa_name in ("Paste", "PasteAndMatchStyle", "Reload", "ReloadAndBypassCache"):
+                        act.setShortcut(saved_sc)
+
         def _sync_shortcut_guards(self) -> None:
             trans_on = bool(self._kiosk_locked or self._controls_locked)
             exam_on = bool(self._kiosk_locked)
@@ -1620,6 +1717,7 @@ def launch_kiosk_shell(
                 sc.setEnabled(trans_on)
             for sc in getattr(self, "_exam_shortcuts", ()):
                 sc.setEnabled(exam_on)
+            self._sync_page_actions()
 
         def keyPressEvent(self, event: Any) -> None:
             try:
@@ -1653,6 +1751,7 @@ def launch_kiosk_shell(
                         settings.setAttribute(getattr(QWebEngineSettings.WebAttribute, clip_attr), True)
             if hasattr(QWebEngineSettings.WebAttribute, "PdfViewerEnabled"):
                 settings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
+            self._sync_page_actions(page)
 
         def _enter_ephemeral_exam_profile(self) -> None:
             if is_faculty_role or self._exam_ephemeral_profile is not None:
@@ -1962,7 +2061,7 @@ def launch_kiosk_shell(
                             mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
                             mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
                             return True, 0
-                    elif msg.message == 0x0084 and hasattr(self, "_titlebar"):  # WM_NCHITTEST -> native edges + titlebar Aero Snap
+                    elif msg.message == 0x0084 and hasattr(self, "_titlebar") and not self._controls_locked:  # WM_NCHITTEST -> native edges + titlebar Aero Snap
                         x_pos = ctypes.c_short(msg.lParam & 0xFFFF).value
                         y_pos = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
                         rc = wintypes.RECT()
@@ -2040,7 +2139,7 @@ def launch_kiosk_shell(
             popup_view.setWindowFlag(Qt.WindowType.Window, True)
             popup_view.setWindowTitle(f"{app_display_name} — Print / Preview")
             popup_view.resize(920, 740)
-            popup_page = HardenedExamPage(self._profile, self)
+            popup_page = HardenedExamPage(self._profile, popup_view)
             psettings = popup_page.settings()
             psettings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
             if hasattr(QWebEngineSettings.WebAttribute, "PdfViewerEnabled"):
@@ -2179,7 +2278,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         def _apply_macos_capture_protection(self) -> None:
             """Prevent screen capture/recording of the locked exam window via NSWindow.setSharingType_(0)."""
-            if sys.platform != "darwin":
+            if sys.platform != "darwin" or (app.platformName() or "").lower() != "cocoa":
                 return
             try:
                 objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")

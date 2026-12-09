@@ -19,7 +19,7 @@ const SHORTCUT_GROUPS = [
     shortcuts: [
       { keys: ['Alt', 'Shift', 'F'], desc: 'Format active document' },
       { keys: ['Ctrl', 'F'], desc: 'Find in current editor' },
-      { keys: ['Ctrl', 'H'], desc: 'Find and Replace' },
+      { keys: ['Ctrl', 'H'], macKeys: ['Ctrl', 'Alt', 'F'], desc: 'Find and Replace' },
       { keys: ['Ctrl', '/'], desc: 'Toggle line comment' },
       { keys: ['Alt', '↑ / ↓'], desc: 'Move current line up or down' },
       { keys: ['Ctrl', 'D'], desc: 'Select next matching word / occurrence' },

@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FlaskConical, FileSpreadsheet, ShieldCheck, ShieldX, Upload, Eye, Search, RotateCcw, Loader2, AlertTriangle } from 'lucide-react';
+import { Download, FlaskConical, FileSpreadsheet, ShieldCheck, ShieldX, Upload, Eye, Search, RotateCcw, Loader2, AlertTriangle, Award } from 'lucide-react';
 import { CandidateStatus, SetBadge, Empty, Modal } from '../../common';
 import { useAsync, useToast, fmtDateTime } from '../../facultyUtils';
 import CandidateDrawer from '../../CandidateDrawer';
 import { facultyApi } from '../../../../services/api';
 import { useLiveEvent } from '../../../../hooks/useFacultySocket';
 
-export default function ResultsTab({ slot, editor, user }) {
+export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
   const isRestricted = user?.role === 'INVIGILATOR' || !editor;
   const toast = useToast();
   const { data, loading, error, reload } = useAsync(() => (isRestricted ? Promise.resolve({ candidates: [] }) : facultyApi.candidates(slot.id)), [slot.id, isRestricted]);
@@ -21,6 +21,7 @@ export default function ResultsTab({ slot, editor, user }) {
   const [verify, setVerify] = useState(null);
   const [q, setQ] = useState('');
   const [evaluatingRoll, setEvaluatingRoll] = useState(null);
+  const [publishing, setPublishing] = useState(false);
   const fileRef = useRef(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -134,11 +135,56 @@ export default function ResultsTab({ slot, editor, user }) {
     e.target.value = '';
   };
 
+  const togglePublishResults = async () => {
+    if (publishing) return;
+    const nextPub = !slot.results_published;
+    setPublishing(true);
+    try {
+      await facultyApi.publishResults(slot.id, nextPub);
+      toast(
+        nextPub
+          ? 'Marks and official transcripts published to students.'
+          : 'Marks and transcripts unpublished from student portals.',
+        nextPub ? 'success' : 'info'
+      );
+      onSlotUpdated?.();
+      reload();
+    } catch (ex) {
+      toast(ex.message, 'error');
+    } finally {
+      if (mountedRef.current) setPublishing(false);
+    }
+  };
+
   return (
     <div>
       <div className="f-toolbar">
-        <div className="f-toolbar-left"><span className="f-muted">{submitted} of {rows.length} sealed</span></div>
+        <div className="f-toolbar-left" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span className="f-muted">{submitted} of {rows.length} sealed</span>
+          <span
+            className="f-tag"
+            style={{
+              background: slot.results_published ? '#dcfce7' : '#f1f5f9',
+              color: slot.results_published ? '#166534' : '#475569',
+              fontWeight: 600,
+            }}
+          >
+            {slot.results_published
+              ? `Published${slot.results_published_at ? ` · ${fmtDateTime(slot.results_published_at)}` : ''}`
+              : 'Not Published to Students'}
+          </span>
+        </div>
         <div className="f-toolbar-right">
+          {editor && slot.status !== 'DRAFT' && (
+            <button
+              className={`f-btn sm ${slot.results_published ? '' : 'f-btn-primary'}`}
+              disabled={publishing}
+              onClick={togglePublishResults}
+              title={slot.results_published ? 'Hide marks and transcripts from students' : 'Release finalized marks and official transcripts to Student Portal'}
+            >
+              <Award size={14} /> {publishing ? 'Updating…' : (slot.results_published ? 'Unpublish Results' : 'Publish Marks & Transcripts')}
+            </button>
+          )}
           {editor && <button className="f-btn sm" onClick={evaluateAll} disabled={busy || !submitted}><FlaskConical size={14} /> {busy ? 'Evaluating…' : 'Evaluate all (incl. hidden tests)'}</button>}
           <button className="f-btn sm" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.csv`, `${slot.exam_lab_id}_results.csv`).catch((e) => toast(e.message, 'error'))}><Download size={14} /> CSV</button>
           <button className="f-btn sm" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.xlsx`, `${slot.exam_lab_id}_results.xlsx`).catch((e) => toast(e.message, 'error'))}><FileSpreadsheet size={14} /> Excel</button>
