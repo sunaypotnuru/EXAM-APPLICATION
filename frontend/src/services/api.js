@@ -378,7 +378,13 @@ export function wsUrl(path, params = {}) {
 }
 
 async function _fetchBlob(kind, path, { signal, fallbackError = 'Download failed' } = {}) {
-  const token = kind === 'student' ? tokens.student() : tokens.faculty();
+  const token = kind === 'student'
+    ? tokens.student()
+    : kind === 'portal'
+      ? tokens.portal()
+      : kind === 'faculty'
+        ? tokens.faculty()
+        : null;
   const res = await fetch(`${API}${path}`, {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     signal,
@@ -393,6 +399,39 @@ async function _fetchBlob(kind, path, { signal, fallbackError = 'Download failed
     throw new ApiError(res.status, detail);
   }
   return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') || '' };
+}
+
+export async function downloadNativeInstallerUrl(url, fallbackName = 'ExamProctorInstaller') {
+  let res;
+  try {
+    res = await fetch(url, { method: 'HEAD', credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'Network error — cannot reach the exam server to download the installer.');
+  }
+  if (!res.ok) {
+    let detail = `Installer download failed (${res.status})`;
+    if (res.status === 404) {
+      detail = 'Installer package for this platform is not packaged on the server yet.';
+    } else if (res.status === 429) {
+      detail = 'Download rate limit reached — please wait a few seconds and retry.';
+    } else if (res.status === 503) {
+      detail = 'Server is temporarily busy — please retry in a moment.';
+    }
+    throw new ApiError(res.status, detail);
+  }
+  const disp = res.headers.get('Content-Disposition') || '';
+  let filename = fallbackName;
+  const match = disp.match(/filename="?([^";]+)"?/i);
+  if (match && match[1]) filename = match[1].trim();
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return filename;
 }
 
 function _triggerBlobDownload(blob, disposition, fallbackName = 'download') {
@@ -434,6 +473,15 @@ export const studentApi = {
   installerUrl: (os = 'windows', arch = '') => {
     const effArch = _resolveInstallerArch(os, arch);
     return `${API}/kiosk/installer/${enc(os)}${effArch ? `?arch=${enc(effArch)}` : ''}`;
+  },
+  downloadInstaller: (os = 'windows', arch = '') => {
+    const effArch = _resolveInstallerArch(os, arch);
+    const fallback = os === 'macos'
+      ? `ExamProctor-${effArch || 'arm64'}.pkg`
+      : os === 'linux'
+        ? 'examproctor.deb'
+        : 'ExamProctorSetup-x64.exe';
+    return downloadNativeInstallerUrl(studentApi.installerUrl(os, arch), fallback);
   },
   facultyInstallerUrl: (os = 'windows', arch = '') => {
     const effArch = _resolveInstallerArch(os, arch);
@@ -698,6 +746,13 @@ export const facultyApi = {
   installerUrl: (os = 'windows', arch = '') => {
     const effArch = _resolveInstallerArch(os, arch);
     return `${API}/kiosk/installer/${os === 'macos' ? 'faculty-macos' : 'faculty-windows'}${effArch ? `?arch=${enc(effArch)}` : ''}`;
+  },
+  downloadInstaller: (os = 'windows', arch = '') => {
+    const effArch = _resolveInstallerArch(os, arch);
+    const fallback = os === 'macos'
+      ? `ExamProctorFaculty-${effArch || 'arm64'}.dmg`
+      : 'ExamProctorFacultySetup-x64.exe';
+    return downloadNativeInstallerUrl(facultyApi.installerUrl(os, arch), fallback);
   },
   getBranding: () => f('GET', '/faculty/settings/branding'),
   updateBranding: (body) => f('PUT', '/faculty/settings/branding', body),

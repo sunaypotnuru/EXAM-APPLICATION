@@ -1521,7 +1521,14 @@ class ExamService:
                 raise ServiceError(409, "Only completed exams can be re-opened.")
             repo.update(
                 "exam_slots",
-                {"status": "LAUNCHED", "completed_at": None, "updated_at": utcnow()},
+                {
+                    "status": "LAUNCHED",
+                    "completed_at": None,
+                    "results_published": False,
+                    "results_published_at": None,
+                    "results_published_by": "",
+                    "updated_at": utcnow(),
+                },
                 {"id": slot["id"]},
             )
             self._invalidate_slot(slot)
@@ -1532,7 +1539,9 @@ class ExamService:
             slot["id"],
             slot["exam_lab_id"],
         )
-        hub.publish_faculty("slot_changed", slot["id"], status="LAUNCHED")
+        hub.publish_faculty(
+            "slot_changed", slot["id"], status="LAUNCHED", results_published=False
+        )
         return self.require_slot(slot["id"])
 
     def delete_slot(self, slot_id: str, actor: Dict[str, Any]) -> None:
@@ -3996,8 +4005,11 @@ class ExamService:
         self._assert_actor_slot_access(slot, actor, require_owner=True)
         if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
-        if published and str(slot.get("status") or "").upper() == "DRAFT":
-            raise ServiceError(400, "Cannot publish marks or transcripts for a draft examination slot.")
+        if published and str(slot.get("status") or "").upper() != "COMPLETED":
+            raise ServiceError(
+                400,
+                "Cannot publish marks or transcripts while the examination slot is still open or in draft. Conclude the exam first.",
+            )
         now_ts = utcnow()
         actor_email = (actor.get("email") or "") if actor else ""
         patch = {

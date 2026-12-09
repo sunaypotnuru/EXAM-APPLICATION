@@ -246,6 +246,17 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
               <a
                 className="stu-btn stu-btn-ghost"
                 href={studentApi.installerUrl(os)}
+                download
+                onClick={async (e) => {
+                  e.preventDefault();
+                  setError('');
+                  try {
+                    const fn = await studentApi.downloadInstaller(os);
+                    setLaunchNotice(`Downloading ${fn}… Run the installer, then click Launch ExamProctor App.`);
+                  } catch (err) {
+                    setError(err?.message || 'Installer download failed.');
+                  }
+                }}
                 title="Download and install the native ExamProctor desktop application"
               >
                 <Download size={14} /> Install ExamProctor

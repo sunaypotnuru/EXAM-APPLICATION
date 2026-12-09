@@ -319,6 +319,18 @@ export default function StudentPortalDashboard() {
     setSearch('');
   };
 
+  const handleInstallerDownload = async (e, targetOs, arch = '') => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    setError('');
+    setLaunchNotice('');
+    try {
+      const filename = await studentApi.downloadInstaller(targetOs, arch);
+      setLaunchNotice(`Downloading ${filename}… If Chrome pauses over HTTP LAN, choose "Keep" in your Downloads bar.`);
+    } catch (err) {
+      setError(err?.message || 'Unable to start installer download.');
+    }
+  };
+
   const runSystemCheck = async () => {
     setSysCheck({ status: 'checking', detail: 'Checking server connectivity and device readiness…' });
     try {
@@ -583,9 +595,9 @@ export default function StudentPortalDashboard() {
         {item.submission && (
           <span className="stu-tag" style={{ color: '#059669', borderColor: '#a7f3d0', background: '#ecfdf5' }}>
             <CheckCircle size={11} /> Submitted
-            {item.submission.faculty_marks != null
+            {item.results_published && item.submission.faculty_marks != null
               ? ` · ${item.submission.faculty_marks}`
-              : item.submission.score != null
+              : item.results_published && item.submission.score != null
                 ? ` · ${item.submission.score}`
                 : ''}
           </span>
@@ -726,7 +738,12 @@ export default function StudentPortalDashboard() {
                       </div>
                     </div>
                   </div>
-                  <a href={studentApi.installerUrl(os)} className="stu-pbtn primary">
+                  <a
+                    href={studentApi.installerUrl(os)}
+                    download
+                    onClick={(e) => handleInstallerDownload(e, os)}
+                    className="stu-pbtn primary"
+                  >
                     <Download size={16} /> Download ExamProctor ({os === 'macos' ? 'macOS' : os === 'linux' ? 'Linux' : 'Windows x64'})
                   </a>
                 </div>
@@ -743,9 +760,9 @@ export default function StudentPortalDashboard() {
                   <li>Sign in once with your student account inside <b>ExamProctor Desktop</b> to start your live examinations in secure lockdown mode.</li>
                 </ol>
                 <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-                  <a href={studentApi.installerUrl('windows')} className="stu-pbtn sm ghost"><Download size={13} /> Windows Installer (.exe / .msi)</a>
-                  <a href={studentApi.installerUrl('macos', 'arm64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Apple Silicon (.pkg)</a>
-                  <a href={studentApi.installerUrl('macos', 'x86_64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Intel x86_64 (.pkg)</a>
+                  <a href={studentApi.installerUrl('windows')} download onClick={(e) => handleInstallerDownload(e, 'windows')} className="stu-pbtn sm ghost"><Download size={13} /> Windows Installer (.exe / .msi)</a>
+                  <a href={studentApi.installerUrl('macos', 'arm64')} download onClick={(e) => handleInstallerDownload(e, 'macos', 'arm64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Apple Silicon (.pkg)</a>
+                  <a href={studentApi.installerUrl('macos', 'x86_64')} download onClick={(e) => handleInstallerDownload(e, 'macos', 'x86_64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Intel x86_64 (.pkg)</a>
                 </div>
               </div>
             </div>
@@ -1171,12 +1188,25 @@ export default function StudentPortalDashboard() {
                   <button
                     type="button"
                     className="stu-pbtn sm ghost"
-                    onClick={() => studentApi.downloadPortalTranscript(
-                      transcriptModal.examination?.slot_id,
-                      `Transcript_${transcriptModal.student?.roll_number || 'student'}_${transcriptModal.examination?.exam_lab_id || 'exam'}.html`
-                    ).catch((e) => setError(e.message || 'Download failed'))}
+                    disabled={transcriptBusy}
+                    onClick={async () => {
+                      setError('');
+                      setLaunchNotice('');
+                      setTranscriptBusy(true);
+                      try {
+                        const fn = await studentApi.downloadPortalTranscript(
+                          transcriptModal.examination?.slot_id,
+                          `Transcript_${transcriptModal.student?.roll_number || 'student'}_${transcriptModal.examination?.exam_lab_id || 'exam'}.html`
+                        );
+                        setLaunchNotice(`Official transcript downloaded (${fn}).`);
+                      } catch (e) {
+                        setError(e.message || 'Download failed');
+                      } finally {
+                        setTranscriptBusy(false);
+                      }
+                    }}
                   >
-                    <Download size={14} /> Download Transcript
+                    <Download size={14} /> {transcriptBusy ? 'Downloading…' : 'Download Transcript'}
                   </button>
                   <button type="button" className="stu-pbtn sm primary" onClick={() => setTranscriptModal(null)}>
                     Close

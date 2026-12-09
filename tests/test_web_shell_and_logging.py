@@ -239,24 +239,30 @@ srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 try:
     app, _ = web_shell._ensure_qapp("ExamProctor")
-    QTimer.singleShot(
-        180,
-        lambda: [
-            app.sendEvent(
-                w,
-                QHoverEvent(QEvent.Type.HoverMove, QPointF(10, 10), QPointF(10, 10), QPointF(5, 5)),
-            )
-            for w in app.topLevelWidgets()
-        ],
-    )
-    QTimer.singleShot(
-        260,
-        lambda: [
-            app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
-            for w in app.topLevelWidgets()
-        ],
-    )
-    QTimer.singleShot(420, app.quit)
+    probe_state = {{"ticks": 0}}
+    probe_timer = QTimer()
+
+    def _drive_probe():
+        wins = app.topLevelWidgets()
+        if not wins:
+            return
+        probe_state["ticks"] += 1
+        if probe_state["ticks"] == 1:
+            for w in wins:
+                app.sendEvent(
+                    w,
+                    QHoverEvent(QEvent.Type.HoverMove, QPointF(10, 10), QPointF(10, 10), QPointF(5, 5)),
+                )
+        elif probe_state["ticks"] == 2:
+            for w in wins:
+                app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
+        else:
+            probe_timer.stop()
+            app.quit()
+
+    probe_timer.timeout.connect(_drive_probe)
+    probe_timer.start(200)
+    QTimer.singleShot(12000, app.quit)
     rc = web_shell.launch_kiosk_shell(
         f"http://127.0.0.1:{{srv.server_address[1]}}/",
         kiosk_locked=False,

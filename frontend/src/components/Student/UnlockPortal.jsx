@@ -700,13 +700,13 @@ export default function UnlockPortal() {
                   </div>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '.74rem', color: '#475569', background: '#f8fafc', padding: '8px 10px', borderRadius: 6, border: '1px solid #f1f5f9' }}>
                     <span>App missing? Re-install natively:</span>
-                    <a href="/api/kiosk/installer/windows" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('windows')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('windows').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> Windows
                     </a>
-                    <a href={studentApi.installerUrl('macos')} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('macos')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('macos').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> macOS
                     </a>
-                    <a href="/api/kiosk/installer/linux" style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('linux')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('linux').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> Linux
                     </a>
                   </div>

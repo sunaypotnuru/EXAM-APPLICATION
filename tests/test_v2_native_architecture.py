@@ -1420,6 +1420,14 @@ def test_publish_results_and_student_transcript_flow(client, fac):
     )
     assert unauth_pub.status_code in (401, 403)
 
+    # Publishing while exam slot is still LAUNCHED (accessible to students) must fail with 400
+    live_pub = client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    )
+    assert live_pub.status_code == 400
+
     slog = client.post(
         "/api/student/login",
         json={"roll_number": roll, "password": "pw-tr", "exam_lab_id": "UAIRESULTSTEST01", "entry_password": "enter-tr"},
@@ -1505,11 +1513,33 @@ def test_publish_results_and_student_transcript_flow(client, fac):
     assert recheck["submission"]["faculty_marks"] is None
     assert client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders).status_code == 403
 
-    # Verify Frontend UI wiring
+    # Re-opening a published completed exam automatically unpublishes results while live again
+    assert client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    ).status_code == 200
+    reopen_res = client.post(f"/api/faculty/slots/{slot_id}/reopen", headers=fac)
+    assert reopen_res.status_code == 200, reopen_res.text
+    assert reopen_res.json().get("results_published") is False
+    assert client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders).status_code == 403
+    assert client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    ).status_code == 400
+    assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=fac).status_code == 200
+
+    # Verify Frontend UI wiring & Chrome download auth fix
     rt_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "ResultsTab.jsx").read_text(encoding="utf-8")
     assert "publishResults" in rt_src and "Publish Marks & Transcripts" in rt_src
+    assert "slot.status !== 'COMPLETED'" in rt_src
+    api_src = (ROOT / "frontend" / "src" / "services" / "api.js").read_text(encoding="utf-8")
+    assert "kind === 'portal'" in api_src and "tokens.portal()" in api_src
+    assert "downloadNativeInstallerUrl" in api_src
     spd_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
     assert "portalTranscript" in spd_src and "downloadPortalTranscript" in spd_src and "View Transcript" in spd_src
+    assert "handleInstallerDownload" in spd_src
 
 
 

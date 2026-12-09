@@ -433,7 +433,16 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                       </div>
                     </div>
                   </div>
-                  <a href={facultyApi.installerUrl(os)} className="stu-pbtn primary">
+                  <a
+                    href={facultyApi.installerUrl(os)}
+                    download
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setError('');
+                      facultyApi.downloadInstaller(os).catch((err) => setError(err?.message || 'Unable to start installer download.'));
+                    }}
+                    className="stu-pbtn primary"
+                  >
                     <Download size={16} /> Download ExamProctor Faculty ({os === 'macos' ? 'macOS' : 'Windows x64'})
                   </a>
                 </div>
@@ -466,9 +475,9 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                   </li>
                 </ol>
                 <div style={{ display: 'flex', gap: 10, marginTop: 14, flexWrap: 'wrap' }}>
-                  <a href={facultyApi.installerUrl('windows')} className="stu-pbtn sm ghost"><Download size={13} /> Windows Installer (.exe / .msi)</a>
-                  <a href={facultyApi.installerUrl('macos', 'arm64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Apple Silicon (.dmg)</a>
-                  <a href={facultyApi.installerUrl('macos', 'x86_64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Intel x86_64 (.dmg)</a>
+                  <a href={facultyApi.installerUrl('windows')} download onClick={(e) => { e.preventDefault(); setError(''); facultyApi.downloadInstaller('windows').catch((err) => setError(err?.message || 'Download failed')); }} className="stu-pbtn sm ghost"><Download size={13} /> Windows Installer (.exe / .msi)</a>
+                  <a href={facultyApi.installerUrl('macos', 'arm64')} download onClick={(e) => { e.preventDefault(); setError(''); facultyApi.downloadInstaller('macos', 'arm64').catch((err) => setError(err?.message || 'Download failed')); }} className="stu-pbtn sm ghost"><Download size={13} /> Mac Apple Silicon (.dmg)</a>
+                  <a href={facultyApi.installerUrl('macos', 'x86_64')} download onClick={(e) => { e.preventDefault(); setError(''); facultyApi.downloadInstaller('macos', 'x86_64').catch((err) => setError(err?.message || 'Download failed')); }} className="stu-pbtn sm ghost"><Download size={13} /> Mac Intel x86_64 (.dmg)</a>
                   <button type="button" className="stu-pbtn sm ghost" onClick={() => setPage('slots')}><Calendar size={13} /> View My Exam Slots</button>
                   <button type="button" className="stu-pbtn sm ghost" onClick={() => setPage('profile')}><User size={13} /> Profile &amp; Password</button>
                 </div>

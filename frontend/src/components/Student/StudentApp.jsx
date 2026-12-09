@@ -959,7 +959,15 @@ export default function StudentApp() {
             <div style={{ marginTop: 6 }}>• Install <b>ExamProctor</b> below, launch the desktop app, and connect to this server.</div>
           </div>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 16, flexWrap: 'wrap' }}>
-            <a className="stu-btn stu-btn-primary" href={studentApi.installerUrl(os)}>
+            <a
+              className="stu-btn stu-btn-primary"
+              href={studentApi.installerUrl(os)}
+              download
+              onClick={(e) => {
+                e.preventDefault();
+                studentApi.downloadInstaller(os).catch((err) => pushProctorToast(err?.message || 'Installer download failed.', 'err'));
+              }}
+            >
               Download ExamProctor ({os === 'macos' ? 'macOS' : os === 'linux' ? 'Linux' : 'Windows'})
             </a>
           </div>

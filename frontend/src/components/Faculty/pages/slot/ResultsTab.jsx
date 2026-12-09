@@ -175,12 +175,18 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
           </span>
         </div>
         <div className="f-toolbar-right">
-          {editor && slot.status !== 'DRAFT' && (
+          {editor && (
             <button
               className={`f-btn sm ${slot.results_published ? '' : 'f-btn-primary'}`}
-              disabled={publishing}
+              disabled={publishing || (!slot.results_published && slot.status !== 'COMPLETED')}
               onClick={togglePublishResults}
-              title={slot.results_published ? 'Hide marks and transcripts from students' : 'Release finalized marks and official transcripts to Student Portal'}
+              title={
+                slot.results_published
+                  ? 'Hide marks and transcripts from students'
+                  : slot.status !== 'COMPLETED'
+                    ? 'Exam is still open or in draft — conclude the exam slot before publishing marks & transcripts'
+                    : 'Release finalized marks and official transcripts to Student Portal'
+              }
             >
               <Award size={14} /> {publishing ? 'Updating…' : (slot.results_published ? 'Unpublish Results' : 'Publish Marks & Transcripts')}
             </button>
