@@ -2098,7 +2098,7 @@ def _mac_chrome_window_visible() -> Optional[bool]:
                     continue
             lptr = cf.CFDictionaryGetValue(d, k_layer)
             layer_val = ctypes.c_int(0)
-            if lptr and cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val)) and layer_val.value not in (0, 3):
+            if lptr and cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val)) and layer_val.value not in (0, 3, 24, 25, 1000):
                 continue
             bptr = cf.CFDictionaryGetValue(d, k_bounds)
             if bptr:
@@ -2185,7 +2185,7 @@ def _mac_chrome_window_count() -> int:
                     continue
             lptr = cf.CFDictionaryGetValue(d, k_layer)
             layer_val = ctypes.c_int(0)
-            if lptr and cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val)) and layer_val.value not in (0, 3):
+            if lptr and cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val)) and layer_val.value not in (0, 3, 24, 25, 1000):
                 continue
             bptr = cf.CFDictionaryGetValue(d, k_bounds)
             if bptr:
@@ -2541,8 +2541,8 @@ def mac_top_bar_pointer_action(
     dx = x - disp_x
     dy = y - disp_y
     if etype in (1, 3):  # kCGEventLeftMouseDown / kCGEventRightMouseDown
-        # Block clicks on the menu-bar/notch trigger strip and top-left Close/Min/Zoom traffic-light zone
-        if dy < (trigger_h + 2.0) or (dy < (trigger_h + 36.0) and 0.0 <= dx < 110.0):
+        # Block clicks on the menu-bar/notch trigger strip and top-left/app menu-bar control zone
+        if dy < (trigger_h + 2.0) or (dy < (trigger_h + 36.0) and 0.0 <= dx < 260.0):
             return ("block_click", x, disp_y + max(clamp_y + 20.0, trigger_h + 40.0))
     elif etype in (5, 6, 7):  # kCGEventMouseMoved / LeftMouseDragged / RightMouseDragged
         # Keep pointer below the screen-top hover zone that slides down macOS menu bar & window controls
@@ -2793,8 +2793,8 @@ class MacEventTap:
                         b = cg_gfx.CGDisplayBounds(did)
                         notch_top = float(insets.get(did, 0.0))
                         # On notched displays macOS reveals titlebar/menu at y <= safeAreaInsets.top + 1
-                        trig_h = max(8.0, notch_top + 4.0) if notch_top > 0.0 else 8.0
-                        clamp_off = max(12.0, notch_top + 7.0) if notch_top > 0.0 else 12.0
+                        trig_h = max(14.0, notch_top + 4.0) if notch_top > 0.0 else 14.0
+                        clamp_off = max(22.0, notch_top + 8.0) if notch_top > 0.0 else 22.0
                         rects.append((
                             float(b.origin.x),
                             float(b.origin.y),
@@ -2902,14 +2902,16 @@ class MacEventTap:
                     now_m = time.monotonic()
                     fg_now = _cached_browser_fg(now_m)
                     dx0, dy0, trig_h, clamp_off = _display_params_for(float(loc.x), float(loc.y))
+                    # Keep top-edge menu barrier armed whenever enforcement is active, even if a system overlay grabs focus
+                    effective_fg = fg_now or bool(self.is_enforcing())
                     act, nx, ny = mac_top_bar_pointer_action(
-                        etype, float(loc.x), float(loc.y), dx0, dy0, fg_now, trig_h, clamp_off
+                        etype, float(loc.x), float(loc.y), dx0, dy0, effective_fg, trig_h, clamp_off
                     )
                     if act == "clamp":
                         pt = _CGPoint(nx, ny)
                         cg_gfx.CGEventSetLocation(event, pt)
-                        # Sync visual cursor cleanly at <= 50Hz so fast flicks cannot reveal menu bar
-                        if (now_m - warp_cache["ts"]) >= 0.02:
+                        # Always warp immediately on top bezel hits (prevent 120Hz ProMotion trackpad flicks reaching y=0)
+                        if (now_m - warp_cache["ts"]) >= 0.02 or (float(loc.y) - dy0) < 6.0:
                             warp_cache["ts"] = now_m
                             cg_gfx.CGWarpMouseCursorPosition(pt)
                         return event
@@ -4322,25 +4324,29 @@ def _make_watchdog_class():
                             ax_ok = bool(as_lib.AXIsProcessTrusted())
                             if ax_ok:
                                 self._mac_ax_seen = True
-                            elif getattr(self, "_mac_ax_seen", False) or active_ticks >= 16:
-                                self.report("ACCESSIBILITY_REVOKED", "macOS Accessibility permission is missing or was revoked during the exam; closing kiosk.", throttle_s=30)
-                                self._flush_final()
-                                self.enforcing = False
-                                self.running = False
-                                self._terminate_kiosk_browser("accessibility_revoked")
-                                threading.Thread(target=self.stop, daemon=True, name="posix-tcc-stop").start()
-                                break
+                            elif getattr(self, "_mac_ax_seen", False) and not getattr(self, "_reported_ax_revoked", False):
+                                self._reported_ax_revoked = True
+                                self.report(
+                                    "ACCESSIBILITY_REVOKED",
+                                    "macOS Accessibility permission was revoked during the exam; workstation locked in-app.",
+                                    throttle_s=60,
+                                    platform="macos",
+                                    force_lock=True,
+                                    lock_reason="macOS Accessibility permission revoked during exam",
+                                )
                             im_ok = MacEventTap.input_monitoring_trusted()
                             if im_ok:
                                 self._mac_im_seen = True
-                            elif getattr(self, "_mac_im_seen", False):
-                                self.report("INPUT_MONITORING_REVOKED", "macOS Input Monitoring permission was revoked during the exam; closing kiosk.", throttle_s=30)
-                                self._flush_final()
-                                self.enforcing = False
-                                self.running = False
-                                self._terminate_kiosk_browser("input_monitoring_revoked")
-                                threading.Thread(target=self.stop, daemon=True, name="posix-tcc-stop").start()
-                                break
+                            elif getattr(self, "_mac_im_seen", False) and not getattr(self, "_reported_im_revoked", False):
+                                self._reported_im_revoked = True
+                                self.report(
+                                    "INPUT_MONITORING_REVOKED",
+                                    "macOS Input Monitoring permission was revoked during the exam; workstation locked in-app.",
+                                    throttle_s=60,
+                                    platform="macos",
+                                    force_lock=True,
+                                    lock_reason="macOS Input Monitoring permission revoked during exam",
+                                )
                             elif active_ticks >= 16 and not getattr(self, "_reported_im_missing", False):
                                 self._reported_im_missing = True
                                 self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission missing (kCGSessionEventTap fallback active).", throttle_s=300)
@@ -4905,18 +4911,17 @@ def _mac_post_distributed_prefs_notifications() -> None:
 
 
 def _mac_reload_trackpad_and_dock() -> None:
-    """Flush cfprefsd -> Dock -> WindowManager -> activateSettings -u -> distributed Trackpad notifications cleanly."""
+    """Flush cfprefsd -> Dock -> activateSettings -u -> distributed Trackpad notifications without restarting WindowManager."""
     if not IS_MAC:
         return
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         time.sleep(0.2)
     _run(["killall", "cfprefsd"], as_user=True)
     if not os.environ.get("PYTEST_CURRENT_TEST"):
-        time.sleep(0.35)
+        time.sleep(0.25)
     _run(["killall", "Dock"], as_user=True)
-    _run(["killall", "WindowManager"], as_user=True)
     if not os.environ.get("PYTEST_CURRENT_TEST"):
-        time.sleep(0.35)
+        time.sleep(0.25)
     act_settings = "/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings"
     if os.path.exists(act_settings):
         _run([act_settings, "-u"], timeout=10.0, as_user=True)

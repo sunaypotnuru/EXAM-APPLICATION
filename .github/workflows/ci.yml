@@ -554,6 +554,8 @@ jobs:
             tests/test_v2_native_architecture.py \
             tests/test_trackpad_gesture_blocking.py \
             tests/test_web_shell_and_logging.py \
+            tests/test_camera_bluetooth_and_publish.py \
+            tests/test_macos_kiosk_hardening.py \
             -q --tb=short
 
       - name: Upload native installer artifacts

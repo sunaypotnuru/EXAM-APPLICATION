@@ -3217,8 +3217,8 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         ):
             continue
         ev_det = ev.get("details") or {}
-        if isinstance(ev_det, dict) and (ev_det.get("force_lock") or ev_type_up == "MAC_SWITCH_LIMIT_LOCK"):
-            if ev_type_up == "MAC_SWITCH_LIMIT_LOCK":
+        if isinstance(ev_det, dict) and (ev_det.get("force_lock") or ev_type_up in ("MAC_SWITCH_LIMIT_LOCK", "ACCESSIBILITY_REVOKED", "INPUT_MONITORING_REVOKED")):
+            if ev_type_up in ("MAC_SWITCH_LIMIT_LOCK", "ACCESSIBILITY_REVOKED", "INPUT_MONITORING_REVOKED"):
                 switch_is_mac_lock = True
             switch_force_lock_reason = str(
                 ev_det.get("lock_reason")

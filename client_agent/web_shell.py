@@ -566,8 +566,12 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
     """Return process QApplication with consistent Organization/Application metadata."""
     scrub_chromium_env()
     if sys.platform == "darwin":
-        # Avoid macOS "Chromium Safe Storage" keychain prompts on ad-hoc/local builds
-        flags = ["--use-mock-keychain", "--disable-background-timer-throttling"]
+        # Avoid macOS "Chromium Safe Storage" keychain prompts and trackpad back/forward swipe navigation
+        flags = [
+            "--use-mock-keychain",
+            "--disable-background-timer-throttling",
+            "--overscroll-history-navigation=0",
+        ]
         use_software_gpu = (
             os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
             or "--software-gpu" in sys.argv[1:]
@@ -620,20 +624,28 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
     from PySide6.QtWidgets import QApplication
 
     class _ExamQApplication(QApplication):
-        """QApplication subclass handling macOS FileOpen events directly without global event filters."""
+        """QApplication subclass handling macOS FileOpen and quit/close guards directly without global event filters."""
 
         def __init__(self, argv_list: List[str]) -> None:
             super().__init__(argv_list)
             self._file_open_handler: Optional[Callable[[Any], bool]] = None
+            self._quit_guard: Optional[Callable[[], bool]] = None
 
         def set_file_open_handler(self, handler: Optional[Callable[[Any], bool]]) -> None:
             self._file_open_handler = handler
 
+        def set_quit_guard(self, guard: Optional[Callable[[], bool]]) -> None:
+            self._quit_guard = guard
+
         def event(self, event: Any) -> bool:
             try:
+                etype = event.type()
+                if etype == QEvent.Type.Quit and self._quit_guard is not None and self._quit_guard():
+                    event.ignore()
+                    return True
                 if (
                     sys.platform == "darwin"
-                    and event.type() == QEvent.Type.FileOpen
+                    and etype == QEvent.Type.FileOpen
                     and self._file_open_handler is not None
                 ):
                     if self._file_open_handler(event):
@@ -980,8 +992,12 @@ def launch_kiosk_shell(
                             ns_view = ctypes.c_void_p(int(curtain.winId()))
                             ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view else None
                             if ns_win:
-                                # NSWindowCollectionBehaviorCanJoinAllSpaces (1 << 0) | Stationary (1 << 4)
-                                msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4))
+                                # Keep curtains above menu bar & Dock without entering native Spaces fullscreen
+                                msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
+                                msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 25)
+                                # CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenNone (1<<9)
+                                msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9))
+                                msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
                         except Exception:
                             pass
                 else:
@@ -1051,6 +1067,11 @@ def launch_kiosk_shell(
             if not is_url_allowed(url_str, origin):
                 _LOG.warning("Blocked navigation outside exam origin: %s", url_str)
                 return False
+            if is_main_frame and self._owner.is_kiosk_locked():
+                nav_back_fwd = getattr(QWebEnginePage.NavigationType, "NavigationTypeBackForward", None)
+                if nav_back_fwd is not None and nav_type == nav_back_fwd:
+                    _LOG.warning("Blocked history back/forward navigation during locked exam: %s", url_str[:80])
+                    return False
             parsed_nav = urlparse(url_str.strip())
             if is_main_frame and parsed_nav.scheme.lower() in ("data", "blob"):
                 if (
@@ -2042,16 +2063,26 @@ def launch_kiosk_shell(
 
         def changeEvent(self, event: Any) -> None:
             if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_titlebar"):
-                if (self._kiosk_locked or self._controls_locked) and self.isMinimized():
-                    QTimer.singleShot(
-                        0,
-                        lambda: (
-                            self.showFullScreen() if self._kiosk_locked else self.showNormal(),
-                            self.activateWindow(),
-                            self.raise_(),
-                        ),
-                    )
-                    return
+                if self._kiosk_locked or self._controls_locked:
+                    if self.isMinimized() or (sys.platform == "darwin" and self._kiosk_locked and self.isFullScreen()):
+                        def _snap_back() -> None:
+                            if sys.platform == "darwin" and self._kiosk_locked:
+                                if self.isFullScreen():
+                                    self.showNormal()
+                                primary = app.primaryScreen()
+                                if primary is not None:
+                                    self.setGeometry(primary.geometry())
+                                self.showNormal()
+                                self.show()
+                                self._apply_macos_kiosk_appkit()
+                            elif self._kiosk_locked:
+                                self.showFullScreen()
+                            else:
+                                self.showNormal()
+                            self.activateWindow()
+                            self.raise_()
+                        QTimer.singleShot(0, _snap_back)
+                        return
                 self._titlebar.set_maximized(self.isMaximized())
                 self._sync_container_border()
             elif event.type() == QEvent.Type.ActivationChange and self.isActiveWindow() and hasattr(self, "_view"):
@@ -2295,17 +2326,39 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
         def is_kiosk_locked(self) -> bool:
             return self._kiosk_locked
 
+        def _sync_mac_menubar(self) -> None:
+            if sys.platform != "darwin":
+                return
+            try:
+                mb = self.menuBar()
+                if self._kiosk_locked:
+                    mb.clear()
+                    mb.setVisible(False)
+                    self._mac_edit_menu = None
+                else:
+                    if getattr(self, "_mac_edit_menu", None) is None:
+                        mb.clear()
+                        edit_menu = mb.addMenu("Edit")
+                        edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
+                        edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
+                        edit_menu.addSeparator()
+                        edit_menu.addAction("Cut", QKeySequence.StandardKey.Cut, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Cut))
+                        edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
+                        edit_menu.addAction("Paste", QKeySequence.StandardKey.Paste, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Paste))
+                        edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+                        self._mac_edit_menu = edit_menu
+                    else:
+                        self._mac_edit_menu.menuAction().setVisible(True)
+                        for act in self._mac_edit_menu.actions():
+                            act.setEnabled(True)
+            except Exception:
+                pass
+
         def set_kiosk_locked(self, locked: bool) -> None:
             self._kiosk_locked = bool(locked)
             self._sync_shortcut_guards()
             self._titlebar.setVisible(not self._kiosk_locked)
-            if getattr(self, "_mac_edit_menu", None) is not None:
-                try:
-                    self._mac_edit_menu.menuAction().setVisible(not self._kiosk_locked)
-                    for act in self._mac_edit_menu.actions():
-                        act.setEnabled(not self._kiosk_locked)
-                except Exception:
-                    pass
+            self._sync_mac_menubar()
             self._apply_window_mode()
             try:
                 if getattr(self, "_page", None) is not None:
@@ -2315,32 +2368,110 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             except Exception:
                 pass
 
-        def _apply_macos_capture_protection(self) -> None:
-            """Prevent screen capture/recording of the locked exam window via NSWindow.setSharingType_(0)."""
+        def _apply_macos_kiosk_appkit(self) -> None:
+            """Apply true AppKit Kiosk Lockdown on macOS (HideMenuBar, HideDock, disable Quit/Hide/Switch, disable traffic lights, and capture protection)."""
             if sys.platform != "darwin" or (app.platformName() or "").lower() != "cocoa":
                 return
             try:
+                ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
                 objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                objc.objc_getClass.argtypes = [ctypes.c_char_p]
+                objc.objc_getClass.restype = ctypes.c_void_p
                 objc.sel_registerName.argtypes = [ctypes.c_char_p]
                 objc.sel_registerName.restype = ctypes.c_void_p
                 msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
+                msg_ptr_ul = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                msg_set_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(("objc_msgSend", objc))
+
+                cls_app = objc.objc_getClass(b"NSApplication")
+                ns_app = msg_ptr(cls_app, objc.sel_registerName(b"sharedApplication")) if cls_app else None
+                if ns_app:
+                    if self._kiosk_locked:
+                        # HideDock (1<<1) | HideMenuBar (1<<3) | DisableAppleMenu (1<<4)
+                        # | DisableProcessSwitching (1<<5) | DisableForceQuit (1<<6)
+                        # | DisableSessionTermination (1<<7) | DisableHideApplication (1<<8)
+                        kiosk_opts = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
+                    else:
+                        kiosk_opts = 0
+                    msg_set_ul(ns_app, objc.sel_registerName(b"setPresentationOptions:"), kiosk_opts)
+
                 ns_view = ctypes.c_void_p(int(self.winId()))
                 if not ns_view:
                     return
                 ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
                 if not ns_win:
                     return
+
+                sel_style = objc.sel_registerName(b"styleMask")
+                sel_coll = objc.sel_registerName(b"collectionBehavior")
+                if not hasattr(self, "_mac_saved_style_mask"):
+                    self._mac_saved_style_mask = int(msg_get_ul(ns_win, sel_style))
+                if not hasattr(self, "_mac_saved_collection_behavior"):
+                    self._mac_saved_collection_behavior = int(msg_get_ul(ns_win, sel_coll))
+
                 # NSWindowSharingNone = 0, NSWindowSharingReadOnly = 1
-                msg_set = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(
-                    ("objc_msgSend", objc)
-                )
-                msg_set(
-                    ns_win,
-                    objc.sel_registerName(b"setSharingType:"),
-                    0 if self._kiosk_locked else 1,
-                )
-            except Exception:
-                pass
+                msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0 if self._kiosk_locked else 1)
+
+                if self._kiosk_locked:
+                    # Sit strictly above macOS Menu Bar (24) & Dock (20), block Spaces/FullScreen/Cycle
+                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 25)
+                    msg_set_ul(
+                        ns_win,
+                        objc.sel_registerName(b"setCollectionBehavior:"),
+                        (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
+                    )
+                    # Strip Closable (1<<1) | Miniaturizable (1<<2) | Resizable (1<<3)
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), self._mac_saved_style_mask & ~0xE)
+                    sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
+                    sel_hidden = objc.sel_registerName(b"setHidden:")
+                    sel_enabled = objc.sel_registerName(b"setEnabled:")
+                    for btn_idx in (0, 1, 2):
+                        btn = msg_ptr_ul(ns_win, sel_std_btn, btn_idx)
+                        if btn:
+                            msg_set_bool(btn, sel_hidden, True)
+                            msg_set_bool(btn, sel_enabled, False)
+                else:
+                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
+                    msg_set_ul(
+                        ns_win,
+                        objc.sel_registerName(b"setCollectionBehavior:"),
+                        int(getattr(self, "_mac_saved_collection_behavior", 0) or 0),
+                    )
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), int(self._mac_saved_style_mask))
+            except Exception as exc:
+                _LOG.warning("macOS AppKit kiosk setup warning: %s", exc)
+
+        _apply_macos_capture_protection = _apply_macos_kiosk_appkit
+
+        def _ensure_mac_kiosk_timer(self) -> None:
+            if sys.platform != "darwin":
+                return
+            t = getattr(self, "_mac_kiosk_timer", None)
+            if t is None:
+                t = QTimer(self)
+                t.setInterval(1200)
+                def _reassert() -> None:
+                    if not self._kiosk_locked:
+                        t.stop()
+                        return
+                    if self.isMinimized() or self.isFullScreen():
+                        self.showNormal()
+                    primary = app.primaryScreen()
+                    if primary is not None:
+                        geom = primary.geometry()
+                        if self.geometry() != geom:
+                            self.setGeometry(geom)
+                    self._apply_macos_kiosk_appkit()
+                t.timeout.connect(_reassert)
+                self._mac_kiosk_timer = t
+            if self._kiosk_locked:
+                if not t.isActive():
+                    t.start()
+            elif t.isActive():
+                t.stop()
 
         def resizeEvent(self, event: Any) -> None:
             super().resizeEvent(event)
@@ -2365,15 +2496,25 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 self.setWindowFlags(
                     Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                 )
-                if sys.platform == "darwin":
-                    self.show()
                 primary = app.primaryScreen()
-                if primary is not None:
-                    self.setGeometry(primary.geometry())
-                self.showFullScreen()
-                self._apply_macos_capture_protection()
                 if sys.platform == "darwin":
-                    QTimer.singleShot(250, self._apply_macos_capture_protection)
+                    # On macOS, use an AppKit Kiosk presentation borderless window spanning the full screen
+                    # instead of showFullScreen() Spaces mode (which reveals menu bar + Minimize on top hover).
+                    self.showNormal()
+                    self.show()
+                    if primary is not None:
+                        geom = primary.geometry()
+                        self.setMinimumSize(geom.size())
+                        self.setMaximumSize(geom.size())
+                        self.setGeometry(geom)
+                        self.move(geom.topLeft())
+                    self._apply_macos_kiosk_appkit()
+                    QTimer.singleShot(150, self._apply_macos_kiosk_appkit)
+                    self._ensure_mac_kiosk_timer()
+                else:
+                    if primary is not None:
+                        self.setGeometry(primary.geometry())
+                    self.showFullScreen()
                 self.activateWindow()
                 self.raise_()
                 self._view.setFocus()
@@ -2381,6 +2522,8 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 _set_windows_awake_state(True)
             else:
                 _set_windows_awake_state(False)
+                self._ensure_mac_kiosk_timer()
+                self._apply_macos_kiosk_appkit()
                 if getattr(self, "_size_grip", None) is not None:
                     self._size_grip.setVisible(True)
                 self._titlebar.setVisible(True)
@@ -2391,6 +2534,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     | Qt.WindowType.WindowSystemMenuHint
                     | Qt.WindowType.WindowMinMaxButtonsHint
                 )
+                self.setMaximumSize(16777215, 16777215)
                 primary = app.primaryScreen()
                 if primary is not None:
                     avail = primary.availableGeometry()
@@ -2409,7 +2553,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 self.showNormal()
                 self.show()
                 self._apply_win11_dwm_frame()
-                self._apply_macos_capture_protection()
+                self._apply_macos_kiosk_appkit()
                 self.activateWindow()
 
         def _handle_exam_finished(self, reason: str) -> None:
@@ -2498,6 +2642,17 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
     if hasattr(app, "set_file_open_handler"):
         app.set_file_open_handler(window._handle_macos_file_open)
+    if hasattr(app, "set_quit_guard"):
+        app.set_quit_guard(
+            lambda: (
+                not window._allow_exit
+                and (
+                    window._kiosk_locked
+                    or window._controls_locked
+                    or bool(getattr(window._native_bridge, "_transition_busy", False))
+                )
+            )
+        )
 
     # Decoupled Watchdog / Low-Level Input Hook Runner:
     # `watchdog.start()` MUST spawn dedicated OS threads (`GetMessageW` / `CFRunLoopRun`)
@@ -2523,6 +2678,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
         if hasattr(app, "set_file_open_handler"):
             try:
                 app.set_file_open_handler(None)
+            except Exception:
+                pass
+        if hasattr(app, "set_quit_guard"):
+            try:
+                app.set_quit_guard(None)
             except Exception:
                 pass
         if bridge is not None:
