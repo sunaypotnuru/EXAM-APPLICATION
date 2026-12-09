@@ -24,6 +24,11 @@ BUILD_TARGET="${BUILD_TARGET:-all}"
 DEFAULT_SERVER_URL="${DEFAULT_SERVER_URL:-http://10.0.15.91:8473}"
 ARCH="${MACOS_ARCH:-$(uname -m)}"
 HOST_ARCH="$(uname -m)"
+PY_ARCH="$("$PYTHON_BIN" -c 'import platform; print(platform.machine())')"
+if [ "$ARCH" != "$PY_ARCH" ]; then
+  echo "::error::Target MACOS_ARCH ($ARCH) does not match Python build architecture ($PY_ARCH). Run under arch -${ARCH} with matching Python."
+  exit 1
+fi
 
 WORK_DIR="$REPO_ROOT/build/macos"
 OUT_DIR="$WORK_DIR/out"
@@ -82,16 +87,22 @@ sign_app_inside_out() {
 
   _codesign_one() {
     local target="$1"
-    local with_ent="${2:-yes}"
+    local ent_mode="${2:-yes}"
+    local chosen_ent="$ent_plist"
+    if [ "$ent_mode" = "webengine" ]; then
+      chosen_ent="$REPO_ROOT/installer/macos/entitlements-webengine.plist"
+      [ -f "$chosen_ent" ] || chosen_ent="$ent_plist"
+      ent_mode="yes"
+    fi
     if [ -n "$id" ]; then
-      if [ "$with_ent" = "yes" ]; then
-        codesign --force --options runtime --timestamp --entitlements "$ent_plist" --sign "$sign_id" "$target"
+      if [ "$ent_mode" = "yes" ]; then
+        codesign --force --options runtime --timestamp --entitlements "$chosen_ent" --sign "$sign_id" "$target"
       else
         codesign --force --options runtime --timestamp --sign "$sign_id" "$target"
       fi
     else
-      if [ "$with_ent" = "yes" ]; then
-        codesign --force --entitlements "$ent_plist" --sign - "$target"
+      if [ "$ent_mode" = "yes" ]; then
+        codesign --force --entitlements "$chosen_ent" --sign - "$target"
       else
         codesign --force --sign - "$target"
       fi
@@ -110,14 +121,18 @@ sign_app_inside_out() {
   done < <(find "$app_dir/Contents" \( -name "*.dylib" -o -name "*.so" \) -print0)
 
   # 2. Inner binaries BEFORE enclosing .app/.framework bundles.
-  # Apply entitlements ONLY to Mach-O executables (MH_EXECUTE); extensionless framework
-  # dylibs inside Versions/*/ are MH_DYLIB and must be signed without --entitlements.
+  # Apply entitlements ONLY to Mach-O executables (MH_EXECUTE); sign LaunchDaemon without GUI/JIT entitlements
+  # and QtWebEngineProcess with minimal JIT/V8 entitlements.
   while IFS= read -r -d '' exe_p; do
     local f_desc
     f_desc="$(file -b "$exe_p" 2>/dev/null || true)"
     case "$f_desc" in
       *Mach-O*executable*)
-        _codesign_one "$exe_p" "yes"
+        case "$exe_p" in
+          */examproctor-daemon) _codesign_one "$exe_p" "no" ;;
+          *QtWebEngineProcess*) _codesign_one "$exe_p" "webengine" ;;
+          *) _codesign_one "$exe_p" "yes" ;;
+        esac
         ;;
       *Mach-O*)
         _codesign_one "$exe_p" "no"
@@ -130,14 +145,17 @@ sign_app_inside_out() {
     [ -n "$bundle_p" ] || continue
     case "$bundle_p" in
       *.framework) _codesign_one "$bundle_p" "no" ;;
+      *QtWebEngineProcess.app) _codesign_one "$bundle_p" "webengine" ;;
       *) _codesign_one "$bundle_p" "yes" ;;
     esac
   done < <(find "$app_dir/Contents" \( -name "*.app" -o -name "*.framework" \) -type d | awk '{ print length($0), $0 }' | sort -rn | cut -d' ' -f2-)
 
   # 4. Finally sign outer .app bundle
   _codesign_one "$app_dir" "yes"
+}
 
-  # 5. Strict structural + cryptographic signature verification
+verify_signed_app() {
+  local app_dir="$1"
   codesign --verify --deep --strict --verbose=2 "$app_dir"
   if [ -f "$app_dir/Contents/Helpers/daemon/examproctor-daemon" ]; then
     codesign --verify --strict --verbose=2 "$app_dir/Contents/Helpers/daemon/examproctor-daemon"
@@ -249,8 +267,13 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   plist_set "$PLIST_PATH" "CFBundleVersion" string "$VERSION"
   plist_set "$PLIST_PATH" "LSMinimumSystemVersion" string "12.0"
   plist_set "$PLIST_PATH" "NSHighResolutionCapable" bool "true"
+  plist_set "$PLIST_PATH" "NSSupportsAutomaticGraphicsSwitching" bool "true"
+  /usr/libexec/PlistBuddy -c "Delete :LSArchitecturePriority" "$PLIST_PATH" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority array" "$PLIST_PATH"
+  /usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority:0 string ${ARCH}" "$PLIST_PATH"
   plist_set "$PLIST_PATH" "NSCameraUsageDescription" string "ExamProctor requires camera access for continuous identity proctoring during live exams."
   plist_set "$PLIST_PATH" "NSMicrophoneUsageDescription" string "ExamProctor monitors microphone audio during proctored sessions."
+  plist_set "$PLIST_PATH" "NSScreenCaptureUsageDescription" string "ExamProctor checks active window overlays on macOS to maintain exam integrity."
   plist_set "$PLIST_PATH" "NSBluetoothAlwaysUsageDescription" string "ExamProctor checks Bluetooth headset state during proctored sessions."
   plist_set "$PLIST_PATH" "NSAppleEventsUsageDescription" string "ExamProctor requires permission to enforce single-window lockdown."
   plist_set "$PLIST_PATH" "NSLocalNetworkUsageDescription" string "ExamProctor connects to institutional examination servers on your LAN."
@@ -301,6 +324,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     "$APP_STAGE/Contents/MacOS/ExamProctor" --self-check
     "$APP_STAGE/Contents/Helpers/daemon/examproctor-daemon" --self-check
   fi
+  verify_signed_app "$APP_STAGE"
 
   COMPONENT_PKG="$WORK_DIR/ExamProctor-component.pkg"
   FINAL_PKG="$OUT_DIR/ExamProctor-${VERSION}-${ARCH}.pkg"
@@ -327,7 +351,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   cp "$FINAL_PKG" "$DMG_STAGE/"
   cat > "$DMG_STAGE/Install ExamProctor.txt" <<TXT
 Double-click ExamProctor-${VERSION}-${ARCH}.pkg inside this disk image to install ExamProctor and its crash-recovery service.
-On macOS Gatekeeper warnings, Control-click the .pkg -> Open, or enable Open Anyway in System Settings -> Privacy & Security.
+On macOS Sequoia / Sonoma Gatekeeper warnings, click Done then open System Settings -> Privacy & Security -> Open Anyway (or Control-click the .pkg -> Open on older macOS).
 TXT
   hdiutil create -volname "ExamProctor $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$FINAL_DMG"
   [ -n "${CODESIGN_IDENTITY:-}" ] && codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$FINAL_DMG"
@@ -392,6 +416,10 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   plist_set "$FPLIST" "CFBundleVersion" string "$VERSION"
   plist_set "$FPLIST" "LSMinimumSystemVersion" string "12.0"
   plist_set "$FPLIST" "NSHighResolutionCapable" bool "true"
+  plist_set "$FPLIST" "NSSupportsAutomaticGraphicsSwitching" bool "true"
+  /usr/libexec/PlistBuddy -c "Delete :LSArchitecturePriority" "$FPLIST" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority array" "$FPLIST"
+  /usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority:0 string ${ARCH}" "$FPLIST"
   plist_set "$FPLIST" "NSLocalNetworkUsageDescription" string "ExamProctor Faculty connects to institutional examination servers on your LAN."
 
   find "$FAC_APP" -name "QtWebEngineProcess*" | grep -q . || {
@@ -412,6 +440,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
     echo "Running Faculty --self-check ..."
     "$FAC_APP/Contents/MacOS/ExamProctor Faculty" --faculty --self-check
   fi
+  verify_signed_app "$FAC_APP"
 
   FAC_COMP_PKG="$WORK_DIR/ExamProctorFaculty-component.pkg"
   FAC_PKG="$OUT_DIR/ExamProctorFaculty-${VERSION}-${ARCH}.pkg"

@@ -582,8 +582,8 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
             except Exception:
                 use_software_gpu = False
         if use_software_gpu:
-            flags.append("--disable-gpu-compositing")
-            _LOG.warning("Running macOS QtWebEngine in software compositing fallback mode (--disable-gpu-compositing)")
+            flags.extend(["--disable-gpu-compositing", "--disable-gpu-rasterization"])
+            _LOG.warning("Running macOS QtWebEngine in software compositing fallback mode (--disable-gpu-compositing --disable-gpu-rasterization)")
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
     elif os.name == "nt":
         _harden_windows_process_mitigations()
@@ -990,11 +990,11 @@ def launch_kiosk_shell(
                             msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
                             msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
                             ns_view = ctypes.c_void_p(int(curtain.winId()))
-                            ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view else None
+                            ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view.value else None
                             if ns_win:
-                                # Keep curtains above menu bar & Dock without entering native Spaces fullscreen
+                                # Keep curtains above menu bar, Dock, Control Center & Spotlight without entering Spaces fullscreen
                                 msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
-                                msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 25)
+                                msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
                                 # CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenNone (1<<9)
                                 msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9))
                                 msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
@@ -1111,6 +1111,8 @@ def launch_kiosk_shell(
 
         enterExamCompleted = Signal(str, str)
         exitExamCompleted = Signal(str, str)
+        permissionsChecked = Signal(str, str)
+        permissionRequestCompleted = Signal(str, str)
         _internalEnterReady = Signal(str, object)
         _internalExitReady = Signal(str, object)
 
@@ -1121,6 +1123,189 @@ def launch_kiosk_shell(
             self._transition_busy = False
             self._internalEnterReady.connect(self._apply_enter_result)
             self._internalExitReady.connect(self._apply_exit_result)
+
+        @staticmethod
+        def _qt_perm_status_str(qt_status: Any) -> str:
+            from PySide6.QtCore import Qt as _Qt
+            if qt_status == _Qt.PermissionStatus.Granted:
+                return "granted"
+            if qt_status == _Qt.PermissionStatus.Denied:
+                return "denied"
+            return "undetermined"
+
+        def _collect_permissions_snapshot(self) -> Dict[str, Any]:
+            plat = "macos" if sys.platform == "darwin" else ("windows" if os.name == "nt" else "linux")
+            snap: Dict[str, Any] = {
+                "ok": True,
+                "platform": plat,
+                "camera": "granted",
+                "microphone": "granted",
+                "accessibility": "granted",
+                "input_monitoring": "granted",
+                "screen_recording": "granted",
+            }
+            from PySide6 import QtCore as _QtCore
+            cam_cls = getattr(_QtCore, "QCameraPermission", None)
+            mic_cls = getattr(_QtCore, "QMicrophonePermission", None)
+
+            if sys.platform == "darwin":
+                try:
+                    import proctor_agent_posix as _pap  # type: ignore
+                except Exception:
+                    _pap = None
+                if _pap is not None:
+                    snap["accessibility"] = "granted" if _pap.MacEventTap.trusted() else "denied"
+                    snap["input_monitoring"] = "granted" if _pap.MacEventTap.input_monitoring_trusted() else "denied"
+                    snap["screen_recording"] = "granted" if _pap.MacEventTap.screen_recording_trusted() else "denied"
+                if cam_cls is not None and hasattr(app, "checkPermission"):
+                    try:
+                        snap["camera"] = self._qt_perm_status_str(app.checkPermission(cam_cls()))
+                    except Exception:
+                        snap["camera"] = "undetermined"
+                if mic_cls is not None and hasattr(app, "checkPermission"):
+                    try:
+                        snap["microphone"] = self._qt_perm_status_str(app.checkPermission(mic_cls()))
+                    except Exception:
+                        snap["microphone"] = "undetermined"
+            elif os.name == "nt":
+                try:
+                    import proctor_agent as _pa  # type: ignore
+                except Exception:
+                    _pa = None
+                if _pa is not None and hasattr(_pa.Watchdog, "get_windows_media_consent"):
+                    c_st = _pa.Watchdog.get_windows_media_consent("webcam")
+                    m_st = _pa.Watchdog.get_windows_media_consent("microphone")
+                    snap["camera"] = "denied" if c_st == "denied" else "granted"
+                    snap["microphone"] = "denied" if m_st == "denied" else "granted"
+                else:
+                    if cam_cls is not None and hasattr(app, "checkPermission"):
+                        snap["camera"] = self._qt_perm_status_str(app.checkPermission(cam_cls()))
+                    if mic_cls is not None and hasattr(app, "checkPermission"):
+                        snap["microphone"] = self._qt_perm_status_str(app.checkPermission(mic_cls()))
+
+            missing = [
+                k for k in ("accessibility", "input_monitoring", "camera", "microphone")
+                if snap.get(k) != "granted"
+            ]
+            snap["missing"] = missing
+            snap["ready"] = len(missing) == 0
+            return snap
+
+        @Slot(str)
+        def checkPermissions(self, req_id: str) -> None:
+            try:
+                snap = self._collect_permissions_snapshot()
+            except Exception as exc:
+                snap = {"ok": False, "error": str(exc), "ready": True, "missing": []}
+            self.permissionsChecked.emit(req_id, _json.dumps(snap))
+
+        @Slot(str, str)
+        def requestPermission(self, req_id: str, kind: str) -> None:
+            if self._owner.is_kiosk_locked():
+                self.permissionRequestCompleted.emit(
+                    req_id,
+                    _json.dumps({"ok": False, "error": "Cannot open OS permission dialogs during locked exam."}),
+                )
+                return
+            norm = (kind or "all").strip().lower()
+            from PySide6 import QtCore as _QtCore
+            from PySide6.QtCore import Qt as _Qt
+
+            def _open_mac_settings(anchor: str) -> None:
+                if sys.platform == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    import subprocess as _sp
+                    _sp.Popen(
+                        ["open", f"x-apple.systempreferences:com.apple.preference.security?{anchor}"],
+                        stdout=_sp.DEVNULL,
+                        stderr=_sp.DEVNULL,
+                    )
+
+            def _finish_emit() -> None:
+                snap = self._collect_permissions_snapshot()
+                self.permissionRequestCompleted.emit(req_id, _json.dumps(snap))
+
+            def _req_qt_media(step_list: List[str]) -> None:
+                if not step_list:
+                    _finish_emit()
+                    return
+                cur = step_list[0]
+                rest = step_list[1:]
+                cls_name = "QCameraPermission" if cur == "camera" else "QMicrophonePermission"
+                perm_cls = getattr(_QtCore, cls_name, None)
+                if sys.platform == "darwin" and perm_cls is not None and hasattr(app, "requestPermission"):
+                    done_state = {"done": False}
+
+                    def _advance(status_val: Any = None) -> None:
+                        if done_state["done"]:
+                            return
+                        done_state["done"] = True
+                        try:
+                            if status_val == _Qt.PermissionStatus.Denied:
+                                _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                        except Exception:
+                            pass
+                        _req_qt_media(rest)
+
+                    def _on_perm(perm_res: Any) -> None:
+                        st_val = None
+                        try:
+                            st_val = perm_res.status() if hasattr(perm_res, "status") else perm_res
+                        except Exception:
+                            st_val = None
+                        _advance(st_val)
+
+                    try:
+                        cur_st = app.checkPermission(perm_cls())
+                        if cur_st == _Qt.PermissionStatus.Granted:
+                            _req_qt_media(rest)
+                            return
+                        if cur_st == _Qt.PermissionStatus.Denied:
+                            _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                            _req_qt_media(rest)
+                            return
+                        QTimer.singleShot(10000, lambda: _advance(None))
+                        try:
+                            app.requestPermission(perm_cls(), self, _on_perm)
+                        except TypeError:
+                            app.requestPermission(perm_cls(), _on_perm)
+                        return
+                    except Exception:
+                        pass
+                elif os.name == "nt":
+                    try:
+                        import proctor_agent as _pa  # type: ignore
+                        c_val = _pa.Watchdog.get_windows_media_consent("webcam" if cur == "camera" else "microphone")
+                        if c_val == "denied":
+                            _pa.Watchdog.open_windows_privacy_settings("webcam" if cur == "camera" else "microphone")
+                    except Exception:
+                        pass
+                _req_qt_media(rest)
+
+            if sys.platform == "darwin":
+                try:
+                    import proctor_agent_posix as _pap  # type: ignore
+                except Exception:
+                    _pap = None
+                if _pap is not None:
+                    if norm in ("accessibility", "all") and not _pap.MacEventTap.trusted():
+                        if not _pap.MacEventTap.request_accessibility_prompt() and norm == "accessibility":
+                            _open_mac_settings("Privacy_Accessibility")
+                    if norm in ("input_monitoring", "all") and not _pap.MacEventTap.input_monitoring_trusted():
+                        if not _pap.MacEventTap.request_input_monitoring_access() and norm in ("input_monitoring", "all"):
+                            _open_mac_settings("Privacy_ListenEvent")
+                    if norm == "screen_recording" and not _pap.MacEventTap.screen_recording_trusted():
+                        if not _pap.MacEventTap.request_screen_recording_access():
+                            _open_mac_settings("Privacy_ScreenCapture")
+
+            media_steps: List[str] = []
+            if norm in ("camera", "all"):
+                media_steps.append("camera")
+            if norm in ("microphone", "all"):
+                media_steps.append("microphone")
+            if media_steps:
+                _req_qt_media(media_steps)
+                return
+            _finish_emit()
 
         @Slot(str)
         def syncTitleBar(self, payload_json: str) -> None:
@@ -1184,6 +1369,7 @@ def launch_kiosk_shell(
                 raw_origin = resolved_srv
                 start_url = f"{origin}/"
             query_path = str(res.get("query") or "/?kiosk=1")
+            self._owner._kiosk_locked = True
             self._owner._enter_ephemeral_exam_profile()
             self._owner.set_kiosk_locked(True)
             self._owner._view.load(QUrl(f"{origin}{query_path}"))
@@ -1608,7 +1794,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._container = QWidget(self)
             self._container.setObjectName("ExamWindowContainer")
             self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {default_bg}; border: 1px solid {default_border}; }}")
-            vbox = QVBoxLayout(self._container)
+            self._vbox = QVBoxLayout(self._container)
+            vbox = self._vbox
             vbox.setContentsMargins(0, 0, 0, 0)
             vbox.setSpacing(0)
 
@@ -1897,6 +2084,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
   let _pendingSeq = 0;
   const _enterWaiters = {{}};
   const _exitWaiters = {{}};
+  const _permWaiters = {{}};
+  const _permReqWaiters = {{}};
   const _ready = new Promise((resolve) => {{
     function initChannel() {{
       if (typeof QWebChannel === 'undefined' || !window.qt || !window.qt.webChannelTransport) {{
@@ -1922,6 +2111,22 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             delete _exitWaiters[reqId];
             try {{ w.resolve(JSON.parse(rawJson || '{{}}')); }} catch {{ w.resolve({{ ok: true }}); }}
           }});
+          if (_nativeObj.permissionsChecked) {{
+            _nativeObj.permissionsChecked.connect(function(reqId, rawJson) {{
+              const w = _permWaiters[reqId];
+              if (!w) return;
+              delete _permWaiters[reqId];
+              try {{ w.resolve(JSON.parse(rawJson || '{{}}')); }} catch {{ w.resolve({{ ok: true, ready: true, missing: [] }}); }}
+            }});
+          }}
+          if (_nativeObj.permissionRequestCompleted) {{
+            _nativeObj.permissionRequestCompleted.connect(function(reqId, rawJson) {{
+              const w = _permReqWaiters[reqId];
+              if (!w) return;
+              delete _permReqWaiters[reqId];
+              try {{ w.resolve(JSON.parse(rawJson || '{{}}')); }} catch {{ w.resolve({{ ok: true, ready: true, missing: [] }}); }}
+            }});
+          }}
         }}
         resolve(_nativeObj);
       }});
@@ -1938,6 +2143,40 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
         if (obj && typeof obj.syncTitleBar === 'function') {{
           try {{ obj.syncTitleBar(payload); }} catch (_) {{}}
         }}
+      }});
+    }},
+    checkPermissions: async function() {{
+      const obj = await _ready;
+      if (!obj || typeof obj.checkPermissions !== 'function') return {{ ok: true, ready: true, missing: [] }};
+      const reqId = 'perm_' + (++_pendingSeq) + '_' + Date.now();
+      return new Promise((resolve) => {{
+        const tm = setTimeout(() => {{
+          if (_permWaiters[reqId]) {{
+            delete _permWaiters[reqId];
+            resolve({{ ok: true, ready: true, missing: [] }});
+          }}
+        }}, 12000);
+        _permWaiters[reqId] = {{
+          resolve: (val) => {{ clearTimeout(tm); resolve(val); }},
+        }};
+        obj.checkPermissions(reqId);
+      }});
+    }},
+    requestPermission: async function(kind) {{
+      const obj = await _ready;
+      if (!obj || typeof obj.requestPermission !== 'function') return {{ ok: true, ready: true, missing: [] }};
+      const reqId = 'preq_' + (++_pendingSeq) + '_' + Date.now();
+      return new Promise((resolve) => {{
+        const tm = setTimeout(() => {{
+          if (_permReqWaiters[reqId]) {{
+            delete _permReqWaiters[reqId];
+            resolve({{ ok: true, ready: true, missing: [] }});
+          }}
+        }}, 12000);
+        _permReqWaiters[reqId] = {{
+          resolve: (val) => {{ clearTimeout(tm); resolve(val); }},
+        }};
+        obj.requestPermission(reqId, String(kind || 'all'));
       }});
     }},
     startExamSession: async function(ticket) {{
@@ -2434,7 +2673,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     msg_set_ul(ns_app, objc.sel_registerName(b"setPresentationOptions:"), kiosk_opts)
 
                 ns_view = ctypes.c_void_p(int(self.winId()))
-                if not ns_view:
+                if not ns_view.value:
                     return
                 ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
                 if not ns_win:
@@ -2494,12 +2733,34 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         _apply_macos_capture_protection = _apply_macos_kiosk_appkit
 
+        def _sync_mac_notch_margin(self) -> None:
+            if sys.platform != "darwin" or getattr(self, "_vbox", None) is None:
+                return
+            notch_top = 0
+            if self._kiosk_locked:
+                try:
+                    import proctor_agent_posix as _pap  # type: ignore
+                    insets = _pap.update_mac_notch_cache()
+                    if insets:
+                        cg_gfx = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                        cg_gfx.CGMainDisplayID.restype = ctypes.c_uint32
+                        main_did = int(cg_gfx.CGMainDisplayID())
+                        if main_did in insets:
+                            notch_top = int(round(insets[main_did]))
+                except Exception:
+                    notch_top = 0
+            try:
+                self._vbox.setContentsMargins(0, max(0, notch_top), 0, 0)
+            except Exception:
+                pass
+
         def _reassert_mac_kiosk_now(self) -> None:
             if sys.platform != "darwin" or not self._kiosk_locked:
                 return
             if self.isMinimized() or self.isFullScreen():
                 self.showNormal()
             self._apply_macos_kiosk_appkit()
+            self._sync_mac_notch_margin()
             primary = app.primaryScreen()
             if primary is not None:
                 geom = primary.geometry()
@@ -2547,9 +2808,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._size_grip.setVisible(False)
                 self._titlebar.setVisible(False)
                 self._sync_container_border()
-                self.setWindowFlags(
-                    Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
-                )
+                if sys.platform != "darwin" or not getattr(self, "_mac_win_flags_set", False):
+                    self.setWindowFlags(
+                        Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                    )
+                    self._mac_win_flags_set = True
                 primary = app.primaryScreen()
                 if sys.platform == "darwin":
                     # On macOS, use an AppKit Kiosk presentation borderless window spanning the full screen
@@ -2557,6 +2820,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self.showNormal()
                     self.show()
                     self._apply_macos_kiosk_appkit()
+                    self._sync_mac_notch_margin()
                     if primary is not None:
                         geom = primary.geometry()
                         self.setMinimumSize(geom.size())
@@ -2581,12 +2845,15 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._size_grip.setVisible(True)
                 self._titlebar.setVisible(True)
                 self._sync_container_border()
+                self._sync_mac_notch_margin()
                 self._curtains.set_active(False)
-                self.setWindowFlags(
-                    Qt.WindowType.FramelessWindowHint
-                    | Qt.WindowType.WindowSystemMenuHint
-                    | Qt.WindowType.WindowMinMaxButtonsHint
-                )
+                if sys.platform != "darwin" or not getattr(self, "_mac_win_flags_set", False):
+                    self.setWindowFlags(
+                        Qt.WindowType.FramelessWindowHint
+                        | Qt.WindowType.WindowSystemMenuHint
+                        | Qt.WindowType.WindowMinMaxButtonsHint
+                    )
+                    self._mac_win_flags_set = True
                 self.setMaximumSize(16777215, 16777215)
                 primary = app.primaryScreen()
                 if primary is not None:

@@ -8,6 +8,7 @@ import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
 import { detectNativeRuntime, detectPlatform, studentApi, syncDesktopChrome, tokens } from '../../services/api';
 import { backdropDismissHandlers } from '../../utils/backdropDismiss';
+import { checkDesktopPermissions, PERMISSION_LABELS, requestDesktopPermissions, warmMediaStreams } from '../../utils/permissionPreflight';
 
 function fmtWhen(iso) {
   if (!iso) return 'TBA / Live Slot';
@@ -126,6 +127,9 @@ export default function StudentPortalDashboard() {
   const [launchNotice, setLaunchNotice] = useState('');
 
   const [sysCheck, setSysCheck] = useState({ status: 'idle', detail: '' });
+  const [permState, setPermState] = useState(null);
+  const [permBusy, setPermBusy] = useState(false);
+  const [launchPerms, setLaunchPerms] = useState(null);
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
   const [pwBusy, setPwBusy] = useState(false);
   const [pwFeedback, setPwFeedback] = useState({ type: '', text: '' });
@@ -374,14 +378,53 @@ export default function StudentPortalDashboard() {
     }
   };
 
+  useEffect(() => {
+    if (!isStudentNative || !student?.roll_number) return undefined;
+    let cancelled = false;
+    checkDesktopPermissions({ requireAgent: true, needCamera: true, needMic: false })
+      .then((res) => { if (!cancelled) setPermState(res); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isStudentNative, student?.roll_number]);
+
+  const refreshSlotPermissions = async (slotObj) => {
+    const res = await checkDesktopPermissions({
+      requireAgent: slotObj?.require_agent !== false,
+      needCamera: slotObj?.enable_camera_proctoring !== false,
+      needMic: !!slotObj?.audio_proctoring,
+    });
+    setLaunchPerms(res);
+    return res;
+  };
+
+  const handleGrantPermissions = async (kind = 'all', slotObj = null) => {
+    setPermBusy(true);
+    try {
+      const targetSlot = slotObj || launchModal;
+      const res = await requestDesktopPermissions({
+        kind,
+        requireAgent: targetSlot ? targetSlot.require_agent !== false : true,
+        needCamera: targetSlot ? targetSlot.enable_camera_proctoring !== false : true,
+        needMic: targetSlot ? !!targetSlot.audio_proctoring : true,
+      });
+      setPermState(res);
+      if (launchModal) setLaunchPerms(res);
+      return res;
+    } finally {
+      setPermBusy(false);
+    }
+  };
+
   const runSystemCheck = async () => {
-    setSysCheck({ status: 'checking', detail: 'Checking server connectivity and device readiness…' });
+    setSysCheck({ status: 'checking', detail: 'Checking server connectivity and device permissions…' });
     try {
       const ms = await probeHealthCheck();
-      const hasCam = !!(navigator?.mediaDevices?.getUserMedia);
+      const perms = await checkDesktopPermissions({ requireAgent: true, needCamera: true, needMic: true });
+      setPermState(perms);
+      const camSummary = perms.media?.hasVideoInput ? perms.camera : 'no camera hardware (0-pt exempt)';
       setSysCheck({
-        status: 'ok',
-        detail: `Server reachable (${ms}ms) · OS: ${os.toUpperCase()} · ${isStudentNative ? 'ExamProctor Desktop Active' : 'Web Verification Browser'} · Camera/Mic API: ${hasCam ? 'Ready' : 'Unavailable'}`,
+        status: perms.requiredReady ? 'ok' : 'warn',
+        detail: `Server reachable (${ms}ms) · OS: ${os.toUpperCase()} · ${isStudentNative ? 'ExamProctor Desktop Active' : 'Web Verification Browser'} · Camera: ${camSummary} · Permissions: ${perms.requiredReady ? 'All Required Granted' : `Needs ${perms.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ')}`}`,
       });
     } catch (err) {
       setSysCheck({ status: 'warn', detail: `Connectivity check warning: ${err?.message || 'Server unreachable'}` });
@@ -396,6 +439,35 @@ export default function StudentPortalDashboard() {
     setLaunchNotice('');
     setLaunchBusy(true);
     try {
+      const needCam = launchModal.enable_camera_proctoring !== false;
+      const needMic = !!launchModal.audio_proctoring;
+      const reqAgent = launchModal.require_agent !== false;
+      let perms = await checkDesktopPermissions({ requireAgent: reqAgent, needCamera: needCam, needMic });
+      if (!perms.requiredReady) {
+        perms = await requestDesktopPermissions({
+          kind: 'all',
+          requireAgent: reqAgent,
+          needCamera: needCam,
+          needMic,
+        });
+        setPermState(perms);
+        setLaunchPerms(perms);
+        if (!perms.requiredReady) {
+          const names = perms.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ');
+          setLaunchError(`Please grant required OS permissions before starting (${names}), then click Launch Secure Exam again.`);
+          return;
+        }
+      }
+      if ((needCam && perms.media?.hasVideoInput) || (needMic && perms.media?.hasAudioInput)) {
+        const warm = await warmMediaStreams({
+          video: needCam && perms.media?.hasVideoInput,
+          audio: needMic && perms.media?.hasAudioInput,
+        });
+        if (!warm.ok) {
+          setLaunchError(`Camera/Microphone permission required before locking screen: ${warm.error}`);
+          return;
+        }
+      }
       const res = await studentApi.portalLaunchExam(launchModal.slot_id, entryPw.trim());
       if (typeof window !== 'undefined' && window.ExamProctorShell?.startExamSession) {
         setLaunchNotice('Locking workstation & transitioning into fullscreen exam mode…');
@@ -656,7 +728,14 @@ export default function StudentPortalDashboard() {
             type="button"
             className="stu-pbtn sm primary"
             style={{ marginLeft: 'auto' }}
-            onClick={() => { setLaunchError(''); setEntryPw(''); setShowEntryPw(false); setLaunchModal(item); }}
+            onClick={() => {
+              setLaunchError('');
+              setLaunchPerms(null);
+              setEntryPw('');
+              setShowEntryPw(false);
+              setLaunchModal(item);
+              refreshSlotPermissions(item).catch(() => {});
+            }}
           >
             <Play size={13} /> {item.candidate_status === 'ACTIVE' ? 'Resume Exam' : 'Start Exam'}
           </button>
@@ -814,6 +893,28 @@ export default function StudentPortalDashboard() {
           {/* -------------------- OVERVIEW (Native Desktop App) -------------------- */}
           {portalPage === 'overview' && (
             <div style={{ display: 'grid', gap: 18 }}>
+              {isStudentNative && permState && !permState.requiredReady && (
+                <div className="stu-pcard" style={{ border: '1.5px solid #f59e0b', background: 'rgba(245, 158, 11, 0.08)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                    <div>
+                      <div style={{ fontWeight: 750, fontSize: '.96rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Shield size={16} color="#d97706" /> First-Time Device Permissions Setup
+                      </div>
+                      <div className="stu-portal-muted" style={{ fontSize: '.83rem', marginTop: 3 }}>
+                        Grant OS permissions once before entering an exam so macOS/Windows prompts never appear mid-exam: {permState.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ')}.
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button type="button" className="stu-pbtn sm primary" disabled={permBusy} onClick={() => handleGrantPermissions('all')}>
+                        {permBusy ? 'Checking…' : 'Grant All Permissions'}
+                      </button>
+                      <button type="button" className="stu-pbtn sm ghost" onClick={() => { setPortalPage('syscheck'); runSystemCheck(); }}>
+                        System Check
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="stu-pkpi-grid">
                 <div className="stu-pkpi" onClick={() => { setExamTab('live'); setPortalPage('exams'); }}>
                   <span>Live / Online Now</span>
@@ -989,6 +1090,47 @@ export default function StudentPortalDashboard() {
                 )}
               </div>
 
+              {isStudentNative && (
+                <div className="stu-pcard">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+                    <div>
+                      <h3 style={{ margin: '0 0 4px' }}>OS &amp; Hardware Permissions Pre-Flight</h3>
+                      <div className="stu-portal-muted" style={{ fontSize: '.84rem' }}>Grant all required permissions now so no OS dialog interrupts during the exam.</div>
+                    </div>
+                    <button type="button" className="stu-pbtn sm primary" disabled={permBusy} onClick={() => handleGrantPermissions('all')}>
+                      <ShieldCheck size={14} /> {permBusy ? 'Requesting…' : 'Grant All Permissions'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {(permState?.platform === 'macos'
+                      ? ['accessibility', 'input_monitoring', 'camera', 'microphone']
+                      : ['camera', 'microphone']
+                    ).map((pkey) => {
+                      const status = permState?.[pkey] || 'undetermined';
+                      const noHw = (pkey === 'camera' && permState?.media && !permState.media.hasVideoInput) || (pkey === 'microphone' && permState?.media && !permState.media.hasAudioInput);
+                      const ok = status === 'granted' || noHw;
+                      return (
+                        <div key={pkey} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(148,163,184,0.28)' }}>
+                          <div>
+                            <div style={{ fontWeight: 650, fontSize: '.86rem' }}>{PERMISSION_LABELS[pkey] || pkey}</div>
+                            <div className="stu-portal-muted" style={{ fontSize: '.76rem' }}>
+                              {noHw ? 'No hardware detected (0-pt exempt if camera-less)' : status === 'granted' ? 'Granted and ready' : status === 'denied' ? 'Denied — click to open Settings' : 'Needs pre-exam authorization'}
+                            </div>
+                          </div>
+                          {ok ? (
+                            <span className="stu-tag" style={{ color: '#059669', borderColor: '#a7f3d0', background: '#ecfdf5' }}>Ready</span>
+                          ) : (
+                            <button type="button" className="stu-pbtn sm primary" disabled={permBusy} onClick={() => handleGrantPermissions(pkey)}>
+                              Grant
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="stu-pcard">
                 <h3 style={{ marginTop: 0 }}>Examination Integrity Rules</h3>
                 <ul className="stu-steps-list">
@@ -1117,6 +1259,17 @@ export default function StudentPortalDashboard() {
                 <p className="stu-portal-muted" style={{ fontSize: '.84rem', marginTop: 0 }}>
                   Enter the Exam Entry Password announced by your invigilator to enter fullscreen ExamProctor lockdown mode.
                 </p>
+                {launchPerms && !launchPerms.requiredReady && (
+                  <div className="stu-portal-alert err" style={{ marginBottom: 12, flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <AlertCircle size={16} />
+                      <span>Required OS permissions needed before lockdown: <b>{launchPerms.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ')}</b></span>
+                    </div>
+                    <button type="button" className="stu-pbtn sm primary" disabled={permBusy || launchBusy} onClick={() => handleGrantPermissions('all', launchModal)}>
+                      {permBusy ? 'Checking Permissions…' : 'Grant Required Permissions'}
+                    </button>
+                  </div>
+                )}
                 {launchError && <div className="stu-portal-alert err" style={{ marginBottom: 12 }}><AlertCircle size={16} /><span>{launchError}</span></div>}
                 <form onSubmit={handleLaunchLive}>
                   <label className="stu-portal-field">

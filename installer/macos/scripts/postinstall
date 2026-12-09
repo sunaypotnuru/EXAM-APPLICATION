@@ -13,6 +13,7 @@ PLIST="/Library/LaunchDaemons/com.examproctor.daemon.plist"
 if [ -f "$PLIST" ]; then
   chown root:wheel "$PLIST"
   chmod 644 "$PLIST"
+  launchctl bootout system "$PLIST" 2>/dev/null || true
   launchctl enable system/com.examproctor.daemon 2>/dev/null || true
   launchctl bootstrap system "$PLIST" 2>/dev/null || \
     launchctl load -w "$PLIST" 2>/dev/null || true
@@ -22,6 +23,15 @@ fi
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [ -x "$LSREGISTER" ] && [ -d "/Applications/ExamProctor.app" ]; then
   "$LSREGISTER" -f -R -trusted "/Applications/ExamProctor.app" >/dev/null 2>&1 || true
+fi
+
+# Launch ExamProctor once in the active Aqua desktop session so the student can grant
+# Accessibility, Input Monitoring, Camera & Microphone permissions BEFORE any exam begins.
+if [ -z "${CI:-}" ] && [ -d "/Applications/ExamProctor.app" ] && [ -e "/dev/console" ]; then
+  CONSOLE_UID="$(stat -f "%u" /dev/console 2>/dev/null || echo 0)"
+  if [ "${CONSOLE_UID:-0}" -gt 0 ] && launchctl print "gui/${CONSOLE_UID}" >/dev/null 2>&1; then
+    launchctl asuser "$CONSOLE_UID" open -a "/Applications/ExamProctor.app" >/dev/null 2>&1 || true
+  fi
 fi
 
 exit 0

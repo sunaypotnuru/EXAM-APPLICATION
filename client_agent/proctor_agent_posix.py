@@ -2669,6 +2669,21 @@ def _mac_screen_notch_insets() -> Dict[int, float]:
     return out
 
 
+_MAC_NOTCH_LOCK = threading.Lock()
+_MAC_NOTCH_INSETS_CACHE: Dict[int, float] = {}
+
+
+def update_mac_notch_cache(insets: Optional[Dict[int, float]] = None) -> Dict[int, float]:
+    """Update cached NSScreen safeAreaInsets (call from main GUI thread or pass explicit map)."""
+    fresh = dict(insets) if insets is not None else _mac_screen_notch_insets()
+    if fresh:
+        with _MAC_NOTCH_LOCK:
+            _MAC_NOTCH_INSETS_CACHE.clear()
+            _MAC_NOTCH_INSETS_CACHE.update(fresh)
+    with _MAC_NOTCH_LOCK:
+        return dict(_MAC_NOTCH_INSETS_CACHE)
+
+
 class MacEventTap:
     EVENT_LEFT_MOUSE_DOWN, EVENT_LEFT_MOUSE_UP = 1, 2
     EVENT_RIGHT_MOUSE_DOWN, EVENT_RIGHT_MOUSE_UP = 3, 4
@@ -2701,6 +2716,45 @@ class MacEventTap:
             return False
 
     @staticmethod
+    def request_accessibility_prompt() -> bool:
+        """Trigger native macOS Accessibility prompt via AXIsProcessTrustedWithOptions({Prompt: True})."""
+        if not IS_MAC:
+            return True
+        if MacEventTap.trusted():
+            return True
+        opts = None
+        cf = None
+        try:
+            ax = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            k_prompt = ctypes.c_void_p.in_dll(ax, "kAXTrustedCheckOptionPrompt")
+            k_true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+            cf.CFDictionaryCreate.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.c_long,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+            ]
+            cf.CFDictionaryCreate.restype = ctypes.c_void_p
+            keys = (ctypes.c_void_p * 1)(k_prompt)
+            vals = (ctypes.c_void_p * 1)(k_true)
+            opts = cf.CFDictionaryCreate(None, keys, vals, 1, None, None)
+            ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+            ax.AXIsProcessTrustedWithOptions.restype = ctypes.c_bool
+            return bool(ax.AXIsProcessTrustedWithOptions(opts))
+        except Exception:
+            return MacEventTap.trusted()
+        finally:
+            if opts and cf is not None:
+                try:
+                    cf.CFRelease.argtypes = [ctypes.c_void_p]
+                    cf.CFRelease(opts)
+                except Exception:
+                    pass
+
+    @staticmethod
     def input_monitoring_trusted() -> bool:
         """Check macOS IOHIDCheckAccess(kIOHIDRequestTypeListenEvent=1) so Input Monitoring gaps are detected."""
         if not IS_MAC:
@@ -2726,6 +2780,36 @@ class MacEventTap:
             return bool(iokit.IOHIDRequestAccess(1))
         except (OSError, AttributeError):
             return MacEventTap.input_monitoring_trusted()
+
+    @staticmethod
+    def screen_recording_trusted() -> bool:
+        """Check macOS Screen Recording TCC permission via CGPreflightScreenCaptureAccess."""
+        if not IS_MAC:
+            return True
+        try:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            fn = getattr(cg, "CGPreflightScreenCaptureAccess", None)
+            if fn is None:
+                return True
+            fn.restype = ctypes.c_bool
+            return bool(fn())
+        except Exception:
+            return True
+
+    @staticmethod
+    def request_screen_recording_access() -> bool:
+        """Request macOS Screen Recording TCC access via CGRequestScreenCaptureAccess."""
+        if not IS_MAC:
+            return True
+        try:
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            fn = getattr(cg, "CGRequestScreenCaptureAccess", None)
+            if fn is None:
+                return MacEventTap.screen_recording_trusted()
+            fn.restype = ctypes.c_bool
+            return bool(fn())
+        except Exception:
+            return MacEventTap.screen_recording_trusted()
 
     def run(self, running, on_ready=None) -> str:
         """Blocks in the CFRunLoop until stop(). Returns '' on a clean stop or an error string."""
@@ -2772,31 +2856,14 @@ class MacEventTap:
         cg_gfx.CGEventSetLocation.argtypes = [ctypes.c_void_p, _CGPoint]
         cg_gfx.CGWarpMouseCursorPosition.restype = ctypes.c_int32
         cg_gfx.CGWarpMouseCursorPosition.argtypes = [_CGPoint]
-        try:
-            cg_gfx.CGSetLocalEventsSuppressionInterval.restype = ctypes.c_int32
-            cg_gfx.CGSetLocalEventsSuppressionInterval.argtypes = [ctypes.c_double]
-            cg_gfx.CGSetLocalEventsSuppressionInterval(0.0)
-        except Exception:
-            pass
 
         disp_cache: Dict[str, Any] = {"ts": 0.0, "rects": []}
-        notch_cache: Dict[int, float] = _mac_screen_notch_insets()
-        notch_lock = threading.Lock()
+        if threading.current_thread() is threading.main_thread() and not _MAC_NOTCH_INSETS_CACHE:
+            update_mac_notch_cache()
+        notch_cache: Dict[int, float] = _MAC_NOTCH_INSETS_CACHE
+        notch_lock = _MAC_NOTCH_LOCK
         fg_cache: Dict[str, Any] = {"ts": 0.0, "val": False}
         warp_cache: Dict[str, float] = {"ts": 0.0}
-
-        def _refresh_notch_cache_bg() -> None:
-            while running() and not os.environ.get("PYTEST_CURRENT_TEST"):
-                time.sleep(5.0)
-                if not running():
-                    break
-                try:
-                    fresh_insets = _mac_screen_notch_insets()
-                    with notch_lock:
-                        notch_cache.clear()
-                        notch_cache.update(fresh_insets)
-                except Exception:
-                    pass
 
         # Pre-resolve ObjC NSEvent runtime outside HID tap_cb so EVENT_SYSTEM_DEFINED never allocates CFUNCTYPEs on the callback thread.
         _sysdef_objc = None
@@ -3076,7 +3143,8 @@ class MacEventTap:
                     code = int(cg.CGEventGetIntegerValueField(event, keycode_field))
                     is_repeat = bool(cg.CGEventGetIntegerValueField(event, autorepeat_field))
                     flags = int(cg.CGEventGetFlags(event))
-                    res = mac_key_policy(code, flags, _cached_browser_fg(time.monotonic()), _event_char(event))
+                    ch_val = _event_char(event) if (flags & (MAC_CMD | MAC_CTRL | MAC_OPT | MAC_FN)) else ""
+                    res = mac_key_policy(code, flags, _cached_browser_fg(time.monotonic()), ch_val)
                     if res:
                         swallowed_keycodes.add(code)
                         if not is_repeat:
@@ -3155,7 +3223,6 @@ class MacEventTap:
             self._loop = loop
         cf.CFRunLoopAddSource(loop, source, modes)
         cg.CGEventTapEnable(self._tap, True)
-        threading.Thread(target=_refresh_notch_cache_bg, daemon=True, name="mac-notch-cache").start()
         self.ok = True
         if on_ready:
             on_ready()

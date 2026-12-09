@@ -2795,6 +2795,38 @@ class Watchdog:
                 time.sleep(wait_s)
 
     @staticmethod
+    def get_windows_media_consent(device_kind: str = "webcam") -> str:
+        """Read Windows HKCU ConsentStore Value ('granted', 'denied', or 'undetermined')."""
+        if not IS_WINDOWS:
+            return "granted"
+        subkey = "microphone" if "mic" in (device_kind or "").lower() else "webcam"
+        try:
+            import winreg
+            path = f"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{subkey}"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, "Value")
+                low = str(val or "").strip().lower()
+                if low == "allow":
+                    return "granted"
+                if low == "deny":
+                    return "denied"
+        except Exception:
+            pass
+        return "undetermined"
+
+    @staticmethod
+    def open_windows_privacy_settings(device_kind: str = "webcam") -> bool:
+        """Open the Windows Privacy Settings page for webcam or microphone."""
+        if not IS_WINDOWS:
+            return False
+        uri = "ms-settings:privacy-microphone" if "mic" in (device_kind or "").lower() else "ms-settings:privacy-webcam"
+        try:
+            os.startfile(uri)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
     def _is_webcam_in_use_by_browser() -> bool:
         """Check Windows ConsentStore to see if browser getUserMedia already holds the webcam."""
         if not IS_WINDOWS:

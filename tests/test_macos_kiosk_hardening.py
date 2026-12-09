@@ -498,3 +498,66 @@ def test_supabase_and_gateway_hardening(tmp_path, client, fac, monkeypatch):
     assert client.post("/api/student/files/delete", headers=shdr, json={"file_path": "main.py"}).status_code == 423
     assert client.post("/api/student/files/rename", headers=shdr, json={"old_path": "main.py", "new_path": "x.py"}).status_code == 423
 
+
+def test_apple_silicon_m1_m4_entitlements_signing_and_permission_preflight():
+    # 1. Apple Silicon Hardened Runtime entitlements & separate WebEngine entitlement plist
+    for rel in (
+        "installer/macos/entitlements.plist",
+        "installer/macos/entitlements-faculty.plist",
+        "installer/macos/entitlements-webengine.plist",
+    ):
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        assert "com.apple.security.cs.allow-jit" in txt
+        assert "com.apple.security.cs.disable-executable-page-protection" in txt
+
+    # 2. build_macos_installer.sh compliance checks
+    sh_src = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
+    assert "NSScreenCaptureUsageDescription" in sh_src
+    assert "NSSupportsAutomaticGraphicsSwitching" in sh_src
+    assert "LSArchitecturePriority" in sh_src
+    assert "entitlements-webengine.plist" in sh_src
+    assert "PY_ARCH=" in sh_src
+    # Signature verification runs AFTER --self-check
+    assert sh_src.index("--self-check") < sh_src.index('verify_signed_app "$APP_STAGE"')
+
+    pre_src = (ROOT / "installer" / "macos" / "scripts" / "preinstall").read_text(encoding="utf-8")
+    assert "launchctl list com.examproctor.daemon" in pre_src
+    post_src = (ROOT / "installer" / "macos" / "scripts" / "postinstall").read_text(encoding="utf-8")
+    assert "launchctl asuser" in post_src
+
+    # 3. web_shell.py M1-M4 & Permission Preflight bridge
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert "if not ns_view.value:" in ws_src
+    assert "ns_view.value else None" in ws_src
+    assert "_sync_mac_notch_margin" in ws_src
+    assert "_mac_win_flags_set" in ws_src
+    assert "--disable-gpu-rasterization" in ws_src
+    assert "def checkPermissions" in ws_src
+    assert "def requestPermission" in ws_src
+    assert "checkPermissions: async function" in ws_src
+    assert "requestPermission: async function" in ws_src
+
+    # 4. proctor_agent_posix.py M1-M4 safety & TCC prompts
+    px_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    assert "AXIsProcessTrustedWithOptions" in px_src
+    assert "CGPreflightScreenCaptureAccess" in px_src
+    assert "CGRequestScreenCaptureAccess" in px_src
+    assert "CGSetLocalEventsSuppressionInterval" not in px_src
+    assert "update_mac_notch_cache" in px_src
+    assert "_event_char(event) if (flags & (MAC_CMD | MAC_CTRL | MAC_OPT | MAC_FN))" in px_src
+
+    # 5. Windows ConsentStore helper & Frontend permission preflight gating
+    import proctor_agent as pa
+    assert callable(getattr(pa.Watchdog, "get_windows_media_consent", None))
+    assert pa.Watchdog.get_windows_media_consent("webcam") in ("granted", "denied", "undetermined")
+
+    preflight_js = (ROOT / "frontend" / "src" / "utils" / "permissionPreflight.js").read_text(encoding="utf-8")
+    assert "checkDesktopPermissions" in preflight_js
+    assert "warmMediaStreams" in preflight_js
+    dash_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
+    assert "OS &amp; Hardware Permissions Pre-Flight" in dash_src
+    assert "checkDesktopPermissions" in dash_src
+    brief_src = (ROOT / "frontend" / "src" / "components" / "Student" / "PreExamBriefing.jsx").read_text(encoding="utf-8")
+    assert "checkDesktopPermissions" in brief_src
+
+

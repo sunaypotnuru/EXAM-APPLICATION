@@ -7,6 +7,7 @@ import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
 import { studentApi, detectNativeRuntime, detectPlatform, detectVirtualMachine, PLATFORM_META, syncDesktopChrome } from '../../services/api';
 import { voiceAnnouncer } from '../../services/voice';
+import { checkDesktopPermissions, PERMISSION_LABELS, requestDesktopPermissions, warmMediaStreams } from '../../utils/permissionPreflight';
 
 const AGENT_BLURB = {
   windows: 'ExamProctor runs silently with its embedded Chromium shell, locks system shortcuts (Alt+Tab, WinKey, TaskMgr), terminates prohibited apps, and covers secondary displays.',
@@ -52,12 +53,25 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
   const [launchNotice, setLaunchNotice] = useState('');
   const [showInstructions, setShowInstructions] = useState(true);
   const [error, setError] = useState('');
+  const [permStatus, setPermStatus] = useState(null);
+  const [permBusy, setPermBusy] = useState(false);
   const slot = state.slot || {};
   const needAgent = !!slot.require_agent;
   const detected = detectPlatform();
   const { isStudentNative } = detectNativeRuntime();
   const unsupportedDevice = detected === 'unsupported';
   const [os, setOs] = useState(unsupportedDevice ? 'windows' : detected);
+  const needCam = slot.enable_camera_proctoring !== false;
+  const needMic = !!slot.audio_proctoring;
+
+  useEffect(() => {
+    if (!isStudentNative) return undefined;
+    let cancelled = false;
+    checkDesktopPermissions({ requireAgent: needAgent, needCamera: needCam, needMic })
+      .then((res) => { if (!cancelled) setPermStatus(res); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isStudentNative, needAgent, needCam, needMic]);
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('uai_theme');
@@ -139,6 +153,25 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
           Promise.resolve(requestFs.call(el)).catch(() => {}),
           new Promise((resolve) => setTimeout(resolve, 1500)),
         ]);
+      }
+      if (isStudentNative) {
+        let perms = await checkDesktopPermissions({ requireAgent: needAgent, needCamera: needCam, needMic });
+        if (!perms.requiredReady) {
+          perms = await requestDesktopPermissions({ kind: 'all', requireAgent: needAgent, needCamera: needCam, needMic });
+          setPermStatus(perms);
+          if (!perms.requiredReady) {
+            throw new Error(`Please grant required OS permissions first: ${perms.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ')}`);
+          }
+        }
+        if ((needCam && perms.media?.hasVideoInput) || (needMic && perms.media?.hasAudioInput)) {
+          const warm = await warmMediaStreams({
+            video: needCam && perms.media?.hasVideoInput,
+            audio: needMic && perms.media?.hasAudioInput,
+          });
+          if (!warm.ok) {
+            throw new Error(`Camera/Microphone permission is required before starting: ${warm.error}`);
+          }
+        }
       }
       voiceAnnouncer.unlockAudio();
       const st = await studentApi.start(detectVirtualMachine());
@@ -228,6 +261,29 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
             {isStudentNative && (
               <div className="stu-muted" style={{ fontSize: '.78rem', marginTop: 6 }}>
                 Fullscreen lockdown, background application protection, and multi-monitor isolation are active inside this ExamProctor window.
+                {permStatus && !permStatus.requiredReady && (
+                  <div style={{ marginTop: 8, padding: '8px 10px', borderRadius: 8, background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <span style={{ color: isDark ? '#fbbf24' : '#b45309', fontWeight: 600 }}>
+                      Permissions needed before start: {permStatus.requiredMissing.map((k) => PERMISSION_LABELS[k] || k).join(', ')}
+                    </span>
+                    <button
+                      type="button"
+                      className="stu-btn sm stu-btn-primary"
+                      disabled={permBusy}
+                      onClick={async () => {
+                        setPermBusy(true);
+                        try {
+                          const updated = await requestDesktopPermissions({ kind: 'all', requireAgent: needAgent, needCamera: needCam, needMic });
+                          setPermStatus(updated);
+                        } finally {
+                          setPermBusy(false);
+                        }
+                      }}
+                    >
+                      {permBusy ? 'Requesting…' : 'Grant Permissions'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
             {unsupportedDevice && (
