@@ -128,7 +128,12 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
     try {
       const el = document.documentElement;
       const requestFs = el.requestFullscreen || el.webkitRequestFullscreen;
-      if (!document.fullscreenElement && requestFs) {
+      const isMacNativeShell =
+        typeof window !== 'undefined' &&
+        window.ExamProctorShell?.isNative &&
+        typeof navigator !== 'undefined' &&
+        /Mac/i.test(navigator.userAgent || '');
+      if (!isMacNativeShell && !document.fullscreenElement && requestFs) {
         // Never let a browser that stalls the fullscreen promise block the exam start; the lockdown overlay re-requests it.
         await Promise.race([
           Promise.resolve(requestFs.call(el)).catch(() => {}),

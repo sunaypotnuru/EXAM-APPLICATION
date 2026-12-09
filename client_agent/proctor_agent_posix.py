@@ -1036,7 +1036,16 @@ def count_displays() -> int:
                 cg.CGGetActiveDisplayList.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
                 cg.CGGetActiveDisplayList.restype = ctypes.c_int32
                 if cg.CGGetActiveDisplayList(16, buf, ctypes.byref(n)) == 0 and int(n.value) > 0:
-                    return max(1, int(n.value))
+                    cnt = int(n.value)
+                    if cnt == 1 and hasattr(cg, "CGDisplayIsInMirrorSet"):
+                        try:
+                            cg.CGDisplayIsInMirrorSet.argtypes = [ctypes.c_uint32]
+                            cg.CGDisplayIsInMirrorSet.restype = ctypes.c_uint32
+                            if int(cg.CGDisplayIsInMirrorSet(buf[0])):
+                                return 2
+                        except Exception:
+                            pass
+                    return max(1, cnt)
             cg.CGGetOnlineDisplayList.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
             if cg.CGGetOnlineDisplayList(16, buf, ctypes.byref(n)) == 0:
                 return max(1, int(n.value))
@@ -1425,6 +1434,9 @@ def detect_hosts_tampering(server_host: str = "") -> str:
                 return f"/etc/hosts overrides exam server '{sh}' -> {ip_tok}"
             if "localhost" in names and ip_tok not in ("127.0.0.1", "::1", "0.0.0.0"):
                 return f"/etc/hosts overrides localhost -> {ip_tok}"
+            infra_hit = next((nm for nm in sorted(names) if "examproctor" in nm or "supabase" in nm), "")
+            if infra_hit:
+                return f"/etc/hosts overrides infrastructure host '{infra_hit}' -> {ip_tok}"
             susp = names & ai_domains
             if susp and ip_tok not in ("127.0.0.1", "::1", "0.0.0.0"):
                 return f"/etc/hosts overrides {sorted(susp)[0]} -> {ip_tok}"
@@ -1438,6 +1450,8 @@ def removable_mounts() -> Set[str]:
     if IS_MAC:
         try:
             for name in os.listdir("/Volumes"):
+                if name.startswith("."):
+                    continue
                 p = os.path.join("/Volumes", name)
                 if not os.path.islink(p):  # the boot volume is a symlink to /
                     found.add(p)
@@ -2421,10 +2435,11 @@ def _mac_bluetooth_power_get() -> Optional[int]:
 
 
 def _mac_bluetooth_power_set(power: int) -> bool:
-    """Set macOS Bluetooth radio power state (1=on, 0=off) via IOBluetooth."""
+    """Set macOS Bluetooth radio power state (1=on, 0=off) via IOBluetooth with state verification."""
     if not IS_MAC:
         return False
     val = 1 if power else 0
+    invoked = False
     try:
         iob = ctypes.CDLL("/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth")
         fn = getattr(iob, "IOBluetoothPreferenceSetControllerPowerState", None)
@@ -2432,12 +2447,46 @@ def _mac_bluetooth_power_set(power: int) -> bool:
             fn.argtypes = [ctypes.c_int]
             fn.restype = None
             fn(ctypes.c_int(val))
-            return True
+            invoked = True
     except Exception:
         pass
+    if invoked and not os.environ.get("PYTEST_CURRENT_TEST"):
+        time.sleep(0.15)
+        cur = _mac_bluetooth_power_get()
+        if cur is None or cur == val:
+            return True
+    elif invoked:
+        return True
+    if _have("blueutil"):
+        rc_b, _ = _run(["blueutil", "-p", str(val)], as_user=True)
+        if rc_b == 0:
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                time.sleep(0.1)
+                cur = _mac_bluetooth_power_get()
+                if cur is None or cur == val:
+                    return True
+            else:
+                return True
     if _euid() == 0:
         rc, _ = _run(["defaults", "write", "/Library/Preferences/com.apple.Bluetooth", "ControllerPowerState", "-int", str(val)])
         return rc == 0
+    return False
+
+
+def _mac_force_builtin_audio_output() -> bool:
+    """When BT radio must remain on for wireless keyboard/mouse, route audio output to built-in speakers."""
+    if not IS_MAC:
+        return False
+    if _have("SwitchAudioSource"):
+        rc_a, out_a = _run(["SwitchAudioSource", "-a", "-t", "output"], as_user=True)
+        if rc_a == 0 and out_a:
+            for line in out_a.splitlines():
+                cand = line.strip()
+                low = cand.lower()
+                if "speaker" in low or "built-in" in low or low.startswith(("macbook", "imac", "mac mini", "mac studio")):
+                    rc_s, _ = _run(["SwitchAudioSource", "-t", "output", "-s", cand], as_user=True)
+                    if rc_s == 0:
+                        return True
     return False
 
 
@@ -3452,6 +3501,8 @@ def _make_watchdog_class():
                         self._mac_bt_had_hid = bool(bt_info.get("has_bt_hid", False))
                 except Exception:
                     pass
+            if (IS_MAC or IS_LINUX) and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+                self._is_sanitized = False
 
         # ---- plumbing ------------------------------------------------------------------
         def is_browser_foreground(self) -> bool:
@@ -4437,6 +4488,8 @@ def _make_watchdog_class():
                     if bad_devs:
                         if not getattr(self, "_mac_bt_had_hid", False) and not info.get("has_bt_hid"):
                             _mac_bluetooth_power_set(0)
+                        elif info.get("bt_audio_devices"):
+                            _mac_force_builtin_audio_output()
                         dev_str = ", ".join(bad_devs[:3])
                         if dev_str not in seen_bt or (now - seen_bt[dev_str]) >= 300.0:
                             seen_bt[dev_str] = now
@@ -4520,14 +4573,93 @@ def _make_watchdog_class():
             with self._dock_op_lock:
                 self._dock_lock_impl()
 
+        def _persist_lock_backups(self) -> None:
+            """Persist pre-exam Dock, volume, and Bluetooth recovery state to disk BEFORE mutating host prefs."""
+            state_dir = self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam")
+            try:
+                os.makedirs(state_dir, exist_ok=True)
+                dock_file = os.path.join(state_dir, "dock_state.json")
+                if os.path.isfile(dock_file):
+                    try:
+                        with open(dock_file, encoding="utf-8") as efh:
+                            existing_dock = json.load(efh)
+                        if isinstance(existing_dock, dict) and existing_dock:
+                            self._dock_saved = existing_dock
+                    except (OSError, ValueError):
+                        with open(dock_file, "w", encoding="utf-8") as fh:
+                            json.dump(self._dock_saved, fh)
+                else:
+                    with open(dock_file, "w", encoding="utf-8") as fh:
+                        json.dump(self._dock_saved, fh)
+                vol_file = os.path.join(state_dir, "volume_state.json")
+                if self._pos_vol is not None and not os.path.exists(vol_file):
+                    with open(vol_file, "w", encoding="utf-8") as vfh:
+                        json.dump({"level": float(self._pos_vol[0]), "muted": bool(self._pos_vol[1])}, vfh)
+                if IS_MAC and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    bt_file = os.path.join(state_dir, "bt_state.json")
+                    if not os.path.exists(bt_file) and self._mac_bt_orig is not None:
+                        with open(bt_file, "w", encoding="utf-8") as bfh:
+                            json.dump({"controller_power": int(self._mac_bt_orig), "had_bt_hid": bool(self._mac_bt_had_hid)}, bfh)
+            except OSError:
+                pass
+
         def _dock_lock_impl(self) -> None:
             if not getattr(self, "running", True) or getattr(self, "_posix_stopped", False):
                 return
             if IS_MAC:
-                # 1. Dock autohide, Mission Control, spaces auto-swoosh, hot corners
+                # Step 1: Read all original macOS preferences BEFORE writing anything.
                 for k in self._DOCK_KEYS:
                     rc, val = _run(["defaults", "read", "com.apple.dock", k], as_user=True)
                     self._dock_saved[f"dock:{k}"] = val if rc == 0 else None
+                for dom in self._TRACKPAD_DOMAINS:
+                    for k in self._TRACKPAD_INT_KEYS:
+                        rc, val = _run(["defaults", "read", dom, k], as_user=True)
+                        self._dock_saved[f"{dom}:{k}"] = val if rc == 0 else None
+                        rc_h, val_h = _run(["defaults", "-currentHost", "read", dom, k], as_user=True)
+                        self._dock_saved[f"currenthost:{dom}:{k}"] = val_h if rc_h == 0 else None
+                for mdom in self._MOUSE_DOMAINS:
+                    for mk in self._MOUSE_INT_KEYS:
+                        rc, val = _run(["defaults", "read", mdom, mk], as_user=True)
+                        self._dock_saved[f"{mdom}:{mk}"] = val if rc == 0 else None
+                        rc_h, val_h = _run(["defaults", "-currentHost", "read", mdom, mk], as_user=True)
+                        self._dock_saved[f"currenthost:{mdom}:{mk}"] = val_h if rc_h == 0 else None
+                for gkey in ("AppleEnableSwipeNavigateWithScrolls", "AppleEnableMouseSwipeNavigateWithScrolls"):
+                    rc, val = _run(["defaults", "read", "-g", gkey], as_user=True)
+                    self._dock_saved[f"global:{gkey}"] = val if rc == 0 else None
+                    rc_gh, val_gh = _run(["defaults", "-currentHost", "read", "-g", gkey], as_user=True)
+                    self._dock_saved[f"currenthost_global:{gkey}"] = val_gh if rc_gh == 0 else None
+                for ckey in ("AppleEnableSwipeNavigateWithScrolls", "AppleEnableMouseSwipeNavigateWithScrolls"):
+                    rc_c, val_c = _run(["defaults", "read", "in.universalai.examproctor", ckey], as_user=True)
+                    self._dock_saved[f"examproctor:{ckey}"] = val_c if rc_c == 0 else None
+                for wmk in self._WM_LOCK_KEYS:
+                    rc_sm, val_sm = _run(["defaults", "read", "com.apple.WindowManager", wmk], as_user=True)
+                    self._dock_saved[f"wm:{wmk}"] = val_sm if rc_sm == 0 else None
+                for hkey in ("AppleFnUsageType", "AppleDictationAutoEnable"):
+                    rc_ht, val_ht = _run(["defaults", "read", "com.apple.HIToolbox", hkey], as_user=True)
+                    self._dock_saved[f"hitoolbox:{hkey}"] = val_ht if rc_ht == 0 else None
+
+                sym_plist_obj = None
+                sym_changed = False
+                try:
+                    import plistlib
+                    rc_exp, xml_out = _run(["defaults", "export", "com.apple.symbolichotkeys", "-"], as_user=True)
+                    if rc_exp == 0 and xml_out and "<plist" in xml_out:
+                        self._dock_saved["symhotkeys:xml"] = xml_out
+                        sym_plist_obj = plistlib.loads(xml_out.encode("utf-8"))
+                    else:
+                        self._dock_saved["symhotkeys:xml"] = None
+                        sym_plist_obj = {"AppleSymbolicHotKeys": {}}
+                except Exception:
+                    sym_plist_obj = None
+
+                # Step 2: Write dock_state.json / volume_state.json / bt_state.json BEFORE mutating prefs!
+                self._persist_lock_backups()
+                if not getattr(self, "running", True) or getattr(self, "_posix_stopped", False):
+                    _apply_posix_dock_restore(self._dock_saved)
+                    self._dock_saved = {}
+                    return
+
+                # Step 3: Apply lockdown defaults now that crash-recovery backups are safely on disk.
                 _run(["defaults", "write", "com.apple.dock", "autohide", "-bool", "true"], as_user=True)
                 _run(["defaults", "write", "com.apple.dock", "autohide-delay", "-float", "1000"], as_user=True)
                 _run(["defaults", "write", "com.apple.dock", "mcx-expose-disabled", "-bool", "true"], as_user=True)
@@ -4539,89 +4671,64 @@ def _make_watchdog_class():
                 for k in self._DOCK_KEYS[8:]:
                     _run(["defaults", "write", "com.apple.dock", k, "-int", "0"], as_user=True)
 
-                # 2. Multitouch trackpad & Magic Mouse gestures in both default AND -currentHost domains (Ventura/Sonoma/Sequoia)
                 for dom in self._TRACKPAD_DOMAINS:
                     for k in self._TRACKPAD_INT_KEYS:
-                        rc, val = _run(["defaults", "read", dom, k], as_user=True)
-                        self._dock_saved[f"{dom}:{k}"] = val if rc == 0 else None
                         _run(["defaults", "write", dom, k, "-int", "0"], as_user=True)
-                        rc_h, val_h = _run(["defaults", "-currentHost", "read", dom, k], as_user=True)
-                        self._dock_saved[f"currenthost:{dom}:{k}"] = val_h if rc_h == 0 else None
                         _run(["defaults", "-currentHost", "write", dom, k, "-int", "0"], as_user=True)
                 for mdom in self._MOUSE_DOMAINS:
                     for mk in self._MOUSE_INT_KEYS:
-                        rc, val = _run(["defaults", "read", mdom, mk], as_user=True)
-                        self._dock_saved[f"{mdom}:{mk}"] = val if rc == 0 else None
                         _run(["defaults", "write", mdom, mk, "-int", "0"], as_user=True)
-                        rc_h, val_h = _run(["defaults", "-currentHost", "read", mdom, mk], as_user=True)
-                        self._dock_saved[f"currenthost:{mdom}:{mk}"] = val_h if rc_h == 0 else None
                         _run(["defaults", "-currentHost", "write", mdom, mk, "-int", "0"], as_user=True)
 
-                # 3. Global & ExamProctor swipe history navigation + Stage Manager / Sequoia Window Tiling / Click Desktop
                 for gkey in ("AppleEnableSwipeNavigateWithScrolls", "AppleEnableMouseSwipeNavigateWithScrolls"):
-                    rc, val = _run(["defaults", "read", "-g", gkey], as_user=True)
-                    self._dock_saved[f"global:{gkey}"] = val if rc == 0 else None
                     _run(["defaults", "write", "-g", gkey, "-bool", "false"], as_user=True)
-                    rc_gh, val_gh = _run(["defaults", "-currentHost", "read", "-g", gkey], as_user=True)
-                    self._dock_saved[f"currenthost_global:{gkey}"] = val_gh if rc_gh == 0 else None
                     _run(["defaults", "-currentHost", "write", "-g", gkey, "-bool", "false"], as_user=True)
                 for ckey in ("AppleEnableSwipeNavigateWithScrolls", "AppleEnableMouseSwipeNavigateWithScrolls"):
-                    rc_c, val_c = _run(["defaults", "read", "in.universalai.examproctor", ckey], as_user=True)
-                    self._dock_saved[f"examproctor:{ckey}"] = val_c if rc_c == 0 else None
                     _run(["defaults", "write", "in.universalai.examproctor", ckey, "-bool", "false"], as_user=True)
 
                 for wmk in self._WM_LOCK_KEYS:
-                    rc_sm, val_sm = _run(["defaults", "read", "com.apple.WindowManager", wmk], as_user=True)
-                    self._dock_saved[f"wm:{wmk}"] = val_sm if rc_sm == 0 else None
                     _run(["defaults", "write", "com.apple.WindowManager", wmk, "-bool", "false"], as_user=True)
 
-                # Disable Globe/Fn key emoji/input-source/dictation trigger in HIToolbox
                 for hkey, htype, hval in (("AppleFnUsageType", "-int", "0"), ("AppleDictationAutoEnable", "-bool", "false")):
-                    rc_ht, val_ht = _run(["defaults", "read", "com.apple.HIToolbox", hkey], as_user=True)
-                    self._dock_saved[f"hitoolbox:{hkey}"] = val_ht if rc_ht == 0 else None
                     _run(["defaults", "write", "com.apple.HIToolbox", hkey, htype, hval], as_user=True)
 
-                # 4. Losslessly backup and disable Spaces/Mission Control keyboard/gesture symbolic hotkeys
-                try:
-                    import plistlib, tempfile
-                    rc_exp, xml_out = _run(["defaults", "export", "com.apple.symbolichotkeys", "-"], as_user=True)
-                    if rc_exp == 0 and xml_out and "<plist" in xml_out:
-                        self._dock_saved["symhotkeys:xml"] = xml_out
-                        plist_obj = plistlib.loads(xml_out.encode("utf-8"))
-                    else:
-                        self._dock_saved["symhotkeys:xml"] = None
-                        plist_obj = {"AppleSymbolicHotKeys": {}}
-                    hotkeys = plist_obj.get("AppleSymbolicHotKeys")
-                    if not isinstance(hotkeys, dict):
-                        hotkeys = {}
-                        plist_obj["AppleSymbolicHotKeys"] = hotkeys
-                    changed = False
-                    for kid in self._MAC_SPACES_SYMBOLIC_HOTKEY_IDS:
-                        entry = hotkeys.get(kid)
-                        if isinstance(entry, dict):
-                            if entry.get("enabled", True):
-                                entry["enabled"] = False
-                                changed = True
-                        elif entry is None:
-                            # On clean macOS installs uncustomized shortcuts are absent (which macOS treats as enabled)
-                            hotkeys[kid] = {"enabled": False}
-                            changed = True
-                    if changed:
-                        tmp_dir = "/tmp" if os.path.isdir("/tmp") else None
-                        with tempfile.NamedTemporaryFile(suffix=".plist", dir=tmp_dir, delete=False) as tf:
-                            tf.write(plistlib.dumps(plist_obj))
-                            tmp_plist = tf.name
-                        try:
-                            # World-readable 0644 so sudo-wrapped user defaults import succeeds even when euid == 0
-                            os.chmod(tmp_plist, 0o644)
-                            _run(["defaults", "import", "com.apple.symbolichotkeys", tmp_plist], as_user=True)
-                        finally:
+                if sym_plist_obj is not None:
+                    try:
+                        import plistlib, tempfile
+                        hotkeys = sym_plist_obj.get("AppleSymbolicHotKeys")
+                        if not isinstance(hotkeys, dict):
+                            hotkeys = {}
+                            sym_plist_obj["AppleSymbolicHotKeys"] = hotkeys
+                        for kid in self._MAC_SPACES_SYMBOLIC_HOTKEY_IDS:
+                            entry = hotkeys.get(kid)
+                            if isinstance(entry, dict):
+                                if entry.get("enabled", True):
+                                    entry["enabled"] = False
+                                    sym_changed = True
+                            elif entry is None:
+                                hotkeys[kid] = {"enabled": False}
+                                sym_changed = True
+                        if sym_changed:
+                            tmp_dir = "/tmp" if os.path.isdir("/tmp") else None
+                            with tempfile.NamedTemporaryFile(suffix=".plist", dir=tmp_dir, delete=False) as tf:
+                                tf.write(plistlib.dumps(sym_plist_obj))
+                                tmp_plist = tf.name
                             try:
-                                os.unlink(tmp_plist)
-                            except OSError:
-                                pass
-                except Exception:
-                    pass
+                                os.chmod(tmp_plist, 0o644)
+                                _run(["defaults", "import", "com.apple.symbolichotkeys", tmp_plist], as_user=True)
+                            finally:
+                                try:
+                                    os.unlink(tmp_plist)
+                                except OSError:
+                                    pass
+                    except Exception:
+                        pass
+
+                if IS_MAC and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    if not self._mac_bt_had_hid and _mac_bluetooth_power_get() == 1:
+                        _mac_bluetooth_power_set(0)
+                    elif self._mac_bt_had_hid:
+                        _mac_force_builtin_audio_output()
 
                 _mac_reload_trackpad_and_dock()
             elif IS_LINUX:
@@ -4738,35 +4845,8 @@ def _make_watchdog_class():
                 self._dock_saved = {}
                 return
 
-            state_dir = self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam")
-            try:
-                os.makedirs(state_dir, exist_ok=True)
-                dock_file = os.path.join(state_dir, "dock_state.json")
-                if os.path.isfile(dock_file):
-                    try:
-                        with open(dock_file, encoding="utf-8") as efh:
-                            existing_dock = json.load(efh)
-                        if isinstance(existing_dock, dict) and existing_dock:
-                            self._dock_saved = existing_dock
-                    except (OSError, ValueError):
-                        with open(dock_file, "w", encoding="utf-8") as fh:
-                            json.dump(self._dock_saved, fh)
-                else:
-                    with open(dock_file, "w", encoding="utf-8") as fh:
-                        json.dump(self._dock_saved, fh)
-                vol_file = os.path.join(state_dir, "volume_state.json")
-                if self._pos_vol is not None and not os.path.exists(vol_file):
-                    with open(vol_file, "w", encoding="utf-8") as vfh:
-                        json.dump({"level": float(self._pos_vol[0]), "muted": bool(self._pos_vol[1])}, vfh)
-                if IS_MAC and not os.environ.get("PYTEST_CURRENT_TEST"):
-                    bt_file = os.path.join(state_dir, "bt_state.json")
-                    if not os.path.exists(bt_file) and self._mac_bt_orig is not None:
-                        with open(bt_file, "w", encoding="utf-8") as bfh:
-                            json.dump({"controller_power": int(self._mac_bt_orig), "had_bt_hid": bool(self._mac_bt_had_hid)}, bfh)
-                    if not self._mac_bt_had_hid and _mac_bluetooth_power_get() == 1:
-                        _mac_bluetooth_power_set(0)
-            except OSError:
-                pass
+            if not IS_MAC:
+                self._persist_lock_backups()
 
         def _dock_restore(self) -> None:
             if not IS_MAC and not IS_LINUX:
@@ -4789,11 +4869,25 @@ def _make_watchdog_class():
                     except OSError:
                         pass
 
+        def _startup_preclean(self) -> None:
+            try:
+                preclean_posix()
+            except Exception:
+                pass
+            try:
+                self._scan_and_kill_processes()
+            except Exception:
+                self._is_sanitized = True
+
         # ---- lifecycle -----------------------------------------------------------------------------
         def start(self) -> None:
             if os.environ.get("PYTEST_CURRENT_TEST"):
                 self._dock_lock()
             else:
+                if not os.environ.get("UAI_MOCK_ENV"):
+                    pre_th = threading.Thread(target=self._startup_preclean, daemon=True, name="posix-startup-preclean")
+                    self._worker_threads.append(pre_th)
+                    pre_th.start()
                 # Apply Dock/Trackpad plist lock in background so MacEventTap + fast foreground guard arm immediately
                 dock_th = threading.Thread(target=self._dock_lock, daemon=True, name="posix-dock-lock")
                 self._worker_threads.append(dock_th)
@@ -5203,12 +5297,12 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                             ],
                             as_user=True,
                         )
-                        rc_bu = 0
+                        rc_bu = 1
                         if _have("blueutil"):
                             rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
                         bt_restored = (rc_bt == 0 or rc_bu == 0)
                     else:
-                        _mac_bluetooth_power_set(1)
+                        bt_restored = bool(_mac_bluetooth_power_set(1))
                 if bt_restored:
                     os.unlink(bt_file)
                 else:
@@ -5218,7 +5312,7 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
 
         dock_file = os.path.join(state_dir, "dock_state.json")
         if not os.path.isfile(dock_file):
-            return True
+            return ok
         try:
             with open(dock_file, encoding="utf-8") as fh:
                 saved = json.load(fh)

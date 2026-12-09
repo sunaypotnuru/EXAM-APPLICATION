@@ -659,6 +659,23 @@ export default function StudentApp() {
     enabled: !!state && !revoked,
     onMessage: handleWsMessage,
   });
+  const [offlineTick, setOfflineTick] = useState({ key: '', secs: 0 });
+  const activeOfflineKey = state?.status === 'ACTIVE' && !connected && !revoked
+    ? `${state.slot?.id || ''}|${state.roll_number || ''}`
+    : '';
+  const offlineSeconds = activeOfflineKey && offlineTick.key === activeOfflineKey ? offlineTick.secs : 0;
+
+  useEffect(() => {
+    if (!activeOfflineKey) return undefined;
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      setOfflineTick({
+        key: activeOfflineKey,
+        secs: Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeOfflineKey]);
 
   // Re-sync latest state from server on reconnect after offline jitter
   const prevConnectedRef = useRef(false);
@@ -999,6 +1016,30 @@ export default function StudentApp() {
 
   return (
     <>
+      {!connected && offlineSeconds >= 4 && state?.status === 'ACTIVE' && !revoked && (
+        <div
+          role="status"
+          style={{
+            position: 'fixed',
+            top: 10,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9100,
+            background: '#451a03',
+            color: '#fef3c7',
+            border: '1.5px solid #f59e0b',
+            borderRadius: 10,
+            padding: '8px 14px',
+            fontSize: '.82rem',
+            fontWeight: 600,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+            maxWidth: 640,
+            textAlign: 'center',
+          }}
+        >
+          Server connection lost ({offlineSeconds}s) — reconnecting automatically… If unreachable for 2 minutes, ExamProctor will safely restore your workstation.
+        </div>
+      )}
       {(broadcastToast || activeWarning || (!state?.is_locked && anomalyAlerts.length > 0)) && (
         <div
           style={{

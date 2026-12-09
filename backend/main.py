@@ -1485,7 +1485,12 @@ def student_bootstrap_login(req: BootstrapLoginReq, request: Request):
 
 @app.get("/api/student/state")
 def student_state(ctx: StudentCtx = Depends(student_auth)):
-    return _student_payload(ctx.slot, ctx.cand)
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
+    fresh_cand = (
+        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
+        or ctx.cand
+    )
+    return _student_payload(fresh_slot, fresh_cand)
 
 
 @app.post("/api/student/start")
@@ -1611,8 +1616,18 @@ def student_save(req: SaveFiles, ctx: StudentCtx = Depends(student_auth)):
 
 @app.post("/api/student/files/delete")
 def student_delete(req: PathReq, ctx: StudentCtx = Depends(student_auth)):
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
+    fresh_cand = (
+        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
+        or ctx.cand
+    )
+    ctx.slot = fresh_slot
+    ctx.cand = fresh_cand
     if ctx.cand["status"] == "SUBMITTED":
         raise HTTPException(403, "Examination has already been submitted and sealed.")
+    if ctx.cand["status"] != "ACTIVE":
+        raise HTTPException(403, "Start the exam first.")
+    service.assert_can_work(ctx.slot, ctx.cand, "delete files")
     try:
         service.delete_draft(ctx.slot, ctx.cand, req.file_path)
     except ValueError as exc:
@@ -1622,8 +1637,18 @@ def student_delete(req: PathReq, ctx: StudentCtx = Depends(student_auth)):
 
 @app.post("/api/student/files/rename")
 def student_rename(req: RenameReq, ctx: StudentCtx = Depends(student_auth)):
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
+    fresh_cand = (
+        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
+        or ctx.cand
+    )
+    ctx.slot = fresh_slot
+    ctx.cand = fresh_cand
     if ctx.cand["status"] == "SUBMITTED":
         raise HTTPException(403, "Examination has already been submitted and sealed.")
+    if ctx.cand["status"] != "ACTIVE":
+        raise HTTPException(403, "Start the exam first.")
+    service.assert_can_work(ctx.slot, ctx.cand, "rename files")
     from security import validate_upload_file
 
     try:
@@ -3735,10 +3760,10 @@ async def ws_student(websocket: WebSocket):
             elif msg.get("type") == "hb" and time.time() - last_state > 15:
                 last_state = time.time()
                 slot = await run_in_threadpool(
-                    service.get_slot, slot_id, True
+                    service.get_slot, slot_id, False
                 )  # may hit the database: keep it off the event loop
                 cand = await run_in_threadpool(
-                    service.get_candidate, slot_id, roll, False
+                    service.get_candidate, slot_id, roll, True
                 )
                 if (
                     cand

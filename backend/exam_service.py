@@ -7718,12 +7718,11 @@ th{{background:#f1f5f9;}}
             "logo_url": logo_url,
         }
 
-        for k, v in updates.items():
-            repo.upsert(
-                "system_settings",
-                {"key": k, "value": v, "updated_at": now},
-                on_conflict="key",
-            )
+        repo.upsert(
+            "system_settings",
+            [{"key": k, "value": v, "updated_at": now} for k, v in updates.items()],
+            on_conflict="key",
+        )
 
         with self._branding_lock:
             self._branding_cache = (time.time(), dict(updates))

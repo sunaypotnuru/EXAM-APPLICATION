@@ -142,18 +142,10 @@ def get_peer_pid_uid(conn: socket.socket) -> Tuple[int, int]:
         # SOL_LOCAL = 0, LOCAL_PEERPID = 0x002 on Darwin
         pid_bytes = conn.getsockopt(0, 0x002, 4)
         pid = struct.unpack("i", pid_bytes)[0]
-        uid = -1
-        if hasattr(os, "getpeereid"):
-            try:
-                uid, _ = os.getpeereid(conn.fileno())
-            except Exception:
-                uid = -1
-        else:
-            try:
-                # fallback: posix `getpeereid` equivalent via sockopt if unavailable
-                uid = os.stat("/dev/console").st_uid
-            except Exception:
-                uid = -1
+        try:
+            uid = os.stat("/dev/console").st_uid
+        except Exception:
+            uid = -1
         return int(pid), int(uid)
     return 0, -1
 
@@ -365,8 +357,18 @@ class PosixRecoveryCoordinator:
 
         ok = True
         if op_name == "preclean_services" and IS_MAC:
-            subprocess.run(["launchctl", "stop", "org.chromium.chromoting"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            subprocess.run(["launchctl", "stop", "com.google.chrome_remote_desktop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            for svc_label in (
+                "org.chromium.chromoting",
+                "com.google.chrome_remote_desktop",
+                "com.apple.screensharing",
+                "com.teamviewer.service",
+                "com.teamviewer.teamviewer_service",
+                "com.philandro.anydesk.service",
+                "com.rustdesk.rustdesk",
+            ):
+                subprocess.run(["launchctl", "stop", svc_label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            for app_proc in ("TeamViewer", "TeamViewer_Desktop", "AnyDesk", "RustDesk"):
+                subprocess.run(["pkill", "-x", app_proc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         elif op_name == "restore_all":
             user_state = str(payload.get("user_state_dir") or "")
             c_user = str(payload.get("console_user") or "")

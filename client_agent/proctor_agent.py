@@ -2423,6 +2423,79 @@ class Watchdog:
         self._reported_bt_audio_devs: Dict[str, float] = {}
         self._bt_audit_lock = threading.Lock()
         self._win_bt_radio_was_on: bool = False
+        self._offline_since: Optional[float] = None
+        self._offline_last_probe_ts: float = 0.0
+        self._offline_probe_count: int = 0
+        self._offline_restored: bool = False
+        self._offline_restore_timeout: float = self._get_offline_restore_timeout_sec()
+
+    @staticmethod
+    def _get_offline_restore_timeout_sec() -> float:
+        raw = str(os.environ.get("UAI_OFFLINE_RESTORE_SECONDS", "") or "").strip()
+        if raw:
+            try:
+                return max(1.0, float(raw))
+            except ValueError:
+                pass
+        return 120.0
+
+    def _reset_offline_failsafe(self) -> None:
+        self._offline_since = None
+        self._offline_last_probe_ts = 0.0
+        self._offline_probe_count = 0
+
+    def _handle_offline_heartbeat_failure(self, now_mono: float, error_desc: str = "") -> bool:
+        """Track server-outage elapsed time across probes, guarding against laptop sleep-wake jumps."""
+        if self._offline_since is None:
+            self._offline_since = now_mono
+            self._offline_last_probe_ts = now_mono
+            self._offline_probe_count = 1
+            return False
+        delta = max(0.0, now_mono - self._offline_last_probe_ts)
+        if delta > 25.0:
+            # Workstation was suspended/asleep during the gap; shift start forward so full active probing still runs.
+            self._offline_since += delta
+        self._offline_last_probe_ts = now_mono
+        self._offline_probe_count += 1
+        elapsed = max(0.0, now_mono - self._offline_since)
+        return self._offline_probe_count >= 4 and elapsed >= self._offline_restore_timeout
+
+    def _execute_offline_restore_failsafe(self, elapsed_s: float, error_desc: str = "") -> None:
+        """Release all workstation locks cleanly when server stays unreachable past offline timeout."""
+        self._offline_restored = True
+        self._clean_exit = True
+        self.enforcing = False
+        self._exam_started = False
+        sdir = self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam")
+        try:
+            os.makedirs(sdir, exist_ok=True)
+            audit_file = os.path.join(sdir, "offline_restore_audit.log")
+            with open(audit_file, "a", encoding="utf-8") as afh:
+                afh.write(
+                    f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] AUTO-RESTORE slot={self.slot_id} "
+                    f"roll={self.roll} elapsed={elapsed_s:.1f}s probes={self._offline_probe_count} "
+                    f"reason={error_desc[:200]}\n"
+                )
+        except OSError:
+            pass
+        print(
+            f"[AGENT] Server unreachable for {elapsed_s:.1f}s ({self._offline_probe_count} probes) "
+            "— triggering automatic workstation failsafe restore."
+        )
+        # Skip blocking _flush_final() since the server is unreachable; release OS locks immediately.
+        self.stop()
+        if getattr(self, "_ui_bridge", None) is None:
+            try:
+                import daemon_ipc  # type: ignore
+                daemon_ipc.send_daemon_command({"verb": "RESTORE_ALL"})
+            except Exception:
+                pass
+            if IS_WINDOWS:
+                try:
+                    self._ensure_explorer_running()
+                except Exception:
+                    pass
+        self._terminate_kiosk_browser("server_offline_timeout")
         self._camera_proctoring_enabled: bool = True
         
         # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
@@ -2554,6 +2627,7 @@ class Watchdog:
                     state_dir=self.state_dir,
                 )
                 failures = 0
+                self._reset_offline_failsafe()
                 cmd = resp.get("command")
                 status = str(resp.get("status", "")).upper()
                 slot_status = str(resp.get("slot_status", "")).upper()
@@ -2674,31 +2748,46 @@ class Watchdog:
                     self._terminate_kiosk_browser("server_closed")
                     return
                 if exc.code == 429:
+                    self._reset_offline_failsafe()
                     time.sleep(min(12.0, 2.5 + failures))
                     continue
                 if exc.code == 401:
+                    self._reset_offline_failsafe()
                     print("[AGENT] Server rejected agent key. Verify credentials.")
                     time.sleep(10)
                     continue
+                if exc.code in (400, 403):
+                    self._reset_offline_failsafe()
+                elif exc.code >= 500:
+                    now_mono = time.monotonic()
+                    if self._handle_offline_heartbeat_failure(now_mono, f"HTTP {exc.code}"):
+                        elapsed = max(0.0, now_mono - (self._offline_since or now_mono))
+                        self._execute_offline_restore_failsafe(elapsed, f"HTTP {exc.code}")
+                        return
             except Exception as exc:
                 with self._lock:
                     for ev in reversed(batch):
                         self.events.appendleft(ev)
                 failures += 1
+                now_mono = time.monotonic()
+                if self._handle_offline_heartbeat_failure(now_mono, str(exc)):
+                    elapsed = max(0.0, now_mono - (self._offline_since or now_mono))
+                    self._execute_offline_restore_failsafe(elapsed, str(exc))
+                    return
                 if failures % 6 == 1:
                     with self._lock:
                         q_len = len(self.events)
                     print(f"[AGENT] server unreachable ({exc}); events queued: {q_len}")
 
             # If events remain in backlog after successful transmission, flush rapidly;
-            # otherwise wait up to 5s (woken immediately when report() queues an event).
+            # otherwise wait up to 8s during outages so 120s failsafe always gets >= 4 probes.
             with self._lock:
                 has_pending = bool(self.events)
             idle_wait = 1.0 if getattr(self, "_exam_started", None) is False else 2.5
             wait_s = (
                 0.25
                 if (failures == 0 and has_pending)
-                else (idle_wait if failures == 0 else min(10.0, 2.0 + failures))
+                else (idle_wait if failures == 0 else min(8.0, 2.0 + failures))
             )
             if wake is not None:
                 wake.wait(timeout=wait_s)

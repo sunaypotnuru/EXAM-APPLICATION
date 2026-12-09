@@ -245,3 +245,256 @@ os._exit(0)
         f"STDOUT:{out_file.read_text(encoding='utf-8', errors='replace')[-800:]}\n"
         f"STDERR:{err_file.read_text(encoding='utf-8', errors='replace')[-800:]}"
     )
+
+
+def test_macos_style_mask_borderless_and_no_spaces_fullscreen():
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    appkit_fn = ws_src.split("def _apply_macos_kiosk_appkit")[1].split("def _ensure_mac_kiosk_timer")[0]
+    assert 'objc.sel_registerName(b"setLevel:"), 1000' in appkit_fn
+    assert 'objc.sel_registerName(b"setHasShadow:"), False' in appkit_fn
+    assert 'objc.sel_registerName(b"setStyleMask:"), 0' in appkit_fn
+    assert "self._mac_saved_style_mask & ~0xE" not in appkit_fn
+
+    win_mode_fn = ws_src.split("def _apply_window_mode")[1].split("def _handle_exam_finished")[0]
+    else_part = win_mode_fn.split("\n            else:\n")[1]
+    assert else_part.index("self.setWindowFlags(") < else_part.index("self._apply_macos_kiosk_appkit()")
+
+    fs_req_fn = ws_src.split("def _on_fullscreen_requested")[1].split("def _on_page_title_changed")[0]
+    assert 'if sys.platform == "darwin":' in fs_req_fn
+
+    for combo in ('"Ctrl+Alt+I"', '"Ctrl+Alt+J"', '"Ctrl+Alt+C"'):
+        assert combo in ws_src
+
+    brief_src = (ROOT / "frontend" / "src" / "components" / "Student" / "PreExamBriefing.jsx").read_text(encoding="utf-8")
+    assert "isMacNativeShell" in brief_src
+    assert "!isMacNativeShell && !document.fullscreenElement" in brief_src
+
+
+def test_macos_agent_dock_backup_order_bt_mirror_mounts_hosts_daemon(tmp_path, monkeypatch):
+    # 1. Verify _dock_lock_impl writes dock_state.json BEFORE writing lock defaults
+    monkeypatch.setattr(px, "IS_MAC", True)
+    monkeypatch.setattr(px, "IS_LINUX", False)
+    calls = []
+    state_dir = tmp_path / "uai_state"
+    dock_json_seen_at_first_write = {"exists": None}
+
+    def fake_run(cmd, timeout=5.0, as_user=False):
+        calls.append(list(cmd))
+        if cmd[:2] == ["defaults", "read"] or cmd[:3] == ["defaults", "-currentHost", "read"]:
+            return (0, "1")
+        if cmd[:3] == ["defaults", "export", "com.apple.symbolichotkeys"]:
+            return (0, "<plist><dict><key>AppleSymbolicHotKeys</key><dict/></dict></plist>")
+        if cmd[:2] == ["defaults", "write"] or cmd[:3] == ["defaults", "-currentHost", "write"]:
+            if dock_json_seen_at_first_write["exists"] is None:
+                dock_json_seen_at_first_write["exists"] = (state_dir / "dock_state.json").is_file()
+            return (0, "")
+        return (0, "")
+
+    monkeypatch.setattr(px, "_run", fake_run)
+    monkeypatch.setattr(px, "_mac_reload_trackpad_and_dock", lambda: None)
+    wd = px.make_watchdog("http://127.0.0.1:8000", "slot-1", "ROLL1", "key1", str(state_dir))
+    try:
+        wd._dock_lock_impl()
+        assert dock_json_seen_at_first_write["exists"] is True
+        assert (state_dir / "dock_state.json").is_file()
+    finally:
+        wd.stop()
+
+    # 2. restore_posix_dock_state must NOT discard vol/bt errors when dock_state.json is absent
+    state_dir2 = tmp_path / "uai_state2"
+    state_dir2.mkdir()
+    (state_dir2 / "volume_state.json").write_text("{bad json", encoding="utf-8")
+    assert px.restore_posix_dock_state(str(state_dir2)) is False
+
+    # 3. _mac_bluetooth_power_set falls back to blueutil cleanly
+    monkeypatch.setattr(px.ctypes, "CDLL", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("no iobt")))
+    monkeypatch.setattr(px, "_have", lambda t: t == "blueutil")
+    monkeypatch.setattr(px, "_run", lambda cmd, **_kw: (0, "") if cmd[0] == "blueutil" else (1, ""))
+    assert px._mac_bluetooth_power_set(1) is True
+
+    # 4. Mirror display detection via CGDisplayIsInMirrorSet
+    class _FakeCG:
+        @staticmethod
+        def CGGetActiveDisplayList(max_d, buf_ptr, n_ptr):
+            n_val = px.ctypes.cast(n_ptr, px.ctypes.POINTER(px.ctypes.c_uint32))
+            n_val[0] = 1
+            return 0
+
+        @staticmethod
+        def CGDisplayIsInMirrorSet(did):
+            return 1
+
+    monkeypatch.setattr(px.ctypes, "CDLL", lambda *_a, **_kw: _FakeCG())
+    assert px.count_displays() == 2
+
+    # 5. removable_mounts ignores dot-prefixed entries in /Volumes
+    monkeypatch.setattr(px.os, "listdir", lambda _p: [".timemachine", ".Spotlight-V100", "USBDRIVE"])
+    monkeypatch.setattr(px.os.path, "islink", lambda p: False)
+    mounts = px.removable_mounts()
+    assert not any(".timemachine" in m or ".Spotlight-V100" in m for m in mounts)
+    assert any("USBDRIVE" in m for m in mounts)
+
+    # 6. detect_hosts_tampering catches examproctor / supabase overrides even on loopback
+    with mock.patch("builtins.open", mock.mock_open(read_data="127.0.0.1 xyz.supabase.co\n")):
+        hit = px.detect_hosts_tampering("192.168.1.10")
+        assert "supabase" in hit.lower()
+
+    # 7. posix_daemon.py preclean_services & get_peer_pid_uid cleanup
+    pd_src = (ROOT / "client_agent" / "posix_daemon.py").read_text(encoding="utf-8")
+    assert "hasattr(os, \"getpeereid\")" not in pd_src
+    assert "com.apple.screensharing" in pd_src
+    assert "TeamViewer" in pd_src
+
+
+def test_offline_failsafe_2min_auto_restore_and_sleep_guard(tmp_path, monkeypatch):
+    import proctor_agent as pa
+    import app_main
+
+    monkeypatch.setenv("UAI_OFFLINE_RESTORE_SECONDS", "120")
+    wd = pa.Watchdog("http://127.0.0.1:8000", "slot-off", "ROLL_OFF", "agentkey", str(tmp_path))
+    try:
+        # Probe 1..3 under 120s do NOT trigger failsafe
+        assert wd._handle_offline_heartbeat_failure(1000.0, "Conn refused") is False
+        assert wd._handle_offline_heartbeat_failure(1008.0, "Conn refused") is False
+        assert wd._handle_offline_heartbeat_failure(1016.0, "Conn refused") is False
+        assert wd._offline_probe_count == 3
+
+        # Laptop lid closed / sleep gap (> 25s): 200s sleep gap must NOT falsely satisfy 120s active wait
+        assert wd._handle_offline_heartbeat_failure(1250.0, "Wake timeout") is False
+        # Elapsed active outage was shifted by the sleep gap (still only 16s active)
+        assert (1250.0 - wd._offline_since) < 25.0
+
+        # Active probing continues cleanly up to >= 120s active elapsed
+        wd._offline_last_probe_ts = 1355.0
+        assert wd._handle_offline_heartbeat_failure(1365.0, "HTTP 503") is True
+
+        # Reset restores baseline on any recovered probe
+        wd._reset_offline_failsafe()
+        assert wd._offline_since is None
+        assert wd._offline_probe_count == 0
+
+        # Execute full failsafe teardown without hitting slow network flush
+        flushed = {"called": False}
+        stopped = {"called": False}
+        term_reasons = []
+        monkeypatch.setattr(wd, "_flush_final", lambda: flushed.__setitem__("called", True))
+        monkeypatch.setattr(wd, "stop", lambda: stopped.__setitem__("called", True))
+        monkeypatch.setattr(wd, "_terminate_kiosk_browser", lambda r="finished": term_reasons.append(r))
+        wd._offline_probe_count = 14
+        wd._execute_offline_restore_failsafe(124.2, "HTTP 503")
+        assert flushed["called"] is False
+        assert stopped["called"] is True
+        assert wd._offline_restored is True
+        assert wd._clean_exit is True
+        assert term_reasons == ["server_offline_timeout"]
+        audit_text = (tmp_path / "offline_restore_audit.log").read_text(encoding="utf-8")
+        assert "AUTO-RESTORE" in audit_text
+        assert "ROLL_OFF" in audit_text
+    finally:
+        wd.stop()
+
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert 'reason == "server_offline_timeout"' in ws_src
+    assert "OFFLINE FAILSAFE ACTIVATED" in ws_src
+    app_src = (ROOT / "client_agent" / "app_main.py").read_text(encoding="utf-8")
+    assert "_offline_restored" in app_src
+
+
+def test_supabase_and_gateway_hardening(tmp_path, client, fac, monkeypatch):
+    import database as db_mod
+    import exam_service as es_mod
+
+    # 1. _enrich_rows applies explicit None stored in _fallback_cache and decodes v_candidate_summary JSON
+    sb = db_mod.SupabaseBackend.__new__(db_mod.SupabaseBackend)
+    sb._lock = __import__("threading").RLock()
+    sb._fallback_cache = {
+        "candidates": {"slot1:ROLL1": {"locked_reason": None}},
+        "v_candidate_summary": {},
+    }
+    enriched = sb._enrich_rows(
+        "candidates",
+        [{"slot_id": "slot1", "roll_number": "ROLL1", "locked_reason": "Stale", "mcq_responses": '{"q1": 2}'}],
+    )
+    assert enriched[0]["locked_reason"] is None
+    assert enriched[0]["mcq_responses"] == {"q1": 2}
+
+    view_rows = sb._enrich_rows(
+        "v_candidate_summary",
+        [{"slot_id": "slot1", "roll_number": "ROLL2", "mcq_responses": '{"q2": 1}'}],
+    )
+    assert view_rows[0]["mcq_responses"] == {"q2": 1}
+    assert view_rows[0]["first_snapshot_b64"] == ""
+
+    # 2. delete() raises DatabaseError on HTTP >= 400 instead of silently returning 0
+    sb._missing_tables = set()
+    monkeypatch.setattr(sb, "_params", lambda _w: [("id", "eq.1")])
+    monkeypatch.setattr(
+        sb,
+        "_request",
+        lambda *_a, **_kw: mock.Mock(status_code=403, text="RLS denied"),
+    )
+    with pytest.raises(db_mod.DatabaseError):
+        sb.delete("exam_slots", {"id": "1"})
+
+    # 3. 25 PGRST204 retries are wired in SupabaseBackend
+    db_src = (ROOT / "backend" / "database.py").read_text(encoding="utf-8")
+    assert "for _attempt in range(25):" in db_src
+    assert db_src.count("for attempt in range(25):") >= 3
+
+    # 4. update_branding uses a single batch repo.upsert call
+    upserts = []
+    orig_upsert = es_mod.repo.upsert
+    monkeypatch.setattr(
+        es_mod.repo,
+        "upsert",
+        lambda tbl, rows, on_conflict="": (upserts.append((tbl, rows, on_conflict)) or orig_upsert(tbl, rows, on_conflict=on_conflict)),
+    )
+    es_mod.service.update_branding({"short_name": "UAI"}, {"email": "admin@test", "role": "SUPER_ADMIN"}, "127.0.0.1")
+    brand_upserts = [u for u in upserts if u[0] == "system_settings"]
+    assert len(brand_upserts) == 1
+    assert isinstance(brand_upserts[0][1], list) and len(brand_upserts[0][1]) == 4
+
+    # 5. Locked candidate cannot delete or rename files via API
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAISUPAGW1",
+            "exam_title": "Gateway Hardening Test",
+            "subject_code": "CS302",
+            "subject_name": "Networks",
+            "faculty_in_charge": "Dr. Net",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "require_agent": False,
+            "entry_password": "enter-gw1",
+            "viva_password": "viva-gw1",
+            "finish_password": "finish-gw1",
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    sid = r_slot.json()["slot"]["id"]
+    roll = "UAIGW_S1"
+    assert client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "GW Student", "year": "2nd Year", "password": "pw"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/faculty/slots/{sid}/candidates",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "GW Student"},
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
+    slog = client.post(
+        "/api/student/login",
+        json={"roll_number": roll, "password": "pw", "exam_lab_id": "UAISUPAGW1", "entry_password": "enter-gw1"},
+    )
+    assert slog.status_code == 200
+    shdr = {"Authorization": f"Bearer {slog.json()['token']}"}
+    assert client.post("/api/student/start", headers=shdr, json={"vm_hint": ""}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll}/lock", headers=fac, json={"reason": "test"}).status_code == 200
+
+    assert client.post("/api/student/files/delete", headers=shdr, json={"file_path": "main.py"}).status_code == 423
+    assert client.post("/api/student/files/rename", headers=shdr, json={"old_path": "main.py", "new_path": "x.py"}).status_code == 423
+

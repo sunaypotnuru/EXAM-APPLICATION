@@ -1243,7 +1243,29 @@ def launch_kiosk_shell(
             self._owner.set_window_controls_locked(False)
             self._owner._restore_portal_profile()
             reason = str(payload.get("reason") or "") if isinstance(payload, dict) else ""
-            if reason != "evacuate":
+            if reason == "server_offline_timeout":
+                offline_html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>ExamProctor — Workstation Restored</title>
+<style>
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:24px;box-sizing:border-box}}
+.card{{max-width:560px;width:100%;background:#1e293b;border:1px solid #334155;border-radius:16px;padding:28px 30px;box-shadow:0 20px 50px rgba(0,0,0,.45)}}
+.badge{{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.45);color:#fbbf24;font-size:12px;font-weight:700;margin-bottom:12px}}
+h1{{margin:0 0 10px;font-size:21px;line-height:1.3}}
+p{{margin:0 0 14px;color:#cbd5e1;font-size:14px;line-height:1.55}}
+.actions{{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}}
+a.btn,button.btn{{cursor:pointer;padding:10px 16px;border-radius:10px;font-size:14px;font-weight:600;text-decoration:none;border:1px solid #475569;background:#334155;color:#f8fafc}}
+a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
+</style></head><body><div class="card">
+<div class="badge">OFFLINE FAILSAFE ACTIVATED</div>
+<h1>Exam Server Unreachable (&gt; 2 Minutes)</h1>
+<p>The exam server remained unreachable for over 2 minutes, so ExamProctor has automatically unlocked your screen and restored your workstation controls (Dock, taskbar, trackpad gestures, Bluetooth, and audio).</p>
+<p>All code and answers saved before the outage remain safely stored on the server. Please notify your invigilator or click Reconnect once the network is restored.</p>
+<div class="actions">
+<a class="btn primary" href="{origin}/">Reconnect to Portal</a>
+<button class="btn" onclick="window.close()">Close Window</button>
+</div></div></body></html>"""
+                self._owner._view.setHtml(offline_html, QUrl(f"{origin}/"))
+            elif reason != "evacuate":
                 self._owner._view.load(QUrl(f"{origin}/"))
             self.exitExamCompleted.emit(req_id, _json.dumps(payload if isinstance(payload, dict) else {"ok": True}))
 
@@ -1724,6 +1746,9 @@ def launch_kiosk_shell(
                 "Ctrl+Shift+I",
                 "Ctrl+Shift+J",
                 "Ctrl+Shift+C",
+                "Ctrl+Alt+I",
+                "Ctrl+Alt+J",
+                "Ctrl+Alt+C",
                 "Ctrl+Shift+W",
                 "Ctrl+Shift+T",
                 "Ctrl+Shift+N",
@@ -1992,7 +2017,17 @@ def launch_kiosk_shell(
                         req.reject()
                     except Exception:
                         pass
-                self.showFullScreen()
+                if sys.platform == "darwin":
+                    if self.isFullScreen() or self.isMinimized():
+                        self.showNormal()
+                    primary = app.primaryScreen()
+                    if primary is not None:
+                        geom = primary.geometry()
+                        self.setGeometry(geom)
+                        self.move(geom.topLeft())
+                    self._apply_macos_kiosk_appkit()
+                else:
+                    self.showFullScreen()
                 self.activateWindow()
                 self.raise_()
                 return
@@ -2417,14 +2452,16 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
                 if self._kiosk_locked:
                     # Sit strictly above macOS Menu Bar (24) & Dock (20), block Spaces/FullScreen/Cycle
-                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 25)
+                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
+                    msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
                     msg_set_ul(
                         ns_win,
                         objc.sel_registerName(b"setCollectionBehavior:"),
                         (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
                     )
-                    # Strip Closable (1<<1) | Miniaturizable (1<<2) | Resizable (1<<3)
-                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), self._mac_saved_style_mask & ~0xE)
+                    # NSWindowStyleMaskBorderless = 0: strip Titled (1<<0), Closable (1<<1),
+                    # Miniaturizable (1<<2), and Resizable (1<<3) so no traffic lights or title frame exist.
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
                     sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
                     sel_hidden = objc.sel_registerName(b"setHidden:")
                     sel_enabled = objc.sel_registerName(b"setEnabled:")
@@ -2435,16 +2472,40 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                             msg_set_bool(btn, sel_enabled, False)
                 else:
                     msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
+                    msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
                     msg_set_ul(
                         ns_win,
                         objc.sel_registerName(b"setCollectionBehavior:"),
                         int(getattr(self, "_mac_saved_collection_behavior", 0) or 0),
                     )
-                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), int(self._mac_saved_style_mask))
+                    saved_mask = int(getattr(self, "_mac_saved_style_mask", 0) or 0)
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), saved_mask)
+                    if saved_mask & 0x1:
+                        sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
+                        sel_hidden = objc.sel_registerName(b"setHidden:")
+                        sel_enabled = objc.sel_registerName(b"setEnabled:")
+                        for btn_idx in (0, 1, 2):
+                            btn = msg_ptr_ul(ns_win, sel_std_btn, btn_idx)
+                            if btn:
+                                msg_set_bool(btn, sel_hidden, False)
+                                msg_set_bool(btn, sel_enabled, True)
             except Exception as exc:
                 _LOG.warning("macOS AppKit kiosk setup warning: %s", exc)
 
         _apply_macos_capture_protection = _apply_macos_kiosk_appkit
+
+        def _reassert_mac_kiosk_now(self) -> None:
+            if sys.platform != "darwin" or not self._kiosk_locked:
+                return
+            if self.isMinimized() or self.isFullScreen():
+                self.showNormal()
+            self._apply_macos_kiosk_appkit()
+            primary = app.primaryScreen()
+            if primary is not None:
+                geom = primary.geometry()
+                if self.geometry() != geom:
+                    self.setGeometry(geom)
+                    self.move(geom.topLeft())
 
         def _ensure_mac_kiosk_timer(self) -> None:
             if sys.platform != "darwin":
@@ -2457,14 +2518,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     if not self._kiosk_locked:
                         t.stop()
                         return
-                    if self.isMinimized() or self.isFullScreen():
-                        self.showNormal()
-                    primary = app.primaryScreen()
-                    if primary is not None:
-                        geom = primary.geometry()
-                        if self.geometry() != geom:
-                            self.setGeometry(geom)
-                    self._apply_macos_kiosk_appkit()
+                    self._reassert_mac_kiosk_now()
                 t.timeout.connect(_reassert)
                 self._mac_kiosk_timer = t
             if self._kiosk_locked:
@@ -2502,14 +2556,14 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     # instead of showFullScreen() Spaces mode (which reveals menu bar + Minimize on top hover).
                     self.showNormal()
                     self.show()
+                    self._apply_macos_kiosk_appkit()
                     if primary is not None:
                         geom = primary.geometry()
                         self.setMinimumSize(geom.size())
                         self.setMaximumSize(geom.size())
                         self.setGeometry(geom)
                         self.move(geom.topLeft())
-                    self._apply_macos_kiosk_appkit()
-                    QTimer.singleShot(150, self._apply_macos_kiosk_appkit)
+                    QTimer.singleShot(150, self._reassert_mac_kiosk_now)
                     self._ensure_mac_kiosk_timer()
                 else:
                     if primary is not None:
@@ -2523,7 +2577,6 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             else:
                 _set_windows_awake_state(False)
                 self._ensure_mac_kiosk_timer()
-                self._apply_macos_kiosk_appkit()
                 if getattr(self, "_size_grip", None) is not None:
                     self._size_grip.setVisible(True)
                 self._titlebar.setVisible(True)

@@ -708,8 +708,8 @@ def create_in_app_exam_controller(default_server_url: str):
             return True
         if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") == "1":
             return True
-        # Require server/watchdog confirmation that exam either never left briefing or was submitted/completed/unlocked
-        if getattr(wd, "_clean_exit", False):
+        # Require server/watchdog confirmation that exam either never left briefing, timed out offline, or was submitted/completed/unlocked
+        if getattr(wd, "_clean_exit", False) or getattr(wd, "_offline_restored", False):
             return True
         if getattr(wd, "_is_paused", False):
             return False
@@ -747,8 +747,8 @@ def create_in_app_exam_controller(default_server_url: str):
             except Exception as exc:
                 if os.environ.get("EXAMPROCTOR_DEV_NO_DAEMON") != "1":
                     _LOG.warning("RESTORE_ALL during in-app unlock (%s): %s", reason, exc)
-            _ensure_explorer_running(wait_before_spawn_s=1.8)
-        return {"ok": True}
+            _ensure_explorer_running(wait_before_spawn_s=0.8 if reason == "server_offline_timeout" else 1.8)
+        return {"ok": True, "reason": reason}
 
     def _enter_exam(ticket_or_uri: str, hook_bridge: Any = None) -> Dict[str, Any]:
         import proctor_agent as pa  # type: ignore

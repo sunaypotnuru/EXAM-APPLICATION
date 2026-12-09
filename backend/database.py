@@ -443,8 +443,13 @@ class SupabaseBackend:
                     break
             if matched_cache:
                 for k, v in matched_cache.items():
-                    if v is not None:
-                        r[k] = v
+                    r[k] = v
+            for jcol in JSON_COLUMNS:
+                if isinstance(r.get(jcol), str):
+                    try:
+                        r[jcol] = json.loads(r[jcol])
+                    except Exception:
+                        pass
             if table == "faculty_users":
                 r.setdefault("designation", "Assistant Professor")
             if table in ("exam_slots", "v_slot_overview"):
@@ -461,29 +466,18 @@ class SupabaseBackend:
                 r.setdefault("negative_factor", 0.25)
                 r.setdefault("results_published", False)
                 r.setdefault("results_published_by", "")
-                if isinstance(r.get("assigned_invigilators"), str):
-                    try:
-                        r["assigned_invigilators"] = json.loads(
-                            r["assigned_invigilators"]
-                        )
-                    except Exception:
-                        r["assigned_invigilators"] = []
-            elif table == "candidates":
+                if not isinstance(r.get("assigned_invigilators"), list):
+                    r["assigned_invigilators"] = []
+            elif table in ("candidates", "v_candidate_summary"):
                 r.setdefault("first_snapshot_b64", "")
                 r.setdefault("latest_snapshot_b64", "")
                 r.setdefault("mcq_responses", {})
-                if isinstance(r.get("mcq_responses"), str):
-                    try:
-                        r["mcq_responses"] = json.loads(r["mcq_responses"])
-                    except Exception:
-                        r["mcq_responses"] = {}
+                if not isinstance(r.get("mcq_responses"), dict):
+                    r["mcq_responses"] = {}
             elif table == "question_sets":
                 r.setdefault("questions", [])
-                if isinstance(r.get("questions"), str):
-                    try:
-                        r["questions"] = json.loads(r["questions"])
-                    except Exception:
-                        r["questions"] = []
+                if not isinstance(r.get("questions"), list):
+                    r["questions"] = []
             elif table == "system_settings":
                 r.setdefault("value", "")
         return rows
@@ -550,7 +544,14 @@ class SupabaseBackend:
                 return resp
             except (httpx.TransportError, httpx.TimeoutException) as exc:
                 last_exc = exc
-                time.sleep(0.25 * (attempt + 1) ** 2)
+                has_on_conflict = any(
+                    isinstance(p, (tuple, list)) and len(p) >= 1 and p[0] == "on_conflict"
+                    for p in (kw.get("params") or [])
+                )
+                if method == "POST" and not has_on_conflict and isinstance(exc, httpx.ReadTimeout):
+                    raise DatabaseError(f"Supabase POST read timeout (non-idempotent request aborted): {exc}") from exc
+                if attempt < 3:
+                    time.sleep(0.25 * (attempt + 1) ** 2)
         raise DatabaseError(f"Supabase unreachable: {last_exc}")
 
     # ---- API ----------------------------------------------------------------
@@ -631,7 +632,7 @@ class SupabaseBackend:
                 page_params.append(("offset", str(curr_offset)))
 
             resp = None
-            for _attempt in range(6):
+            for _attempt in range(25):
                 safe_columns = "*" if not col_list else ",".join(col_list)
                 params = [("select", safe_columns)] + page_params
                 resp = self._request("GET", clean_table, params=params)
@@ -810,7 +811,7 @@ class SupabaseBackend:
             for k in r.keys():
                 _check_ident(k)
 
-        for attempt in range(5):
+        for attempt in range(25):
             resp = self._request(
                 "POST",
                 clean_table,
@@ -928,7 +929,7 @@ class SupabaseBackend:
             item = {k: v for k, v in item.items() if k not in known_missing}
             curr_data.append(item)
 
-        for attempt in range(5):
+        for attempt in range(25):
             chunk = self._uniform(curr_data)
             resp = self._request(
                 "POST",
@@ -1040,6 +1041,12 @@ class SupabaseBackend:
                 target_ids.extend(self._fallback_keys(clean_table, rec_probe))
         elif base_rec:
             target_ids = self._fallback_keys(clean_table, base_rec)
+        if not target_ids:
+            with self._lock:
+                tbl_cache = self._fallback_cache.get(clean_table, {})
+                for rid, rec in tbl_cache.items():
+                    if self._matches_where(rec, where):
+                        target_ids.append(rid)
 
         missing_vals = {
             k: v
@@ -1074,7 +1081,7 @@ class SupabaseBackend:
             return self.select(clean_table, where=where)
 
         dynamic_missing = dict(missing_vals)
-        for attempt in range(5):
+        for attempt in range(25):
             resp = self._request(
                 "PATCH",
                 clean_table,
@@ -1195,6 +1202,10 @@ class SupabaseBackend:
                 self._fallback_dirty = True
                 self._save_fallback(force=True)
             return self._evict_fallback_where(clean_table, where)
+        if resp.status_code >= 400:
+            raise DatabaseError(
+                f"Supabase DELETE {clean_table} failed [{resp.status_code}]: {resp.text[:400]}"
+            )
         try:
             rows = resp.json()
             if isinstance(rows, list):

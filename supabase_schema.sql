@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS public.exam_slots (
 CREATE INDEX IF NOT EXISTS idx_exam_slots_status ON public.exam_slots(status);
 CREATE INDEX IF NOT EXISTS idx_exam_slots_lab_id ON public.exam_slots(exam_lab_id);
 CREATE INDEX IF NOT EXISTS idx_exam_slots_faculty ON public.exam_slots(faculty_email);
+CREATE INDEX IF NOT EXISTS idx_exam_slots_faculty_status ON public.exam_slots(faculty_email, status);
 
 -- -----------------------------------------------------------------------------
 -- Question paper sets (one row per slot x set)
@@ -184,6 +185,7 @@ CREATE INDEX IF NOT EXISTS idx_candidates_slot ON public.candidates(slot_id);
 CREATE INDEX IF NOT EXISTS idx_candidates_roll ON public.candidates(roll_number);
 CREATE INDEX IF NOT EXISTS idx_candidates_status ON public.candidates(status);
 CREATE INDEX IF NOT EXISTS idx_candidates_slot_roll ON public.candidates(slot_id, roll_number);
+CREATE INDEX IF NOT EXISTS idx_candidates_slot_status ON public.candidates(slot_id, status);
 
 -- -----------------------------------------------------------------------------
 -- Live workspace drafts (autosaved)
