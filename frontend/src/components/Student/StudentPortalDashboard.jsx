@@ -1133,7 +1133,7 @@ export default function StudentPortalDashboard() {
                         ? `${transcriptModal.result.final_marks}${transcriptModal.result?.max_score ? ` / ${transcriptModal.result.max_score}` : ''}`
                         : '—'}
                     </strong>
-                    <small>{transcriptModal.result?.percentage != null ? `${transcriptModal.result.percentage}%` : 'Evaluated'}</small>
+                    <small>{transcriptModal.result?.percentage != null ? `${transcriptModal.result.percentage}%` : (transcriptModal.result?.final_marks != null ? 'Manual Scale' : 'Evaluated')}</small>
                   </div>
                   <div className="stu-pkpi" style={{ cursor: 'default' }}>
                     <span>Grade / Status</span>
@@ -1143,7 +1143,7 @@ export default function StudentPortalDashboard() {
                   <div className="stu-pkpi" style={{ cursor: 'default' }}>
                     <span>Auto / Faculty</span>
                     <strong>
-                      {transcriptModal.result?.auto_score != null ? transcriptModal.result.auto_score : '—'}
+                      {transcriptModal.result?.auto_score != null ? transcriptModal.result.auto_score : (transcriptModal.result?.faculty_marks != null ? 'Manual Only' : 'Not Run')}
                       {' / '}
                       {transcriptModal.result?.faculty_marks != null ? transcriptModal.result.faculty_marks : '—'}
                     </strong>
@@ -1181,6 +1181,45 @@ export default function StudentPortalDashboard() {
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+
+                {Array.isArray(transcriptModal.result?.mcq_breakdown) && transcriptModal.result.mcq_breakdown.length > 0 && (
+                  <div style={{ overflowX: 'auto', marginBottom: 14 }}>
+                    <div style={{ fontWeight: 700, fontSize: '.85rem', marginBottom: 6 }}>Submitted MCQ Responses</div>
+                    <table className="stu-ptable">
+                      <thead>
+                        <tr><th>#</th><th>Question</th><th>Selected</th><th>Key</th><th>Marks</th></tr>
+                      </thead>
+                      <tbody>
+                        {transcriptModal.result.mcq_breakdown.map((q) => (
+                          <tr key={q.question_id}>
+                            <td>Q{q.index}</td>
+                            <td>{q.prompt}</td>
+                            <td className="mono">{q.selected_option}</td>
+                            <td className="mono">{q.correct_option}</td>
+                            <td><b style={{ color: q.is_correct ? '#059669' : '#dc2626' }}>{q.score} / {q.max_score}</b></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {Array.isArray(transcriptModal.result?.submitted_files) && transcriptModal.result.submitted_files.length > 0 && (
+                  <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
+                    <div style={{ fontWeight: 700, fontSize: '.85rem' }}>Submitted Student Code ({transcriptModal.result.submitted_files.length} file{transcriptModal.result.submitted_files.length === 1 ? '' : 's'})</div>
+                    {transcriptModal.result.submitted_files.map((sf) => (
+                      <div key={sf.file_path} style={{ border: '1px solid rgba(148,163,184,0.35)', borderRadius: 8, overflow: 'hidden' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', fontSize: '.78rem', background: 'rgba(148,163,184,0.12)', fontWeight: 600 }}>
+                          <span className="mono">{sf.file_path}</span>
+                          <span className="stu-portal-muted">{sf.size_bytes} bytes</span>
+                        </div>
+                        <pre className="mono" style={{ margin: 0, padding: 10, fontSize: '.76rem', overflowX: 'auto', maxHeight: 220, background: '#0f172a', color: '#f8fafc', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                          {sf.content}
+                        </pre>
+                      </div>
+                    ))}
                   </div>
                 )}
 

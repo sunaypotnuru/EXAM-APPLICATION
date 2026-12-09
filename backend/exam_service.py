@@ -17,7 +17,9 @@ All business rules live here (the HTTP layer in main.py stays thin):
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import logging
 import math
@@ -27,6 +29,7 @@ import secrets
 import threading
 import time
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -4063,10 +4066,49 @@ class ExamService:
         qs_rows = repo.select(
             "question_sets", {"id": f"{slot['id']}:{cand.get('assigned_set') or 'SET_A'}"}, limit=1
         )
-        qs_max = float((qs_rows[0] or {}).get("total_marks") or 0) if qs_rows else 0.0
+        qs = qs_rows[0] if qs_rows else {}
+        exam_type = str(slot.get("exam_type") or "LAB").upper()
+        eval_obj = (sub.get("evaluation") or {}) if sub else {}
+        if isinstance(eval_obj, str):
+            try:
+                eval_obj = json.loads(eval_obj)
+            except Exception:
+                eval_obj = {}
+
+        qs_max = float(qs.get("total_marks") or 0) if qs else 0.0
+        if qs_max <= 0 and qs:
+            if exam_type == "MCQ":
+                qs_max = sum(
+                    float(q.get("points") if q.get("points") is not None else (q.get("marks") or 1))
+                    for q in (qs.get("questions") or [])
+                )
+            else:
+                qs_max = sum(
+                    float(tc.get("marks") or tc.get("points") or tc.get("weight") or 0)
+                    for tc in (qs.get("test_cases") or [])
+                )
+        if qs_max <= 0 and eval_obj.get("max_score"):
+            try:
+                qs_max = float(eval_obj.get("max_score") or 0)
+            except (TypeError, ValueError):
+                qs_max = 0.0
 
         auto_score = sub.get("score") if sub else None
-        max_score = sub.get("max_score") if (sub and sub.get("max_score") is not None) else (qs_max if qs_max > 0 else None)
+        if auto_score is None and eval_obj.get("score") is not None:
+            auto_score = eval_obj.get("score")
+        raw_sub_max = sub.get("max_score") if sub else None
+        max_score = (
+            raw_sub_max
+            if (raw_sub_max is not None and float(raw_sub_max or 0) > 0)
+            else (qs_max if qs_max > 0 else None)
+        )
+        if (
+            exam_type != "MCQ"
+            and max_score is None
+            and not (eval_obj.get("results") or [])
+            and (auto_score is None or float(auto_score or 0) == 0.0)
+        ):
+            auto_score = None
         faculty_marks = sub.get("faculty_marks") if sub else None
         final_marks = faculty_marks if faculty_marks is not None else auto_score
 
@@ -4075,15 +4117,20 @@ class ExamService:
             pct = round((float(final_marks) / float(max_score)) * 100.0, 2)
 
         cand_status = str(cand.get("status") or "REGISTERED")
-        eval_obj = (sub.get("evaluation") or {}) if sub else {}
-        if isinstance(eval_obj, str):
+
+        meta_obj = (sub.get("metadata_json") or {}) if sub else {}
+        if isinstance(meta_obj, str):
             try:
-                eval_obj = json.loads(eval_obj)
+                meta_obj = json.loads(meta_obj)
             except Exception:
-                eval_obj = {}
+                meta_obj = {}
+        sha_map = meta_obj.get("file_sha256") if isinstance(meta_obj.get("file_sha256"), dict) else {}
+        timing_meta = meta_obj.get("timing") if isinstance(meta_obj.get("timing"), dict) else {}
 
         breakdown: List[Dict[str, Any]] = []
-        exam_type = str(slot.get("exam_type") or "LAB").upper()
+        mcq_breakdown: List[Dict[str, Any]] = []
+        submitted_files: List[Dict[str, Any]] = []
+
         if exam_type == "MCQ":
             for sec in eval_obj.get("sections") or []:
                 breakdown.append({
@@ -4093,6 +4140,64 @@ class ExamService:
                     "correct": int(sec.get("correct") or 0),
                     "score": float(sec.get("score") or 0),
                     "max_score": float(sec.get("max_score") or 0),
+                })
+            l1_mcq: Dict[str, Any] = {}
+            if sub and isinstance(sub.get("layer1_preview"), str) and sub["layer1_preview"].strip().startswith("{"):
+                try:
+                    l1_mcq = json.loads(sub["layer1_preview"])
+                except Exception:
+                    l1_mcq = {}
+            stu_resp = l1_mcq.get("mcq_responses") or cand.get("mcq_responses") or {}
+            if isinstance(stu_resp, str):
+                try:
+                    stu_resp = json.loads(stu_resp)
+                except Exception:
+                    stu_resp = {}
+            neg_enabled = bool(slot.get("negative_marking", False))
+            neg_factor = float(slot.get("negative_factor") or 0.25)
+            for idx, q in enumerate(qs.get("questions") or [], start=1):
+                qid = str(q.get("id") or f"q{idx}")
+                raw_ans = stu_resp.get(qid)
+                if isinstance(raw_ans, dict):
+                    sel_val = raw_ans.get("selected")
+                    if sel_val is None:
+                        sel_val = raw_ans.get("selected_options")
+                    if sel_val is None:
+                        sel_val = raw_ans.get("selected_option")
+                else:
+                    sel_val = raw_ans
+                if isinstance(sel_val, list):
+                    sel_str = ",".join(str(x).strip().upper() for x in sel_val if str(x).strip())
+                else:
+                    sel_str = str(sel_val or "").strip().upper()
+                corr_raw = q.get("correct_options") or q.get("correct_option") or ""
+                if isinstance(corr_raw, list):
+                    corr_str = ",".join(str(x).strip().upper() for x in corr_raw if str(x).strip())
+                else:
+                    corr_str = str(corr_raw).strip().upper()
+                q_pts = float(q.get("points") if q.get("points") is not None else (q.get("marks") or 1))
+                sel_set = {x.strip() for x in sel_str.split(",") if x.strip()}
+                corr_set = {x.strip() for x in corr_str.split(",") if x.strip()}
+                is_corr = bool(sel_set and sel_set == corr_set)
+                if is_corr:
+                    earned = q_pts
+                elif sel_set and len(corr_set) > 1 and sel_set.issubset(corr_set):
+                    is_corr = True
+                    earned = round(q_pts * (len(sel_set) / max(1, len(corr_set))), 2)
+                elif sel_set and neg_enabled:
+                    q_neg = q.get("negative_points")
+                    earned = -float(q_neg if q_neg is not None else round(q_pts * neg_factor, 2))
+                else:
+                    earned = 0.0
+                mcq_breakdown.append({
+                    "index": idx,
+                    "question_id": qid,
+                    "prompt": str(q.get("question") or q.get("title") or f"Question {idx}")[:240],
+                    "selected_option": sel_str or "—",
+                    "correct_option": corr_str or "—",
+                    "is_correct": is_corr,
+                    "score": round(earned, 2),
+                    "max_score": q_pts,
                 })
         else:
             hidden_idx = 0
@@ -4113,7 +4218,61 @@ class ExamService:
                     "max_score": pts,
                 })
 
+            raw_files: List[Dict[str, Any]] = []
+            if sub and sub.get("layer2_zip_b64"):
+                try:
+                    raw_files = self._extract_archive_files(sub["layer2_zip_b64"])
+                except Exception:
+                    raw_files = []
+            if not raw_files:
+                try:
+                    raw_files = self.get_drafts(slot["id"], clean_roll)
+                except Exception:
+                    raw_files = []
+            max_total_chars = 250_000
+            used_chars = 0
+            for rf in raw_files[:25]:
+                fpath = str(rf.get("file_path") or "code.txt")
+                fcontent = str(rf.get("file_content") or rf.get("content") or "")
+                if fcontent.startswith("__BASE64__:"):
+                    display_txt = f"[Binary artifact omitted ({len(fcontent) - 11} base64 chars)]"
+                    size_b = max(0, (len(fcontent) - 11) * 3 // 4)
+                else:
+                    size_b = len(fcontent.encode("utf-8", "replace"))
+                    if used_chars + len(fcontent) > max_total_chars:
+                        rem = max(0, max_total_chars - used_chars)
+                        display_txt = fcontent[:rem] + "\n... [truncated for transcript view]"
+                    else:
+                        display_txt = fcontent
+                    used_chars += len(display_txt)
+                submitted_files.append({
+                    "file_path": fpath,
+                    "content": display_txt,
+                    "size_bytes": size_b,
+                    "sha256": str(sha_map.get(fpath) or ""),
+                })
+            if not submitted_files and sub and isinstance(sub.get("layer1_preview"), str) and sub["layer1_preview"].strip():
+                submitted_files.append({
+                    "file_path": "submitted_code_preview.txt",
+                    "content": sub["layer1_preview"][:max_total_chars],
+                    "size_bytes": len(sub["layer1_preview"].encode("utf-8", "replace")),
+                    "sha256": "",
+                })
+
         hmac_sig = str((sub or {}).get("hmac_signature") or "")
+        if cand_status == "REGISTERED" and not sub:
+            result_status = "ABSENT"
+            grade_val = "—"
+        elif pct is not None:
+            result_status = "PASS" if pct >= 40.0 else "FAIL"
+            grade_val = self._grade_band(pct)
+        elif final_marks is not None:
+            result_status = "GRADED"
+            grade_val = "Manual"
+        else:
+            result_status = "EVALUATED"
+            grade_val = "—"
+
         return {
             "institution": {
                 "institution_name": branding.get("institution_name") or "Universal Ai University",
@@ -4142,6 +4301,8 @@ class ExamService:
                 "completed_at": slot.get("completed_at"),
                 "results_published_at": slot.get("results_published_at"),
                 "results_published_by": slot.get("results_published_by") or "",
+                "question_title": str(qs.get("title") or "") if qs else "",
+                "question_description": str(qs.get("description") or "")[:1200] if qs else "",
             },
             "result": {
                 "candidate_status": cand_status,
@@ -4154,18 +4315,40 @@ class ExamService:
                 "faculty_marks": faculty_marks,
                 "final_marks": final_marks,
                 "percentage": pct,
-                "grade": self._grade_band(pct),
-                "result_status": (
-                    "ABSENT"
-                    if cand_status == "REGISTERED" and not sub
-                    else ("PASS" if (pct is not None and pct >= 40.0) else ("FAIL" if pct is not None else "EVALUATED"))
-                ),
+                "grade": grade_val,
+                "result_status": result_status,
                 "faculty_remarks": (sub or {}).get("faculty_remarks") or "",
                 "graded_at": (sub or {}).get("graded_at"),
                 "graded_by": (sub or {}).get("graded_by") or "",
+                "elapsed_seconds": timing_meta.get("elapsed_seconds"),
+                "keystrokes": meta_obj.get("keystrokes", cand.get("keystrokes")),
+                "total_files": len(submitted_files) if submitted_files else int((sub or {}).get("total_files") or 0),
                 "breakdown": breakdown,
+                "mcq_breakdown": mcq_breakdown,
+                "submitted_files": submitted_files,
             },
         }
+
+    @staticmethod
+    def _extract_archive_files(b64_zip: str) -> List[Dict[str, Any]]:
+        out_files: List[Dict[str, Any]] = []
+        total_uncompressed = 0
+        max_uncompressed = 64 * 1024 * 1024  # 64 MB zip-bomb cap
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(b64_zip))) as zf:
+            for info in zf.infolist():
+                if not info.is_dir() and not info.filename.endswith("/"):
+                    if info.file_size > max_uncompressed or total_uncompressed + info.file_size > max_uncompressed:
+                        raise ValueError("Submission archive exceeds maximum uncompressed size limit.")
+                    raw_b = zf.read(info.filename)
+                    total_uncompressed += len(raw_b)
+                    if total_uncompressed > max_uncompressed:
+                        raise ValueError("Submission archive exceeds maximum uncompressed size limit.")
+                    try:
+                        f_txt = raw_b.decode("utf-8")
+                    except UnicodeDecodeError:
+                        f_txt = "__BASE64__:" + base64.b64encode(raw_b).decode("ascii")
+                    out_files.append({"file_path": info.filename, "file_content": f_txt})
+        return out_files
 
     @staticmethod
     def render_student_portal_transcript_html(transcript: Dict[str, Any]) -> str:
@@ -4181,6 +4364,13 @@ class ExamService:
         auto_s = res.get("auto_score")
         fac_m = res.get("faculty_marks")
         score_str = f"{final_m} / {max_s}" if (final_m is not None and max_s) else (str(final_m) if final_m is not None else "—")
+        pct_str = f"{res.get('percentage')}%" if res.get("percentage") is not None else ("Manual Scale" if final_m is not None else "—")
+        auto_lbl = str(auto_s) if auto_s is not None else ("Manual Only" if fac_m is not None else "Not Run")
+        fac_lbl = str(fac_m) if fac_m is not None else "—"
+        grade_lbl = res.get("grade") or "—"
+        status_lbl = res.get("result_status") or "EVALUATED"
+        grade_status_str = f"{grade_lbl} ({status_lbl})" if grade_lbl != "—" else status_lbl
+
         rows_html = ""
         for b in res.get("breakdown") or []:
             if "correct" in b:
@@ -4201,23 +4391,70 @@ class ExamService:
             if rows_html
             else ""
         )
+
+        mcq_rows_html = ""
+        for q in res.get("mcq_breakdown") or []:
+            st_cls = "color:#059669;font-weight:700" if q.get("is_correct") else "color:#dc2626;font-weight:700"
+            st_txt = "CORRECT" if q.get("is_correct") else "INCORRECT"
+            mcq_rows_html += (
+                f"<tr><td>Q{esc(q.get('index'))}</td>"
+                f"<td>{esc(q.get('prompt'))}</td>"
+                f"<td><code>{esc(q.get('selected_option'))}</code></td>"
+                f"<td><code>{esc(q.get('correct_option'))}</code></td>"
+                f"<td style='{st_cls}'>{st_txt}</td>"
+                f"<td>{esc(q.get('score'))} / {esc(q.get('max_score'))}</td></tr>"
+            )
+        mcq_sec = (
+            f"<h3>Submitted MCQ Responses</h3><table><thead><tr><th>#</th><th>Question</th><th>Selected</th><th>Answer Key</th><th>Result</th><th>Marks</th></tr></thead><tbody>{mcq_rows_html}</tbody></table>"
+            if mcq_rows_html
+            else ""
+        )
+
+        code_blocks = ""
+        for sf in res.get("submitted_files") or []:
+            sha_short = str(sf.get("sha256") or "")[:12]
+            meta_line = f"{int(sf.get('size_bytes') or 0)} bytes" + (f" · SHA256: {sha_short}…" if sha_short else "")
+            code_blocks += (
+                f"<div class='code-card'>"
+                f"<div class='code-hdr'><span><b>{esc(sf.get('file_path'))}</b></span><span>{esc(meta_line)}</span></div>"
+                f"<pre class='code-body'><code>{_html.escape(str(sf.get('content') or ''))}</code></pre>"
+                f"</div>"
+            )
+        code_sec = f"<h3>Submitted Student Code</h3>{code_blocks}" if code_blocks else ""
+
+        q_desc = str(exam.get("question_description") or "").strip()
+        q_sec = (
+            f"<div class='qbox'><b>{esc(exam.get('question_title') or 'Problem Statement')}</b><div style='white-space:pre-wrap;margin-top:4px;font-size:13px;color:#334155'>{_html.escape(q_desc)}</div></div>"
+            if q_desc
+            else ""
+        )
+
+        elapsed_s = res.get("elapsed_seconds")
+        dur_str = f"{int(elapsed_s) // 60}m {int(elapsed_s) % 60}s" if elapsed_s is not None else "—"
+        key_str = str(res.get("keystrokes")) if res.get("keystrokes") is not None else "—"
+
         return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Transcript - {esc(stu.get('roll_number'))} - {esc(exam.get('exam_lab_id'))}</title>
 <style>
-body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#0f172a;margin:32px auto;max-width:780px;line-height:1.5;}}
+body{{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#0f172a;margin:32px auto;max-width:860px;line-height:1.5;}}
 .hdr{{border-bottom:2px solid #0f172a;padding-bottom:14px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-end;}}
 h1{{margin:0;font-size:22px;}} h2{{margin:4px 0 0;font-size:15px;color:#475569;font-weight:600;}}
+h3{{margin:22px 0 8px;font-size:15px;border-bottom:1px solid #e2e8f0;padding-bottom:4px;}}
 .grid{{display:grid;grid-template-columns:1fr 1fr;gap:12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin-bottom:18px;}}
 .kv b{{display:block;font-size:11px;text-transform:uppercase;color:#64748b;letter-spacing:.04em;}}
 .score-box{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0;}}
 .stat{{border:1px solid #cbd5e1;border-radius:8px;padding:12px;text-align:center;}}
 .stat span{{display:block;font-size:11px;color:#64748b;text-transform:uppercase;}}
-.stat strong{{font-size:18px;color:#0f172a;}}
+.stat strong{{font-size:17px;color:#0f172a;}}
+.qbox{{background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px 14px;margin:14px 0;}}
 table{{width:100%;border-collapse:collapse;margin-top:10px;}}
 th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px;}}
 th{{background:#f1f5f9;}}
+.code-card{{border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;margin-bottom:12px;page-break-inside:avoid;}}
+.code-hdr{{background:#f1f5f9;padding:7px 12px;font-size:12px;display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;color:#334155;}}
+.code-body{{margin:0;padding:12px;background:#0f172a;color:#f8fafc;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}}
 .ftr{{margin-top:24px;padding-top:12px;border-top:1px dashed #cbd5e1;font-size:12px;color:#475569;display:flex;justify-content:space-between;}}
-@media print{{body{{margin:14mm;}}}}
+@media print{{body{{margin:14mm;}}.code-body{{background:#f8fafc;color:#0f172a;border-top:none;}}}}
 </style></head><body>
 <div class="hdr"><div><h1>{esc(inst.get('institution_name'))}</h1><h2>Official Examination Transcript — {esc(exam.get('exam_title'))}</h2></div>
 <div style="text-align:right;font-size:12px;color:#475569"><div>Lab ID: <b>{esc(exam.get('exam_lab_id'))}</b></div><div>Published: {esc(exam.get('results_published_at'))}</div></div></div>
@@ -4227,16 +4464,19 @@ th{{background:#f1f5f9;}}
 <div class="kv"><b>Department / Year</b>{esc(stu.get('department'))}{f" · {esc(stu.get('year'))}" if stu.get('year') else ""}</div>
 <div class="kv"><b>Subject</b>{esc(exam.get('subject_code'))}{f" — {esc(exam.get('subject_name'))}" if exam.get('subject_name') else ""}</div>
 <div class="kv"><b>Faculty In-Charge</b>{esc(exam.get('faculty_in_charge'))}</div>
-<div class="kv"><b>Submission Mode &amp; Status</b>{esc(res.get('submit_mode'))} ({esc(res.get('candidate_status'))})</div>
+<div class="kv"><b>Submission &amp; Activity</b>{esc(res.get('submit_mode'))} ({esc(res.get('candidate_status'))}) · Time: {esc(dur_str)} · Keystrokes: {esc(key_str)}</div>
 </div>
 <div class="score-box">
 <div class="stat"><span>Final Score</span><strong>{esc(score_str)}</strong></div>
-<div class="stat"><span>Percentage</span><strong>{esc(f"{res.get('percentage')}%" if res.get('percentage') is not None else "—")}</strong></div>
-<div class="stat"><span>Grade / Outcome</span><strong>{esc(res.get('grade'))} ({esc(res.get('result_status'))})</strong></div>
-<div class="stat"><span>Auto / Faculty</span><strong>{esc(auto_s if auto_s is not None else "—")} / {esc(fac_m if fac_m is not None else "—")}</strong></div>
+<div class="stat"><span>Percentage</span><strong>{esc(pct_str)}</strong></div>
+<div class="stat"><span>Grade / Outcome</span><strong>{esc(grade_status_str)}</strong></div>
+<div class="stat"><span>Auto / Faculty</span><strong>{esc(auto_lbl)} / {esc(fac_lbl)}</strong></div>
 </div>
 <p><b>Faculty Remarks:</b> {esc(res.get('faculty_remarks') or 'None')}</p>
+{q_sec}
 {breakdown_sec}
+{mcq_sec}
+{code_sec}
 <div class="ftr"><span>Issued by: {esc(exam.get('results_published_by') or exam.get('faculty_in_charge'))}</span><span>Verification Seal: {esc(res.get('verification_seal') or 'Verified Record')}</span></div>
 </body></html>"""
 
@@ -7214,30 +7454,10 @@ th{{background:#f1f5f9;}}
             ):
                 return sub_row["evaluation"]
 
-            def _extract_archive(b64_zip: str) -> List[Dict[str, Any]]:
-                out_files: List[Dict[str, Any]] = []
-                total_uncompressed = 0
-                max_uncompressed = 64 * 1024 * 1024  # 64 MB zip-bomb cap
-                with zipfile.ZipFile(io.BytesIO(base64.b64decode(b64_zip))) as zf:
-                    for info in zf.infolist():
-                        if not info.is_dir() and not info.filename.endswith("/"):
-                            if info.file_size > max_uncompressed or total_uncompressed + info.file_size > max_uncompressed:
-                                raise ValueError("Submission archive exceeds maximum uncompressed size limit.")
-                            raw_b = zf.read(info.filename)
-                            total_uncompressed += len(raw_b)
-                            if total_uncompressed > max_uncompressed:
-                                raise ValueError("Submission archive exceeds maximum uncompressed size limit.")
-                            try:
-                                f_txt = raw_b.decode("utf-8")
-                            except UnicodeDecodeError:
-                                f_txt = "__BASE64__:" + base64.b64encode(raw_b).decode("ascii")
-                            out_files.append({"file_path": info.filename, "file_content": f_txt})
-                return out_files
-
             files = []
             if sub_row and sub_row.get("layer2_zip_b64"):
                 try:
-                    files = await _aio.to_thread(_extract_archive, sub_row["layer2_zip_b64"])
+                    files = await _aio.to_thread(self._extract_archive_files, sub_row["layer2_zip_b64"])
                 except Exception as exc:
                     print(f"[EVALUATE] Archive decode warning for {clean_roll}: {exc}")
                     files = []

@@ -1490,6 +1490,9 @@ def test_publish_results_and_student_transcript_flow(client, fac):
     assert tr_json["result"]["final_marks"] == 9.5
     assert tr_json["result"]["auto_score"] == 10.0
     assert tr_json["result"]["faculty_remarks"] == "Strong algorithmic explanation."
+    assert len(tr_json["result"]["mcq_breakdown"]) == 1
+    assert tr_json["result"]["mcq_breakdown"][0]["selected_option"] == "B"
+    assert tr_json["result"]["mcq_breakdown"][0]["is_correct"] is True
     assert "enter-tr" not in json.dumps(tr_json)
     assert "finish-tr" not in json.dumps(tr_json)
 
@@ -1499,6 +1502,7 @@ def test_publish_results_and_student_transcript_flow(client, fac):
     assert "Transcript_" in (dl_res.headers.get("content-disposition") or "")
     assert "Data Structures Transcript Exam" in dl_res.text
     assert "Strong algorithmic explanation." in dl_res.text
+    assert "Submitted MCQ Responses" in dl_res.text
 
     # Unpublishing hides marks and re-blocks transcript access
     unpub_res = client.post(
@@ -1540,6 +1544,107 @@ def test_publish_results_and_student_transcript_flow(client, fac):
     spd_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
     assert "portalTranscript" in spd_src and "downloadPortalTranscript" in spd_src and "View Transcript" in spd_src
     assert "handleInstallerDownload" in spd_src
+    assert "submitted_files" in spd_src and "mcq_breakdown" in spd_src
+
+
+def test_lab_transcript_includes_submitted_code_and_manual_marks(client, fac):
+    """LAB submissions without automated test cases must still expose submitted source files & manual faculty marks."""
+    create_res = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAILABTR01",
+            "exam_title": "C Lab Manual Marks Exam",
+            "subject_code": "CS105",
+            "subject_name": "C Programming Lab",
+            "faculty_in_charge": "Dr. C Faculty",
+            "exam_type": "LAB",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "require_agent": False,
+            "entry_password": "enter-labtr",
+            "viva_password": "viva-labtr",
+            "finish_password": "finish-labtr",
+        },
+    )
+    assert create_res.status_code == 200, create_res.text
+    slot_id = create_res.json().get("id") or create_res.json()["slot"]["id"]
+    assert client.put(
+        f"/api/faculty/slots/{slot_id}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "Set A",
+            "description": "Write a program to compute factorial.",
+            "files": [{"file_path": "main.c", "file_content": "#include <stdio.h>\nint main(){return 0;}"}],
+            "test_cases": [],
+        },
+    ).status_code == 200
+    roll = "UAILABCODE01"
+    assert client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Lab Code Student", "year": "1st Year", "password": "pw-labtr"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/faculty/slots/{slot_id}/candidates",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Lab Code Student"},
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+
+    slog = client.post(
+        "/api/student/login",
+        json={"roll_number": roll, "password": "pw-labtr", "exam_lab_id": "UAILABTR01", "entry_password": "enter-labtr"},
+        headers={"User-Agent": EXAMPROCTOR_UA},
+    )
+    assert slog.status_code == 200, slog.text
+    sheaders = {"Authorization": f"Bearer {slog.json()['token']}", "User-Agent": EXAMPROCTOR_UA}
+    assert client.post("/api/student/start", headers=sheaders, json={"vm_hint": ""}).status_code == 200
+    student_c = '#include <stdio.h>\nint main(void) { printf("RESULT=120\\n"); return 0; }\n'
+    assert client.post(
+        "/api/student/submit",
+        headers=sheaders,
+        json={"password": "finish-labtr", "files": [{"file_path": "main.c", "file_content": student_c}]},
+    ).status_code == 200
+
+    assert client.put(
+        f"/api/faculty/slots/{slot_id}/candidates/{roll}/marks",
+        headers=fac,
+        json={"faculty_marks": 34.0, "faculty_remarks": "Clean recursive solution."},
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=fac).status_code == 200
+    assert client.post(
+        f"/api/faculty/slots/{slot_id}/publish-results",
+        headers=fac,
+        json={"published": True},
+    ).status_code == 200
+
+    plog = client.post(
+        "/api/student/portal-login",
+        json={"identifier": roll, "password": "pw-labtr"},
+        headers={"User-Agent": EXAMPROCTOR_UA},
+    )
+    assert plog.status_code == 200, plog.text
+    pheaders = {"Authorization": f"Bearer {plog.json()['token']}", "User-Agent": EXAMPROCTOR_UA}
+
+    tr_res = client.get(f"/api/student/portal/exams/{slot_id}/transcript", headers=pheaders)
+    assert tr_res.status_code == 200, tr_res.text
+    tr_json = tr_res.json()
+    assert tr_json["result"]["final_marks"] == 34.0
+    assert tr_json["result"]["grade"] == "Manual"
+    assert tr_json["result"]["result_status"] == "GRADED"
+    assert any(
+        f["file_path"] == "main.c" and "RESULT=120" in f["content"]
+        for f in tr_json["result"]["submitted_files"]
+    )
+
+    dl_res = client.get(f"/api/student/portal/exams/{slot_id}/transcript/download", headers=pheaders)
+    assert dl_res.status_code == 200
+    assert "Submitted Student Code" in dl_res.text
+    assert "main.c" in dl_res.text
+    assert "RESULT=120" in dl_res.text
+    assert "Manual Only / 34" in dl_res.text
+    assert "Manual Scale" in dl_res.text
 
 
 

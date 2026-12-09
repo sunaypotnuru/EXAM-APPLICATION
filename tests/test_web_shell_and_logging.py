@@ -258,11 +258,17 @@ try:
                 app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
         else:
             probe_timer.stop()
+            for w in list(app.topLevelWidgets()):
+                try:
+                    w.close()
+                except Exception:
+                    pass
             app.quit()
+            QTimer.singleShot(250, lambda: app.exit(0))
 
     probe_timer.timeout.connect(_drive_probe)
     probe_timer.start(200)
-    QTimer.singleShot(12000, app.quit)
+    QTimer.singleShot(8000, lambda: app.exit(0))
     rc = web_shell.launch_kiosk_shell(
         f"http://127.0.0.1:{{srv.server_address[1]}}/",
         kiosk_locked=False,
