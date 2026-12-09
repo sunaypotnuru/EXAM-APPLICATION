@@ -273,6 +273,49 @@ export default function StudentPortalDashboard() {
     return () => { alive = false; };
   }, []);
 
+  useEffect(() => {
+    if (!signedIn) return undefined;
+    let alive = true;
+    const silentSync = () => {
+      if (!alive || !tokens.portal()) return;
+      studentApi.portalExams()
+        .then((data) => {
+          if (!alive) return;
+          if (data?.student) {
+            setStudent((prev) => ({ ...(prev || {}), ...data.student }));
+          }
+          const completed = Array.isArray(data?.completed) ? data.completed : [];
+          setExams({
+            live: Array.isArray(data?.live) ? data.live : [],
+            upcoming: Array.isArray(data?.upcoming) ? data.upcoming : [],
+            completed,
+          });
+          setTranscriptModal((prev) => {
+            if (!prev) return null;
+            const sid = prev.examination?.slot_id;
+            const match = completed.find((x) => x.slot_id === sid);
+            if (!match || !match.results_published) return null;
+            return prev;
+          });
+        })
+        .catch(() => {});
+    };
+    const onFocusOrVis = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        silentSync();
+      }
+    };
+    const iv = setInterval(silentSync, 20000);
+    window.addEventListener('focus', onFocusOrVis);
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+      window.removeEventListener('focus', onFocusOrVis);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+    };
+  }, [signedIn]);
+
   const handlePortalSignIn = async (e) => {
     e.preventDefault();
     setError('');
@@ -1050,7 +1093,7 @@ export default function StudentPortalDashboard() {
                   <div><span>Duration &amp; Room</span><b>{detailSlot.duration_mins} min · {detailSlot.room || 'Assigned Lab'}</b></div>
                   <div><span>Faculty In-Charge</span><b>{detailSlot.faculty_in_charge || 'TBA'}</b></div>
                   <div><span>Lockdown Mode</span><b>{detailSlot.require_agent ? 'Full OS Lockdown' : 'Standard Proctored'}</b></div>
-                  <div><span>Auto-Lock Policy</span><b>{detailSlot.auto_lock ? `${detailSlot.max_violations} points` : 'Manual'} · Audio {detailSlot.audio_proctoring ? 'ON' : 'OFF'}</b></div>
+                  <div><span>Auto-Lock Policy</span><b>{detailSlot.auto_lock ? `${detailSlot.max_violations} points` : 'Manual'} · Camera {detailSlot.enable_camera_proctoring === false ? 'OFF' : 'ON'} · Audio {detailSlot.audio_proctoring ? 'ON' : 'OFF'}</b></div>
                 </div>
                 {detailSlot.allowed_languages?.length > 0 && (
                   <div style={{ marginTop: 12, fontSize: '.84rem' }}>

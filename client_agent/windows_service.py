@@ -882,9 +882,6 @@ class WindowsRecoveryCoordinator:
             def _disable_bt_audio() -> None:
                 if self._bt_cancel_ev.is_set():
                     return
-                self._safe_run(["net", "stop", "bthserv", "/y"], timeout=8.0)
-                if self._bt_cancel_ev.is_set():
-                    return
                 self._safe_run(
                     [
                         "powershell",
@@ -892,10 +889,18 @@ class WindowsRecoveryCoordinator:
                         "-ExecutionPolicy",
                         "Bypass",
                         "-Command",
-                        "Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') } | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue",
+                        "$ep = Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | "
+                        "Where-Object { ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') }; "
+                        "if ($ep) { $ep | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue }; "
+                        "$bt = Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | "
+                        "Where-Object { $_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'Audio|Headset|Headphone|Hands-Free|Earbuds|Pods|Avrcp|A2dp|Personal Area Network' }; "
+                        "if ($bt) { $bt | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue }",
                     ],
                     timeout=12.0,
                 )
+                if self._bt_cancel_ev.is_set():
+                    return
+                self._safe_run(["net", "stop", "bthserv", "/y"], timeout=8.0)
 
             bt_thread = threading.Thread(target=_disable_bt_audio, name="win-bt-lock", daemon=True)
             self._bt_lock_thread = bt_thread
@@ -1161,6 +1166,7 @@ class WindowsRecoveryCoordinator:
             rule = str(payload.get("firewall_rule") or "")
             if rule:
                 self._safe_run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], timeout=5.0)
+            self._safe_run(["sc", "config", "bthserv", "start=", "auto"], timeout=4.0)
             self._safe_run(["net", "start", "bthserv"], timeout=8.0)
             self._safe_run(
                 [
@@ -1169,7 +1175,7 @@ class WindowsRecoveryCoordinator:
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
-                    "Get-PnpDevice -Class Bluetooth, AudioEndpoint -Status Error, Degraded -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue",
+                    "Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -or $_.ConfigManagerErrorCode -eq 22 } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue",
                 ],
                 timeout=12.0,
             )

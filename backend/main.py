@@ -952,6 +952,7 @@ class SlotIn(BaseModel):
     block_vm: Optional[bool] = None
     auto_lock: Optional[bool] = None
     max_violations: Optional[int] = None
+    enable_camera_proctoring: Optional[bool] = None
     audio_proctoring: Optional[bool] = None
     allow_file_create: Optional[bool] = None
     allow_code_completion: Optional[bool] = None
@@ -3295,6 +3296,7 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         "finished": is_slot_ended or is_cand_ended,
         "is_locked": bool(cand and cand.get("is_locked")),
         "is_paused": bool(cand and cand.get("is_paused")),
+        "enable_camera_proctoring": bool(fresh_slot.get("enable_camera_proctoring", True)) if fresh_slot else True,
         "server_time": utcnow(),
         "evacuated": is_evac,
     }
@@ -6097,6 +6099,7 @@ def _build_export_zip_file(slot_id: str) -> str:
                     "require_agent",
                     "auto_lock",
                     "max_violations",
+                    "enable_camera_proctoring",
                     "audio_proctoring",
                     "status",
                     "created_at",

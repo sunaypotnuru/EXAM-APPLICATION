@@ -70,6 +70,7 @@ BOOL_COLUMNS = {
     "require_agent",
     "block_vm",
     "auto_lock",
+    "enable_camera_proctoring",
     "audio_proctoring",
     "allow_file_create",
     "allow_code_completion",
@@ -205,6 +206,7 @@ class SupabaseBackend:
             "block_vm",
             "auto_lock",
             "max_violations",
+            "enable_camera_proctoring",
             "audio_proctoring",
             "allow_file_create",
             "allow_code_completion",
@@ -448,6 +450,7 @@ class SupabaseBackend:
             if table in ("exam_slots", "v_slot_overview"):
                 r.setdefault("assigned_invigilators", [])
                 r.setdefault("block_vm", True)
+                r.setdefault("enable_camera_proctoring", True)
                 r.setdefault("audio_proctoring", False)
                 r.setdefault("allow_code_completion", True)
                 r.setdefault("exam_type", "LAB")
@@ -1446,6 +1449,7 @@ class SQLiteBackend:
                 ("block_vm", "INTEGER DEFAULT 1"),
                 ("auto_lock", "INTEGER DEFAULT 1"),
                 ("max_violations", "INTEGER DEFAULT 10"),
+                ("enable_camera_proctoring", "INTEGER DEFAULT 1"),
                 ("audio_proctoring", "INTEGER DEFAULT 0"),
                 ("allow_file_create", "INTEGER DEFAULT 1"),
                 ("allow_code_completion", "INTEGER DEFAULT 1"),

@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS public.exam_slots (
     block_vm           BOOLEAN NOT NULL DEFAULT TRUE,
     auto_lock          BOOLEAN NOT NULL DEFAULT TRUE,
     max_violations     INTEGER NOT NULL DEFAULT 10 CHECK (max_violations BETWEEN 1 AND 1000),
+    enable_camera_proctoring BOOLEAN NOT NULL DEFAULT TRUE,
     audio_proctoring   BOOLEAN NOT NULL DEFAULT FALSE,
     allow_file_create  BOOLEAN NOT NULL DEFAULT TRUE,
     allow_code_completion BOOLEAN NOT NULL DEFAULT TRUE,
@@ -363,6 +364,7 @@ ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS negative_marking BOOLEAN 
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS negative_factor NUMERIC NOT NULL DEFAULT 0.25;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS auto_lock BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS max_violations INTEGER NOT NULL DEFAULT 10 CHECK (max_violations BETWEEN 1 AND 1000);
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS enable_camera_proctoring BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS audio_proctoring BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published_at TIMESTAMPTZ;

@@ -140,14 +140,14 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
     const nextPub = !slot.results_published;
     setPublishing(true);
     try {
-      await facultyApi.publishResults(slot.id, nextPub);
+      const updated = await facultyApi.publishResults(slot.id, nextPub);
       toast(
         nextPub
           ? 'Marks and official transcripts published to students.'
           : 'Marks and transcripts unpublished from student portals.',
         nextPub ? 'success' : 'info'
       );
-      onSlotUpdated?.();
+      onSlotUpdated?.(updated);
       reload();
     } catch (ex) {
       toast(ex.message, 'error');

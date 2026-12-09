@@ -19,7 +19,11 @@ const COOLDOWN_MS = {
   AUDIO_BLOCKED: 60000,
 };
 
-export default function WebcamCapture({ audioProctoringEnabled = false, paused = false }) {
+export default function WebcamCapture({
+  cameraProctoringEnabled = true,
+  audioProctoringEnabled = false,
+  paused = false,
+}) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
@@ -43,9 +47,11 @@ export default function WebcamCapture({ audioProctoringEnabled = false, paused =
   }, [paused]);
 
   useEffect(() => {
+    if (!cameraProctoringEnabled) return undefined;
     let alive = true;
     let baselineTimerId = null;
     let analysisTimerId = null;
+    let reportedCamAbsent = false;
 
     // Tracking state counters for temporal debouncing
     let blackoutTicks = 0;
@@ -279,14 +285,34 @@ export default function WebcamCapture({ audioProctoringEnabled = false, paused =
     const initProctorMedia = async () => {
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-          if (alive && !pausedRef.current) {
-            const now = Date.now();
-            if (now - (lastReported.CAMERA_BLOCKED || 0) >= COOLDOWN_MS.CAMERA_BLOCKED) {
-              lastReported.CAMERA_BLOCKED = now;
-              dispatchTelemetry('CAMERA_BLOCKED', {
-                detail: 'Webcam capture API unavailable in browser (enable secure origin / camera policy)',
-              });
-            }
+          if (alive && !pausedRef.current && !reportedCamAbsent) {
+            reportedCamAbsent = true;
+            dispatchTelemetry('CAMERA_HARDWARE_ABSENT', {
+              detail: 'Webcam capture API unavailable in browser (exempted from camera anomalies)',
+              has_camera: false,
+            });
+          }
+          return;
+        }
+
+        const hasAnyVideoInput = async () => {
+          try {
+            if (!navigator.mediaDevices?.enumerateDevices) return null;
+            const devs = await navigator.mediaDevices.enumerateDevices();
+            return devs.some((d) => d.kind === 'videoinput');
+          } catch {
+            return null;
+          }
+        };
+
+        const preHasCam = await hasAnyVideoInput();
+        if (preHasCam === false) {
+          if (alive && !pausedRef.current && !reportedCamAbsent) {
+            reportedCamAbsent = true;
+            dispatchTelemetry('CAMERA_HARDWARE_ABSENT', {
+              detail: 'No camera hardware detected on this workstation (camless desktop exempted)',
+              has_camera: false,
+            });
           }
           return;
         }
@@ -301,13 +327,31 @@ export default function WebcamCapture({ audioProctoringEnabled = false, paused =
             },
             audio: false,
           });
-        } catch {
+        } catch (camErr) {
+          const errName = String(camErr?.name || '');
+          const postHasCam = await hasAnyVideoInput();
+          if (
+            errName === 'NotFoundError'
+            || errName === 'DevicesNotFoundError'
+            || errName === 'OverconstrainedError'
+            || postHasCam === false
+          ) {
+            if (alive && !pausedRef.current && !reportedCamAbsent) {
+              reportedCamAbsent = true;
+              dispatchTelemetry('CAMERA_HARDWARE_ABSENT', {
+                detail: `No usable camera hardware detected (${errName || 'NotFoundError'}) — camless system exempted`,
+                has_camera: false,
+              });
+            }
+            return;
+          }
           if (alive && !pausedRef.current) {
             const now = Date.now();
             if (now - (lastReported.CAMERA_BLOCKED || 0) >= COOLDOWN_MS.CAMERA_BLOCKED) {
               lastReported.CAMERA_BLOCKED = now;
               dispatchTelemetry('CAMERA_BLOCKED', {
-                detail: 'Webcam permission denied or camera device unavailable during examination',
+                detail: 'Webcam permission denied or camera blocked during examination',
+                has_camera: true,
               });
             }
           }
@@ -434,7 +478,7 @@ export default function WebcamCapture({ audioProctoringEnabled = false, paused =
       if (camRetryTimerId) clearTimeout(camRetryTimerId);
       stopActiveStream();
     };
-  }, []);
+  }, [cameraProctoringEnabled]);
 
   // Optional slot-controlled Web Audio voice detection (OFF by default; paused during system/faculty voice warnings)
   useEffect(() => {

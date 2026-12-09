@@ -1193,8 +1193,9 @@ export default function StudentApp() {
         </div>
       )}
 
-      {(state?.slot?.enable_camera_proctoring !== false && (state.status === 'ACTIVE' || state.status === 'READY' || state.status === 'BRIEFING')) && (
+      {((state?.slot?.enable_camera_proctoring !== false || !!state?.slot?.audio_proctoring) && (state.status === 'ACTIVE' || state.status === 'READY' || state.status === 'BRIEFING')) && (
         <WebcamCapture
+          cameraProctoringEnabled={state?.slot?.enable_camera_proctoring !== false}
           audioProctoringEnabled={!!state?.slot?.audio_proctoring}
           paused={!!state?.is_paused || !!state?.is_locked}
         />

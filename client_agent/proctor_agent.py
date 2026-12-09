@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import getpass
 import importlib.util
 import json
@@ -1884,6 +1885,77 @@ def force_window_foreground(hwnd: int) -> bool:
 
 
 # -----------------------------------------------------------------------------
+# Windows Bluetooth Radio control (WinRT Windows.Devices.Radios.Radio)
+# -----------------------------------------------------------------------------
+def _win_bluetooth_radio_set(turn_on: bool, state_dir: str = "") -> Dict[str, Any]:
+    """Turn Windows Bluetooth Radio Off or On via WinRT Windows.Devices.Radios.Radio."""
+    result: Dict[str, Any] = {"ok": False, "was_on": False, "changed": False, "names": []}
+    if not IS_WINDOWS or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"):
+        return result
+    target_state = "On" if turn_on else "Off"
+    ps_script = (
+        "Add-Type -AssemblyName System.Runtime.WindowsRuntime\n"
+        "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
+        "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+        "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]\n"
+        "function Await($WinRtTask, $ResultType) {\n"
+        "  $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)\n"
+        "  $netTask = $asTask.Invoke($null, @($WinRtTask))\n"
+        "  $netTask.Wait(4000) | Out-Null\n"
+        "  $netTask.Result\n"
+        "}\n"
+        "[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null\n"
+        "[Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null\n"
+        "[Windows.Devices.Radios.RadioState,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null\n"
+        "[Windows.Devices.Radios.RadioKind,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null\n"
+        "$acc = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])\n"
+        "$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])\n"
+        "foreach ($r in ($radios | Where-Object { $_.Kind -eq [Windows.Devices.Radios.RadioKind]::Bluetooth })) {\n"
+        "  $prev = $r.State.ToString()\n"
+        f"  $want = [Windows.Devices.Radios.RadioState]::{target_state}\n"
+        "  $chg = $false\n"
+        "  if ($r.State -ne $want) {\n"
+        "    $st = Await ($r.SetStateAsync($want)) ([Windows.Devices.Radios.RadioAccessStatus])\n"
+        "    $chg = ($st -eq [Windows.Devices.Radios.RadioAccessStatus]::Allowed)\n"
+        "  }\n"
+        "  Write-Output ($r.Name + '|' + $prev + '|' + $chg)\n"
+        "}\n"
+    )
+    try:
+        enc = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+            capture_output=True, text=True, timeout=12, **_hidden_spawn_kwargs()
+        )
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split("|")
+            if len(parts) >= 3:
+                result["ok"] = True
+                result["names"].append(parts[0])
+                if parts[1].lower() == "on":
+                    result["was_on"] = True
+                if parts[2].lower() == "true":
+                    result["changed"] = True
+    except Exception:
+        pass
+    if state_dir:
+        bt_state_path = os.path.join(state_dir, "orig_bt_radio.json")
+        if not turn_on and result["was_on"] and not os.path.exists(bt_state_path):
+            try:
+                os.makedirs(state_dir, exist_ok=True)
+                with open(bt_state_path, "w", encoding="utf-8") as bf:
+                    json.dump({"was_on": True}, bf)
+            except OSError:
+                pass
+        elif turn_on and os.path.exists(bt_state_path):
+            try:
+                os.unlink(bt_state_path)
+            except OSError:
+                pass
+    return result
+
+
+# -----------------------------------------------------------------------------
 # System volume (Core Audio, IAudioEndpointVolume) - kept at 100% and unmuted
 # -----------------------------------------------------------------------------
 class _AudioVolume:
@@ -2350,6 +2422,8 @@ class Watchdog:
         self._secondary_blankers: List[int] = []
         self._reported_bt_audio_devs: Dict[str, float] = {}
         self._bt_audit_lock = threading.Lock()
+        self._win_bt_radio_was_on: bool = False
+        self._camera_proctoring_enabled: bool = True
         
         # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
         self._has_announced_lock: bool = False
@@ -2489,7 +2563,11 @@ class Watchdog:
                 self._exam_status = status
                 self._is_paused = is_paused
                 self._exam_started = (status == "ACTIVE")
+                if "enable_camera_proctoring" in resp:
+                    self._camera_proctoring_enabled = bool(resp.get("enable_camera_proctoring", True))
                 if not was_exam_active and now_exam_active:
+                    if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+                        threading.Thread(target=self._audit_audio_and_bluetooth, daemon=True).start()
                     with self._lock:
                         if resp.get("is_locked") is not True:
                             self._has_announced_lock = False
@@ -2702,6 +2780,12 @@ class Watchdog:
             return
         time.sleep(3.0)
         while self.running:
+            if not getattr(self, "_camera_proctoring_enabled", True):
+                for _ in range(10):
+                    if not self.running:
+                        return
+                    time.sleep(0.5)
+                continue
             try:
                 img_bytes = self.capture_webcam_frame()
                 if img_bytes and len(img_bytes) > 200:
@@ -4297,8 +4381,7 @@ class Watchdog:
         return False
 
     def _audit_audio_and_bluetooth(self) -> None:
-        """Continuously enforces zero-tolerance policy against Bluetooth earphones,
-        headphones, 3.5mm headsets, and rogue audio devices dynamically connected during the exam."""
+        """Disables Windows Bluetooth radio and Bluetooth/wireless audio endpoints during the exam so announcements play on laptop speakers (0 penalty points)."""
         if not IS_WINDOWS or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"):
             return
         if not (self.running and self.enforcing):
@@ -4310,9 +4393,17 @@ class Watchdog:
         try:
             if not (self.running and self.enforcing):
                 return
+            bt_radio_res = _win_bluetooth_radio_set(False, state_dir=self.state_dir)
+            if bt_radio_res.get("was_on"):
+                self._win_bt_radio_was_on = True
+            if not (self.running and self.enforcing):
+                return
             ps_script = (
-                "$devices = Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | "
+                "$ep = Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | "
                 "Where-Object { ($_.Status -eq 'OK' -or $_.Status -eq 'Degraded') -and ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') }; "
+                "$bt = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | "
+                "Where-Object { ($_.Status -eq 'OK' -or $_.Status -eq 'Degraded') -and ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'Audio|Headset|Headphone|Hands-Free|Earbuds|Pods|Avrcp|A2dp|Personal Area Network') }; "
+                "$devices = @($ep) + @($bt) | Where-Object { $_ -ne $null }; "
                 "if ($devices) { "
                 "    foreach ($d in $devices) { Write-Output $d.FriendlyName }; "
                 "    $devices | Disable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue "
@@ -4320,13 +4411,15 @@ class Watchdog:
             )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
-                capture_output=True, text=True, timeout=4, **_hidden_spawn_kwargs()
+                capture_output=True, text=True, timeout=8, **_hidden_spawn_kwargs()
             )
             if not (self.running and self.enforcing):
                 return
             detected = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
+            if bt_radio_res.get("changed") and not detected:
+                detected = ["Bluetooth Radio"]
             if detected:
-                dev_str = ", ".join(detected[:3])
+                dev_str = ", ".join(dict.fromkeys(detected))[:160]
                 now_mono = time.monotonic()
                 seen_bt = getattr(self, "_reported_bt_audio_devs", None)
                 if seen_bt is None:
@@ -4334,7 +4427,7 @@ class Watchdog:
                     self._reported_bt_audio_devs = seen_bt
                 if dev_str not in seen_bt or (now_mono - seen_bt[dev_str]) >= 300.0:
                     seen_bt[dev_str] = now_mono
-                    self.report("BLUETOOTH_AUDIO_BLOCKED", f"Unauthorized Bluetooth/audio device detected: {dev_str}", throttle_s=30)
+                    self.report("BLUETOOTH_AUDIO_BLOCKED", f"Bluetooth / wireless audio disabled for exam announcements: {dev_str}", throttle_s=30)
                 if self._audio and self.running and self.enforcing:
                     try:
                         self._audio.force_full()
@@ -4839,10 +4932,13 @@ class Watchdog:
                     subprocess.run(["sc", "config", "chromoting", "start=", "demand"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False, **_hidden_spawn_kwargs())
             ps_audio_restore = (
                 "try { Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | "
-                "Where-Object { $_.Status -in @('Error','Degraded','Unknown') } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"
+                "Where-Object { $_.Status -ne 'OK' -or $_.ConfigManagerErrorCode -eq 22 } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"
             )
             subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_audio_restore],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False, **_hidden_spawn_kwargs())
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, check=False, **_hidden_spawn_kwargs())
+            bt_state_path = os.path.join(state_dir, "orig_bt_radio.json") if state_dir else ""
+            if bt_state_path and os.path.exists(bt_state_path):
+                _win_bluetooth_radio_set(True, state_dir=state_dir)
         except Exception:
             pass
 
@@ -5092,15 +5188,19 @@ class Watchdog:
                 except Exception:
                     pass
 
-            # 2b. Restore Bluetooth Service and Audio Endpoints if disabled
+            # 2b. Restore Bluetooth Service, Audio Endpoints, and Radio if disabled
             if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
                 try:
-                    subprocess.run(["net", "start", "bthserv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False, **_hidden_spawn_kwargs())
+                    subprocess.run(["sc", "config", "bthserv", "start=", "auto"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False, **_hidden_spawn_kwargs())
+                    subprocess.run(["net", "start", "bthserv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False, **_hidden_spawn_kwargs())
                     subprocess.run(
                         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                         "try { Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, **_hidden_spawn_kwargs()
+                         "try { Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -or $_.ConfigManagerErrorCode -eq 22 } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12, **_hidden_spawn_kwargs()
                     )
+                    bt_state_path = os.path.join(self.state_dir, "orig_bt_radio.json") if self.state_dir else ""
+                    if getattr(self, "_win_bt_radio_was_on", False) or (bt_state_path and os.path.exists(bt_state_path)):
+                        _win_bluetooth_radio_set(True, state_dir=self.state_dir)
                 except Exception:
                     pass
         finally:

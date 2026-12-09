@@ -4,7 +4,7 @@ import {
   Users, FileText, ShieldAlert, Award, GitCompare, ScrollText, Radio, Volume2, VolumeX,
 } from 'lucide-react';
 import { StatusBadge, Modal } from '../common';
-import { useAsync, useToast, fmtDateTime, useThrottled } from '../facultyUtils';
+import { useAsync, useToast, fmtDateTime, useThrottled, copyToClipboard } from '../facultyUtils';
 import SlotFormModal from '../SlotFormModal';
 import DeleteSlotModal from '../DeleteSlotModal';
 import MonitorTab from './slot/MonitorTab';
@@ -22,7 +22,7 @@ const TABS = [
   ['anomalies', ShieldAlert, 'Anomalies'], ['results', Award, 'Submissions & Results'], ['similarity', GitCompare, 'Similarity'], ['activity', ScrollText, 'Activity'],
 ];
 
-function Secret({ label, value, onReveal, revealing }) {
+function Secret({ label, value, onReveal, revealing, field }) {
   const [show, setShow] = useState(false);
   const [copied, setCopied] = useState(false);
   const toggle = async () => {
@@ -35,15 +35,15 @@ function Secret({ label, value, onReveal, revealing }) {
   const copyVal = async () => {
     let val = value;
     if (!val && onReveal) {
-      const ok = await onReveal();
-      if (!ok) return;
-      return;
+      const revealed = await onReveal();
+      if (!revealed) return;
+      val = (typeof revealed === 'object' && field) ? revealed[field] : value;
     }
-    try {
-      await navigator.clipboard?.writeText(String(val || ''));
+    const ok = await copyToClipboard(String(val || ''));
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch { /* ignore */ }
+    }
   };
   return (
     <div className="f-secret"><span>{label}</span><code>{show && value ? value : (revealing ? '...' : '••••••••')}</code>
@@ -136,16 +136,16 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
   const activeTab = allowedTabKeys.has(tab) ? tab : 'monitor';
 
   const doReveal = async () => {
-    if (passwords) return true;
+    if (passwords) return passwords;
     setRevealing(true);
     try {
       const res = await facultyApi.revealPasswords(slotId);
       setPasswords(res);
       toast('Passwords revealed & logged in audit trail.', 'success', 4000);
-      return true;
+      return res;
     } catch (e) {
       toast(e.message, 'error');
-      return false;
+      return null;
     } finally {
       setRevealing(false);
     }
@@ -237,15 +237,16 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
             {slot.room && <span><MapPin size={14} /> {slot.room}</span>}
             {slot.exam_type !== 'MCQ' && <span>SQL: {slot.sql_dialect}</span>}
             <span>{slot.require_agent ? 'Agent required' : 'Agent optional'}</span>
+            <span>Camera: {slot.enable_camera_proctoring === false ? 'OFF' : 'ON'}</span>
             <span>Audio scan: {slot.audio_proctoring ? 'ON' : 'OFF'}</span>
             <span>{slot.launched_at ? `Launched ${fmtDateTime(slot.launched_at)}` : `Created ${fmtDateTime(slot.created_at)}`}</span>
           </div>
           <div className="f-secrets">
-            <Secret key={`${slotId}-entry`} label="Entry" value={passwords?.entry_password} onReveal={doReveal} revealing={revealing} />
+            <Secret key={`${slotId}-entry`} label="Entry" field="entry_password" value={passwords?.entry_password} onReveal={doReveal} revealing={revealing} />
             {slot.exam_type !== 'MCQ' && slot.allow_viva_pause !== false && (
-              <Secret key={`${slotId}-viva`} label="Viva" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
+              <Secret key={`${slotId}-viva`} label="Viva" field="viva_password" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
             )}
-            <Secret key={`${slotId}-finish`} label="Finish" value={passwords?.finish_password} onReveal={doReveal} revealing={revealing} />
+            <Secret key={`${slotId}-finish`} label="Finish" field="finish_password" value={passwords?.finish_password} onReveal={doReveal} revealing={revealing} />
           </div>
         </div>
         <div className="f-slot-actions">
@@ -296,7 +297,19 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
             {activeTab === 'candidates' && <CandidatesTab slot={slot} editor={editor} owner={isOwner} user={user} />}
             {!isInvigilator && activeTab === 'papers' && <PapersTab slot={slot} editor={isOwner} onSaved={reload} user={user} />}
             {activeTab === 'anomalies' && <SlotAnomaliesTab slot={slot} go={go} />}
-            {!isInvigilator && activeTab === 'results' && <ResultsTab slot={slot} editor={isOwner} user={user} onSlotUpdated={reload} />}
+            {!isInvigilator && activeTab === 'results' && (
+              <ResultsTab
+                slot={slot}
+                editor={isOwner}
+                user={user}
+                onSlotUpdated={(updated) => {
+                  if (updated && updated.id) {
+                    setData((prev) => (prev?.slot ? { ...prev, slot: updated } : updated));
+                  }
+                  reload();
+                }}
+              />
+            )}
             {!isInvigilator && activeTab === 'similarity' && <SimilarityTab slot={slot} />}
             {!isInvigilator && activeTab === 'activity' && <ActivityTab slot={slot} />}
           </>

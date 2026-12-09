@@ -74,6 +74,7 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
     block_vm: slot?.block_vm ?? true,
     auto_lock: slot?.auto_lock ?? true,
     max_violations: slot?.max_violations || 10,
+    enable_camera_proctoring: slot?.enable_camera_proctoring ?? true,
     audio_proctoring: slot?.audio_proctoring ?? false,
     allow_file_create: slot?.allow_file_create ?? true,
     allow_code_completion: slot?.allow_code_completion ?? true,
@@ -230,7 +231,7 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
           }
         }
         const payload = live
-          ? Object.fromEntries(['faculty_in_charge', 'room', 'instructions', 'max_violations', 'auto_lock', 'audio_proctoring', 'require_agent', 'block_vm', 'late_entry_mins', 'allow_code_completion', 'assigned_invigilators'].map((k) => [k, body[k]]))
+          ? Object.fromEntries(['faculty_in_charge', 'room', 'instructions', 'max_violations', 'auto_lock', 'enable_camera_proctoring', 'audio_proctoring', 'require_agent', 'block_vm', 'late_entry_mins', 'allow_code_completion', 'assigned_invigilators'].map((k) => [k, body[k]]))
           : body;
         res = await facultyApi.updateSlot(slot.id, payload);
         toast('Exam slot updated.', 'success');
@@ -444,6 +445,7 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
           <Field label="Auto-lock threshold (violation points)" hint={!f.auto_lock ? 'Enable Auto-lock on threshold above for this limit to lock automatically.' : undefined}>
             <input type="number" min={1} max={1000} disabled={!f.auto_lock} style={!f.auto_lock ? { opacity: 0.6 } : undefined} value={f.max_violations} onChange={set('max_violations')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('max_violations', 10, 1, 1000)} />
           </Field>
+          <Toggle checked={f.enable_camera_proctoring} onChange={set('enable_camera_proctoring')} label="Camera Proctoring (Webcam & Face Monitor)" hint="Default ON. Captures webcam snapshots and flags blocked lenses on systems with a camera. Desktops with no camera attached are never penalized." />
           <Toggle checked={f.audio_proctoring} onChange={set('audio_proctoring')} label="Audio Recognition (Speech Detection)" hint="Detect sustained candidate speech via microphone (temporarily pauses automatically during system & faculty voice warnings). Off by default." />
           {f.exam_type === 'LAB' && (
             <>

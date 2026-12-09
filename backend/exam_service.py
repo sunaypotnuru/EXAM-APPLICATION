@@ -297,11 +297,12 @@ EVENT_RULES: Dict[str, Tuple[str, int, str]] = {
     "AUDIO_ANOMALY": ("MEDIUM", 1, "Suspicious voice/audio activity detected"),
     "VOICE_DETECTED": ("MEDIUM", 1, "Human speech detected"),
     "CAMERA_BLOCKED": ("HIGH", 2, "Camera feed blocked or blacked out"),
+    "CAMERA_HARDWARE_ABSENT": ("INFO", 0, "No camera hardware attached to workstation"),
     "AUDIO_BLOCKED": ("INFO", 0, "Microphone unavailable or permission denied"),
     "VIRTUAL_CAMERA_DETECTED": ("CRITICAL", 5, "Virtual camera software detected"),
     "VIRTUAL_CAMERA_DRIVER_REGISTERED": ("INFO", 0, "Idle virtual camera driver registered"),
     "VIRTUAL_AUDIO_DETECTED": ("HIGH", 3, "Virtual audio cable / routing detected"),
-    "BLUETOOTH_AUDIO_BLOCKED": ("HIGH", 2, "Unauthorized Bluetooth / wireless audio blocked"),
+    "BLUETOOTH_AUDIO_BLOCKED": ("INFO", 0, "Bluetooth / wireless audio disabled during exam"),
     "HOSTS_FILE_TAMPERED": (
         "CRITICAL",
         5,
@@ -894,6 +895,7 @@ class ExamService:
             "require_agent",
             "block_vm",
             "auto_lock",
+            "enable_camera_proctoring",
             "audio_proctoring",
             "allow_file_create",
             "allow_code_completion",
@@ -1090,6 +1092,7 @@ class ExamService:
             "block_vm": True,
             "auto_lock": True,
             "max_violations": 10,
+            "enable_camera_proctoring": True,
             "audio_proctoring": False,
             "allow_file_create": True,
             "allow_code_completion": True,
@@ -1180,6 +1183,7 @@ class ExamService:
                 "block_vm",
                 "auto_lock",
                 "max_violations",
+                "enable_camera_proctoring",
                 "audio_proctoring",
                 "allow_file_create",
                 "allow_code_completion",
@@ -1248,6 +1252,7 @@ class ExamService:
                     "instructions",
                     "max_violations",
                     "auto_lock",
+                    "enable_camera_proctoring",
                     "audio_proctoring",
                     "require_agent",
                     "block_vm",
@@ -1349,6 +1354,7 @@ class ExamService:
                     "room": updated_slot.get("room", ""),
                     "max_violations": updated_slot.get("max_violations", 10),
                     "auto_lock": bool(updated_slot.get("auto_lock", True)),
+                    "enable_camera_proctoring": bool(updated_slot.get("enable_camera_proctoring", True)),
                     "audio_proctoring": bool(updated_slot.get("audio_proctoring", False)),
                     "require_agent": bool(updated_slot.get("require_agent", False)),
                     "block_vm": bool(updated_slot.get("block_vm", True)),
@@ -3951,6 +3957,7 @@ class ExamService:
             "block_vm": bool(slot.get("block_vm", True)),
             "auto_lock": bool(slot.get("auto_lock", True)),
             "max_violations": int(slot.get("max_violations") or 10),
+            "enable_camera_proctoring": bool(slot.get("enable_camera_proctoring", True)),
             "audio_proctoring": bool(slot.get("audio_proctoring", False)),
             "late_entry_mins": int(slot.get("late_entry_mins") or 0),
             "negative_marking": bool(slot.get("negative_marking", False)),
@@ -5115,6 +5122,7 @@ th{{background:#f1f5f9;}}
                 "require_agent": slot.get("require_agent", False),
                 "auto_lock": bool(slot.get("auto_lock", True)),
                 "block_vm": bool(slot.get("block_vm", True)),
+                "enable_camera_proctoring": bool(slot.get("enable_camera_proctoring", True)),
                 "audio_proctoring": bool(slot.get("audio_proctoring", False)),
                 "allow_file_create": slot.get("allow_file_create", True),
                 "allow_code_completion": bool(slot.get("allow_code_completion", True)),
@@ -5750,6 +5758,34 @@ th{{background:#f1f5f9;}}
                     "is_locked": True,
                     "violation_points": fresh.get("violation_points", 0),
                 }
+
+            if event_type == "CAMERA_HARDWARE_ABSENT":
+                ai = dict(fresh.get("agent_info") or {})
+                if ai.get("has_camera") is not False:
+                    ai["has_camera"] = False
+                    self._update_candidate(slot["id"], roll, {"agent_info": ai})
+                    fresh["agent_info"] = ai
+
+            if event_type in ("CAMERA_BLOCKED", "NO_FACE", "MULTIPLE_FACES", "LOOKING_AWAY"):
+                if not bool(fresh_slot.get("enable_camera_proctoring", True)):
+                    return {
+                        "throttled": True,
+                        "suppressed": True,
+                        "reason": "camera_proctoring_disabled",
+                        "is_locked": is_locked_state,
+                        "violation_points": fresh.get("violation_points", 0),
+                    }
+                cand_ai = fresh.get("agent_info") or {}
+                if (isinstance(details, dict) and details.get("has_camera") is False) or (
+                    isinstance(cand_ai, dict) and cand_ai.get("has_camera") is False
+                ):
+                    return {
+                        "throttled": True,
+                        "suppressed": True,
+                        "reason": "no_camera_hardware",
+                        "is_locked": is_locked_state,
+                        "violation_points": fresh.get("violation_points", 0),
+                    }
 
             if event_type in ("AUDIO_ANOMALY", "VOICE_DETECTED"):
                 if not bool(fresh_slot.get("audio_proctoring", False)):
