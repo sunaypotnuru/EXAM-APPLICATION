@@ -1738,8 +1738,9 @@ async def student_tests(req: TestRunReq, request: Request):
     files = await run_in_threadpool(
         service.get_drafts, ctx.slot["id"], ctx.cand["roll_number"]
     )
+    test_cand = dict(ctx.cand, roll_number=f"TEST_{ctx.cand['roll_number']}")
     return await service.run_tests(
-        ctx.slot, ctx.cand, files, include_hidden=False, only_id=req.test_id
+        ctx.slot, test_cand, files, include_hidden=False, only_id=req.test_id
     )
 
 
@@ -2893,16 +2894,16 @@ def download_native_installer(os_name: str, arch: str = ""):
 
     if clean_os in ("faculty-macos", "faculty-mac"):
         if is_mac_intel:
-            patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*x86_64.dmg", "ExamProctorFaculty-*x86_64.pkg", "ExamProctorFaculty-*.dmg", "ExamProctorFaculty-*.pkg")
+            patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*x86_64.dmg", "ExamProctorFaculty-*x86_64.pkg")
         elif is_mac_arm:
-            patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*arm64.dmg", "ExamProctorFaculty-*arm64.pkg", "ExamProctorFaculty-*.dmg", "ExamProctorFaculty-*.pkg")
+            patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*arm64.dmg", "ExamProctorFaculty-*arm64.pkg")
         else:
             patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*.dmg", "ExamProctorFaculty-*.pkg")
     elif clean_os in ("macos", "mac", "darwin"):
         if is_mac_intel:
-            patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*x86_64.pkg", "ExamProctor-*.pkg", "Install ExamProctor.pkg", "ExamProctor-*x86_64.dmg", "ExamProctor-*.dmg", "ExamProctorSetup-universal2.dmg")
+            patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*x86_64.pkg", "ExamProctor-*x86_64.dmg", "ExamProctorSetup-universal2.dmg")
         elif is_mac_arm:
-            patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*arm64.pkg", "ExamProctor-*.pkg", "Install ExamProctor.pkg", "ExamProctor-*arm64.dmg", "ExamProctor-*.dmg", "ExamProctorSetup-universal2.dmg")
+            patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*arm64.pkg", "ExamProctor-*arm64.dmg", "ExamProctorSetup-universal2.dmg")
         else:
             patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*.pkg", "Install ExamProctor.pkg", "ExamProctor-*.dmg", "ExamProctorSetup-universal2.dmg")
     else:
@@ -5490,15 +5491,22 @@ async def cand_run_code(slot_id: str, roll: str, req: RunReq, request: Request):
         raise HTTPException(400, "No code files found for this candidate.")
 
     entry_file = req.entry_file or files[0]["file_path"]
-    env = await run_in_threadpool(_program_env, slot, cand["roll_number"])
+    fac_roll = f"FACULTY_{cand['roll_number']}"
+    env = await run_in_threadpool(_program_env, slot, fac_roll)
     try:
+        if service._sql_enabled(slot) and str(slot.get("sql_dialect") or "mysql").lower() == "sqlite":
+            cand_sqlite = sandbox.workspace_dir(slot["id"], cand["roll_number"]) / "lab_workspace.sqlite"
+            if cand_sqlite.is_file():
+                fac_dir = sandbox.workspace_dir(slot["id"], fac_roll)
+                fac_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cand_sqlite, fac_dir / "lab_workspace.sqlite")
         return await sandbox.execute(
             slot["id"],
-            f"FACULTY_{cand['roll_number']}",
+            fac_roll,
             files,
             entry_file,
             req.stdin or "",
-            _sql_factory(slot, cand["roll_number"]),
+            _sql_factory(slot, fac_roll),
             extra_env=env,
         )
     except ValueError as exc:

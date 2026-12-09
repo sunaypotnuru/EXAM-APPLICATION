@@ -2349,6 +2349,7 @@ class Watchdog:
         self._orig_mute: Optional[bool] = None
         self._secondary_blankers: List[int] = []
         self._reported_bt_audio_devs: Dict[str, float] = {}
+        self._bt_audit_lock = threading.Lock()
         
         # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
         self._has_announced_lock: bool = False
@@ -4300,7 +4301,15 @@ class Watchdog:
         headphones, 3.5mm headsets, and rogue audio devices dynamically connected during the exam."""
         if not IS_WINDOWS or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"):
             return
+        if not (self.running and self.enforcing):
+            return
+        bt_lock = getattr(self, "_bt_audit_lock", None)
+        if bt_lock is not None:
+            if not bt_lock.acquire(timeout=0.5):
+                return
         try:
+            if not (self.running and self.enforcing):
+                return
             ps_script = (
                 "$devices = Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | "
                 "Where-Object { ($_.Status -eq 'OK' -or $_.Status -eq 'Degraded') -and ($_.InstanceId -like '*BTHENUM*' -or $_.InstanceId -like '*BTHHFENUM*' -or $_.InstanceId -like '*BTHLE*' -or $_.FriendlyName -match 'AirPods|Buds|Bluetooth|Wireless|boAt|Rockerz|USB Audio|Dongle') -and ($_.FriendlyName -notmatch 'Speaker|Built-in|Internal') }; "
@@ -4313,6 +4322,8 @@ class Watchdog:
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
                 capture_output=True, text=True, timeout=4, **_hidden_spawn_kwargs()
             )
+            if not (self.running and self.enforcing):
+                return
             detected = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
             if detected:
                 dev_str = ", ".join(detected[:3])
@@ -4324,13 +4335,19 @@ class Watchdog:
                 if dev_str not in seen_bt or (now_mono - seen_bt[dev_str]) >= 300.0:
                     seen_bt[dev_str] = now_mono
                     self.report("BLUETOOTH_AUDIO_BLOCKED", f"Unauthorized Bluetooth/audio device detected: {dev_str}", throttle_s=30)
-                if self._audio:
+                if self._audio and self.running and self.enforcing:
                     try:
                         self._audio.force_full()
                     except Exception:
                         pass
         except Exception:
             pass
+        finally:
+            if bt_lock is not None:
+                try:
+                    bt_lock.release()
+                except RuntimeError:
+                    pass
 
     def volume_loop(self) -> None:
         if not IS_WINDOWS or not self._audio:
@@ -5062,25 +5079,36 @@ class Watchdog:
             except Exception:
                 pass
 
-        # 2. Restore System Volume
-        if IS_WINDOWS and self._audio and self._orig_vol is not None:
-            try:
-                self._audio.restore(self._orig_vol, bool(self._orig_mute))
-                print(f"[VOLUME] Restored original workstation volume to {round(self._orig_vol * 100)}%.")
-            except Exception:
-                pass
+        # Wait for any in-flight _audit_audio_and_bluetooth before restoring volume & Bluetooth
+        bt_lock = getattr(self, "_bt_audit_lock", None)
+        if bt_lock is not None:
+            bt_lock.acquire(timeout=5.0)
+        try:
+            # 2. Restore System Volume
+            if IS_WINDOWS and self._audio and self._orig_vol is not None:
+                try:
+                    self._audio.restore(self._orig_vol, bool(self._orig_mute))
+                    print(f"[VOLUME] Restored original workstation volume to {round(self._orig_vol * 100)}%.")
+                except Exception:
+                    pass
 
-        # 2b. Restore Bluetooth Service and Audio Endpoints if disabled
-        if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
-            try:
-                subprocess.run(["net", "start", "bthserv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False, **_hidden_spawn_kwargs())
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                     "try { Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, **_hidden_spawn_kwargs()
-                )
-            except Exception:
-                pass
+            # 2b. Restore Bluetooth Service and Audio Endpoints if disabled
+            if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+                try:
+                    subprocess.run(["net", "start", "bthserv"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False, **_hidden_spawn_kwargs())
+                    subprocess.run(
+                        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                         "try { Get-PnpDevice -Class Bluetooth, AudioEndpoint -ErrorAction SilentlyContinue | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}"],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, **_hidden_spawn_kwargs()
+                    )
+                except Exception:
+                    pass
+        finally:
+            if bt_lock is not None:
+                try:
+                    bt_lock.release()
+                except RuntimeError:
+                    pass
 
         # 3. Signal secondary display blanker owner thread to destroy blanker HWNDs safely
         if IS_WINDOWS:

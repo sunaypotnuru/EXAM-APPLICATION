@@ -105,6 +105,36 @@ _PRECISION_TOUCHPAD_KEYS: Tuple[str, ...] = (
     "AllowEdgeSwipe",
 )
 
+_ELAN_TOUCHPAD_KEYS: Tuple[str, ...] = (
+    "ThreeFinger_Swipe_Enable", "ThreeFinger_Tap_Enable", "ThreeFingerMove_Enable",
+    "FourFinger_Swipe_Enable", "FourFinger_Tap_Enable", "FourFingerMove_Enable",
+    "Edge_Swipe_Enable", "Mag_Enable", "Rotation_Enable",
+    "3FingerSlideEnabled", "4FingerSlideEnabled",
+    "3FingerTapEnabled", "4FingerTapEnabled",
+    "SwitchWindow_Enable", "ShowDesktop_Enable",
+)
+_SYN_TOUCHPAD_KEYS: Tuple[str, ...] = (
+    "3FingerGestures", "4FingerGestures", "3FingerSwipe", "4FingerSwipe",
+    "3FingerTap", "4FingerTap", "ThreeFingerAction", "FourFingerAction",
+    "MultiFingerGestures", "ThreeFingerSwipeAction", "FourFingerSwipeAction",
+)
+_ALPS_TOUCHPAD_KEYS: Tuple[str, ...] = (
+    "ThreeFingerGesture", "FourFingerGesture", "ThreeFingerSwipe", "FourFingerSwipe", "MultiFingerEnable",
+)
+_ASUS_TOUCHPAD_KEYS: Tuple[str, ...] = (
+    "ThreeFingerSwipe", "FourFingerSwipe", "ThreeFingerTap", "FourFingerTap",
+)
+_VENDOR_TOUCHPAD_SPECS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("ELAN_SmartPad", r"Software\Elantech\SmartPad", _ELAN_TOUCHPAD_KEYS),
+    ("ELAN_Gesture", r"Software\Elantech\Gesture", _ELAN_TOUCHPAD_KEYS),
+    ("SYN_Defaults", r"Software\Synaptics\SynTP\Defaults", _SYN_TOUCHPAD_KEYS),
+    ("SYN_Enh", r"Software\Synaptics\SynTPEnh", _SYN_TOUCHPAD_KEYS),
+    ("ALPS_Gesture", r"Software\Alps\Apoint\Gesture", _ALPS_TOUCHPAD_KEYS),
+    ("ALPS_Apoint", r"Software\Alps\Apoint", _ALPS_TOUCHPAD_KEYS),
+    ("ASUS", r"Software\ASUS\ASUS Smart Gesture", _ASUS_TOUCHPAD_KEYS),
+)
+_EDGEUI_POLICY_KEYS: Tuple[str, ...] = ("AllowEdgeSwipe", "TurnOffMultitaskingGestures")
+
 
 def default_state_dir() -> Path:
     base = os.environ.get("ProgramData") or os.environ.get("ALLUSERSPROFILE") or r"C:\ProgramData"
@@ -326,6 +356,7 @@ class WindowsRecoveryCoordinator:
         self._stop_ev = threading.Event()
         self._watchdog_thread: Optional[threading.Thread] = None
         self._bt_cancel_ev = threading.Event()
+        self._bt_lock_thread: Optional[threading.Thread] = None
 
     def recover_stale_checkpoint_if_needed(self) -> bool:
         """Boot / startup invariant: roll back any leftover checkpoint whose agent PID is dead."""
@@ -866,7 +897,9 @@ class WindowsRecoveryCoordinator:
                     timeout=12.0,
                 )
 
-            threading.Thread(target=_disable_bt_audio, name="win-bt-lock", daemon=True).start()
+            bt_thread = threading.Thread(target=_disable_bt_audio, name="win-bt-lock", daemon=True)
+            self._bt_lock_thread = bt_thread
+            bt_thread.start()
             if pa is not None:
                 try:
                     import winreg
@@ -906,6 +939,27 @@ class WindowsRecoveryCoordinator:
                                             pass
                             except OSError:
                                 pass
+                            try:
+                                with winreg.OpenKey(r_hive, f"{pfx}SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI", 0, winreg.KEY_READ) as euk:
+                                    for kname in _EDGEUI_POLICY_KEYS:
+                                        try:
+                                            v, vt = winreg.QueryValueEx(euk, kname)
+                                            tp_snap[f"{tag}|EDGEUI|{kname}"] = {"v": v, "t": vt}
+                                        except FileNotFoundError:
+                                            pass
+                            except OSError:
+                                pass
+                            for v_tag, v_subpath, v_keys in _VENDOR_TOUCHPAD_SPECS:
+                                try:
+                                    with winreg.OpenKey(r_hive, f"{pfx}{v_subpath}", 0, winreg.KEY_READ) as vk:
+                                        for kname in v_keys:
+                                            try:
+                                                v, vt = winreg.QueryValueEx(vk, kname)
+                                                tp_snap[f"{tag}|{v_tag}|{kname}"] = {"v": v, "t": vt}
+                                            except FileNotFoundError:
+                                                pass
+                                except OSError:
+                                    pass
                         _atomic_write_json(tp_backup_file, tp_snap)
 
                     # Keep AutoRestartShell = 1 briefly so bouncing explorer.exe flushes Windows 11 ImmersiveSettingsCache
@@ -926,6 +980,13 @@ class WindowsRecoveryCoordinator:
                             with winreg.CreateKeyEx(hive_obj, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", 0, winreg.KEY_SET_VALUE) as pk:
                                 for kname in ptp_keys:
                                     winreg.SetValueEx(pk, kname, 0, winreg.REG_DWORD, 0)
+                            for _v_tag, v_subpath, v_keys in _VENDOR_TOUCHPAD_SPECS:
+                                try:
+                                    with winreg.OpenKey(hive_obj, f"{pfx}{v_subpath}", 0, winreg.KEY_SET_VALUE) as vk:
+                                        for kname in v_keys:
+                                            winreg.SetValueEx(vk, kname, 0, winreg.REG_DWORD, 0)
+                                except OSError:
+                                    pass
                             if pfx:
                                 with winreg.CreateKeyEx(hive_obj, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", 0, winreg.KEY_SET_VALUE) as ak:
                                     winreg.SetValueEx(ak, "DisabledHotkeys", 0, winreg.REG_SZ, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -1011,6 +1072,39 @@ class WindowsRecoveryCoordinator:
                                             winreg.SetValueEx(pk, kname, 0, winreg.REG_DWORD, 1)
                     except OSError:
                         pass
+                    for v_tag, v_subpath, v_keys in _VENDOR_TOUCHPAD_SPECS:
+                        try:
+                            with winreg.OpenKey(r_hive, f"{pfx}{v_subpath}", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as vk:
+                                for kname in v_keys:
+                                    ent = tp_snap.get(f"{tag}|{v_tag}|{kname}")
+                                    if isinstance(ent, dict) and "v" in ent:
+                                        winreg.SetValueEx(vk, kname, 0, int(ent.get("t", winreg.REG_DWORD)), ent["v"])
+                                    elif has_tp_backup:
+                                        try:
+                                            winreg.DeleteValue(vk, kname)
+                                        except FileNotFoundError:
+                                            pass
+                                    else:
+                                        try:
+                                            _, vtype = winreg.QueryValueEx(vk, kname)
+                                            winreg.SetValueEx(vk, kname, 0, vtype, 1)
+                                        except FileNotFoundError:
+                                            pass
+                        except OSError:
+                            pass
+                    try:
+                        with winreg.OpenKey(r_hive, f"{pfx}SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as euk:
+                            for kname in _EDGEUI_POLICY_KEYS:
+                                ent = tp_snap.get(f"{tag}|EDGEUI|{kname}")
+                                if isinstance(ent, dict) and "v" in ent:
+                                    winreg.SetValueEx(euk, kname, 0, int(ent.get("t", winreg.REG_DWORD)), ent["v"])
+                                else:
+                                    try:
+                                        winreg.DeleteValue(euk, kname)
+                                    except FileNotFoundError:
+                                        pass
+                    except OSError:
+                        pass
 
                 _restore_tp_for_hive("HKLM", winreg.HKEY_LOCAL_MACHINE, "")
                 try:
@@ -1060,6 +1154,10 @@ class WindowsRecoveryCoordinator:
             except Exception as exc:
                 _LOG.warning("Session hive / Explorer restore warning: %s", exc)
             self._bt_cancel_ev.set()
+            bt_th = self._bt_lock_thread
+            if bt_th is not None and bt_th.is_alive() and bt_th != threading.current_thread():
+                bt_th.join(timeout=8.0)
+            self._bt_lock_thread = None
             rule = str(payload.get("firewall_rule") or "")
             if rule:
                 self._safe_run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], timeout=5.0)

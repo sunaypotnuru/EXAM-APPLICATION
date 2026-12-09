@@ -5142,10 +5142,27 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
     if resolved_user:
         _RESTORE_USER_TLS.user = resolved_user
     try:
-        if IS_MAC and _euid() == 0 and not _mac_console_user() and not os.environ.get("PYTEST_CURRENT_TEST"):
-            # Running as root at loginwindow before any user is logged in and no target_user known;
-            # keep recovery state files intact so restoration retries on user login/startup.
-            return False
+        if IS_MAC and _euid() == 0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+            # Running as root at loginwindow before any user has an active Aqua GUI session:
+            # keep recovery state files intact so the daemon retries on user login.
+            console_uid = 0
+            try:
+                if os.path.exists("/dev/console"):
+                    console_uid = os.stat("/dev/console").st_uid
+            except OSError:
+                console_uid = 0
+            target_u = (resolved_user or _mac_console_user() or "").strip()
+            aqua_ready = False
+            if console_uid > 0 and target_u and target_u != "root":
+                try:
+                    import pwd
+                    t_uid = pwd.getpwnam(target_u).pw_uid
+                    rc_gui, _ = _run(["launchctl", "print", f"gui/{t_uid}"], timeout=2.0)
+                    aqua_ready = (rc_gui == 0)
+                except Exception:
+                    aqua_ready = False
+            if not aqua_ready:
+                return False
 
         ok = True
         vol_file = os.path.join(state_dir, "volume_state.json")
@@ -5154,34 +5171,45 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                 with open(vol_file, encoding="utf-8") as vfh:
                     vdata = json.load(vfh)
                 audio = AudioPosix()
-                if audio.available() and "level" in vdata:
-                    audio.set(float(vdata["level"]), bool(vdata.get("muted", False)))
-                os.unlink(vol_file)
+                if "level" in vdata:
+                    if audio.available():
+                        audio.set(float(vdata["level"]), bool(vdata.get("muted", False)))
+                        os.unlink(vol_file)
+                    else:
+                        ok = False
+                else:
+                    os.unlink(vol_file)
             except Exception:
-                pass
+                ok = False
 
         bt_file = os.path.join(state_dir, "bt_state.json")
         if os.path.isfile(bt_file):
             try:
                 with open(bt_file, encoding="utf-8") as bfh:
                     bdata = json.load(bfh)
+                bt_restored = True
                 if IS_MAC and bdata.get("controller_power") == 1:
                     if _euid() == 0:
                         _run(["defaults", "write", "/Library/Preferences/com.apple.Bluetooth", "ControllerPowerState", "-int", "1"])
-                        _run(
+                        rc_bt, _ = _run(
                             [
                                 "osascript", "-l", "JavaScript", "-e",
                                 'ObjC.import("IOBluetooth");ObjC.bindFunction("IOBluetoothPreferenceSetControllerPowerState",["void",["int"]]);$.IOBluetoothPreferenceSetControllerPowerState(1);',
                             ],
                             as_user=True,
                         )
+                        rc_bu = 0
                         if _have("blueutil"):
-                            _run(["blueutil", "-p", "1"], as_user=True)
+                            rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
+                        bt_restored = (rc_bt == 0 or rc_bu == 0)
                     else:
                         _mac_bluetooth_power_set(1)
-                os.unlink(bt_file)
+                if bt_restored:
+                    os.unlink(bt_file)
+                else:
+                    ok = False
             except Exception:
-                pass
+                ok = False
 
         dock_file = os.path.join(state_dir, "dock_state.json")
         if not os.path.isfile(dock_file):

@@ -114,9 +114,8 @@
 
       <Label X="16" Y="194" Width="-16" Height="22" FontId="3" DisablePrefix="yes">#(loc.OptionsShortcutsLabel)</Label>
       <Checkbox Name="CREATE_DESKTOP_SHORTCUT" X="16" Y="222" Width="-16" Height="22" TabStop="yes" FontId="3">#(loc.DesktopShortcutCheckbox)</Checkbox>
-      <Checkbox Name="CREATE_STARTMENU_SHORTCUT" X="16" Y="248" Width="-16" Height="22" TabStop="yes" FontId="3">#(loc.StartMenuShortcutCheckbox)</Checkbox>
 
-      <Label X="16" Y="288" Width="-16" Height="56" FontId="4" DisablePrefix="yes">#(loc.OptionsSummaryNote)</Label>
+      <Label X="16" Y="264" Width="-16" Height="56" FontId="4" DisablePrefix="yes">#(loc.OptionsSummaryNote)</Label>
 
       <Button Name="OptionsBackButton" X="-212" Y="-14" Width="90" Height="28" TabStop="yes" FontId="0">
         <Text>#(loc.BackButton)</Text>

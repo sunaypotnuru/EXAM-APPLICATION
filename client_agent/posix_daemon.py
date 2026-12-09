@@ -246,11 +246,22 @@ class PosixRecoveryCoordinator:
         self._stop_ev.clear()
 
         def _loop() -> None:
+            last_stale_retry = 0.0
             while not self._stop_ev.wait(poll_sec):
                 with self._lock:
                     pid = self._active_pid
                     ctime = self._active_create_time
                     if not pid:
+                        # Retry deferred stale recovery (e.g. macOS boot before GUI Aqua login)
+                        if self._ckpt_file.exists() and (time.monotonic() - last_stale_retry) >= max(poll_sec, 5.0):
+                            last_stale_retry = time.monotonic()
+                            ckpt = _read_json(self._ckpt_file) or {}
+                            if ckpt.get("exam_active"):
+                                stale_pid = int(ckpt.get("agent_pid") or 0)
+                                stale_ctime = ckpt.get("agent_create_time")
+                                if not stale_pid or not _is_pid_alive(stale_pid, expected_create_time=stale_ctime):
+                                    _LOG.warning("Retrying deferred POSIX crash/reboot rollback for pid=%d", stale_pid)
+                                    self._restore_unlocked(ckpt)
                         continue
                     if not _is_pid_alive(pid, expected_create_time=ctime):
                         ckpt = _read_json(self._ckpt_file) or {}

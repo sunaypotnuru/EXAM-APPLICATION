@@ -13,12 +13,14 @@
     </BootstrapperApplication>
 
     <Variable Name="SERVER_URL" Type="string" Value="$(var.DefaultServerUrl)" bal:Overridable="yes" />
+    <Variable Name="CREATE_DESKTOP_SHORTCUT" Type="string" Value="1" bal:Overridable="yes" />
 
     <Chain>
       <MsiPackage Id="ExamProctorFacultyMsi"
                   SourceFile="$(var.MsiPath)"
                   Vital="yes">
         <MsiProperty Name="SERVER_URL" Value="[SERVER_URL]" />
+        <MsiProperty Name="CREATE_DESKTOP_SHORTCUT" Value="[CREATE_DESKTOP_SHORTCUT]" />
       </MsiPackage>
     </Chain>
 

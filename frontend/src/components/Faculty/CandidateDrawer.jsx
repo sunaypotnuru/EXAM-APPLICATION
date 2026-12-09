@@ -1037,8 +1037,13 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               <div className="f-stat tone-green">
                 <div className="f-stat-icon"><CheckCircle size={20} /></div>
                 <div>
-                  <div className="f-stat-val">{marks !== '' ? marks : (info?.submission?.faculty_marks ?? '—')}</div>
+                  <div className="f-stat-val">{info?.submission?.faculty_marks ?? '—'}</div>
                   <div className="f-stat-label">Assigned Faculty Marks</div>
+                  {marks !== '' && String(info?.submission?.faculty_marks ?? '') !== String(marks) && (
+                    <div style={{ fontSize: '.72rem', color: '#b45309', marginTop: 3 }}>
+                      Unsaved draft: {marks}
+                    </div>
+                  )}
                   {info?.submission?.graded_at && (
                     <div style={{ fontSize: '.72rem', color: '#166534', marginTop: 3 }}>
                       Graded: {fmtDateTime(info.submission.graded_at)}

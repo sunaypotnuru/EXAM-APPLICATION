@@ -72,7 +72,7 @@ function FacultyAvatar({ user, size = 38 }) {
 
 export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
   const rawPlatform = detectPlatform();
-  const os = rawPlatform === 'macos' ? 'macos' : 'windows';
+  const os = rawPlatform === 'macos' ? 'macos' : (rawPlatform === 'linux' ? 'linux' : 'windows');
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
   const [page, setPage] = useState('download');
@@ -433,18 +433,24 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                       </div>
                     </div>
                   </div>
-                  <a
-                    href={facultyApi.installerUrl(os)}
-                    download
-                    onClick={(e) => {
-                      e.preventDefault();
-                      setError('');
-                      facultyApi.downloadInstaller(os).catch((err) => setError(err?.message || 'Unable to start installer download.'));
-                    }}
-                    className="stu-pbtn primary"
-                  >
-                    <Download size={16} /> Download ExamProctor Faculty ({os === 'macos' ? 'macOS' : 'Windows x64'})
-                  </a>
+                  {os === 'linux' ? (
+                    <span className="stu-pbtn" style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', cursor: 'default' }}>
+                      Linux Faculty Desktop Not Bundled — Use Windows / macOS Below
+                    </span>
+                  ) : (
+                    <a
+                      href={facultyApi.installerUrl(os)}
+                      download
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setError('');
+                        facultyApi.downloadInstaller(os).catch((err) => setError(err?.message || 'Unable to start installer download.'));
+                      }}
+                      className="stu-pbtn primary"
+                    >
+                      <Download size={16} /> Download ExamProctor Faculty ({os === 'macos' ? 'macOS' : 'Windows x64'})
+                    </a>
+                  )}
                 </div>
               </div>
 
@@ -455,8 +461,17 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                 </p>
                 <ol className="stu-steps-list">
                   <li>
-                    Click <b>Download ExamProctor Faculty</b> above and install{' '}
-                    <code>{os === 'macos' ? 'ExamProctorFaculty-*.dmg / .pkg' : 'ExamProctorFacultySetup-x64.exe'}</code>.
+                    {os === 'linux' ? (
+                      <>
+                        Pre-built <b>ExamProctor Faculty</b> installers are currently packaged for{' '}
+                        <code>Windows (.exe / .msi)</code> and <code>macOS (.dmg / .pkg)</code>. Select an installer below for your workstation:
+                      </>
+                    ) : (
+                      <>
+                        Click <b>Download ExamProctor Faculty</b> above and install{' '}
+                        <code>{os === 'macos' ? 'ExamProctorFaculty-*.dmg / .pkg' : 'ExamProctorFacultySetup-x64.exe'}</code>.
+                      </>
+                    )}
                   </li>
                   <li>
                     Open <b>ExamProctor Faculty</b> from your Desktop icon or <code>/Applications</code> — it connects automatically to the examination server.

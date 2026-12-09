@@ -410,6 +410,27 @@ export default function UnlockPortal() {
       {/* Right Column: Interactive Card */}
       <div className="rec-panel">
         <div className="rec-card">
+          {error && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 10,
+                padding: '12px 14px',
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                borderRadius: 10,
+                color: '#991b1b',
+                fontSize: '.85rem',
+                marginBottom: 20,
+                lineHeight: 1.45,
+              }}
+            >
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>{error}</span>
+            </div>
+          )}
+
           {!verifiedData ? (
             /* --- STATE 1: Identity Verification Form --- */
             <div>
@@ -437,27 +458,6 @@ export default function UnlockPortal() {
                   Provide your persistent student credentials to unlock native ExamProctor workstation restoration.
                 </p>
               </div>
-
-              {error && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: 10,
-                    padding: '12px 14px',
-                    background: '#fef2f2',
-                    border: '1px solid #fecaca',
-                    borderRadius: 10,
-                    color: '#991b1b',
-                    fontSize: '.85rem',
-                    marginBottom: 20,
-                    lineHeight: 1.45,
-                  }}
-                >
-                  <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>{error}</span>
-                </div>
-              )}
 
               <form onSubmit={handleVerify} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
                 {/* Field 1: Roll Number / UUID */}
@@ -700,13 +700,13 @@ export default function UnlockPortal() {
                   </div>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '.74rem', color: '#475569', background: '#f8fafc', padding: '8px 10px', borderRadius: 6, border: '1px solid #f1f5f9' }}>
                     <span>App missing? Re-install natively:</span>
-                    <a href={studentApi.installerUrl('windows')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('windows').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('windows')} download onClick={(e) => { e.preventDefault(); setError(''); studentApi.downloadInstaller('windows').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> Windows
                     </a>
-                    <a href={studentApi.installerUrl('macos')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('macos').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('macos')} download onClick={(e) => { e.preventDefault(); setError(''); studentApi.downloadInstaller('macos').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> macOS
                     </a>
-                    <a href={studentApi.installerUrl('linux')} download onClick={(e) => { e.preventDefault(); studentApi.downloadInstaller('linux').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <a href={studentApi.installerUrl('linux')} download onClick={(e) => { e.preventDefault(); setError(''); studentApi.downloadInstaller('linux').catch((err) => setError(err?.message || 'Download failed')); }} style={{ color: '#2563eb', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Download size={12} /> Linux
                     </a>
                   </div>

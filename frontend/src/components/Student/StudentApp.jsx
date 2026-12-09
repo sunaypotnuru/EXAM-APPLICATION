@@ -227,7 +227,7 @@ export default function StudentApp() {
     }
   }, [state, pushAnomalyAlert]);
 
-  const attemptWindowClose = useCallback(() => {
+  const attemptWindowClose = useCallback((exitReason = 'submitted') => {
     try { window.dispatchEvent(new CustomEvent('uai:clean-exit')); } catch {}
     try { sessionStorage.removeItem('uai_kiosk'); } catch {}
     if (typeof document !== 'undefined') {
@@ -237,7 +237,7 @@ export default function StudentApp() {
     if (typeof window !== 'undefined' && window.ExamProctorShell?.finishExamSession) {
       const prevTok = tokens.student();
       tokens.setStudent(null);
-      window.ExamProctorShell.finishExamSession('submitted')
+      window.ExamProctorShell.finishExamSession(exitReason || 'submitted')
         .then((res) => {
           if (res && res.ok === false) {
             if (prevTok) tokens.setStudent(prevTok);
@@ -263,22 +263,25 @@ export default function StudentApp() {
     }, 300);
   }, []);
 
-  // Auto-close kiosk browser after submission or conclusion (wait for voice command to finish first)
+  // Auto-close kiosk browser after submission, conclusion, or evacuation (wait for voice command to finish first)
   useEffect(() => {
     const isSubmitted = state?.status === 'SUBMITTED' || state?.status === 'COMPLETED' || !!submission;
+    const revLow = (revoked || '').toLowerCase();
+    const isEvacRevoked = revLow.includes('evacuat');
     const isFinishedRevoked = revoked && (
-      revoked.toLowerCase().includes('complet') ||
-      revoked.toLowerCase().includes('submit') ||
-      revoked.toLowerCase().includes('conclud') ||
-      revoked.toLowerCase().includes('finish')
+      revLow.includes('complet') ||
+      revLow.includes('submit') ||
+      revLow.includes('conclud') ||
+      revLow.includes('finish') ||
+      isEvacRevoked
     );
     if (isSubmitted || isFinishedRevoked) {
       let cancelled = false;
-      const minDelay = new Promise((resolve) => setTimeout(resolve, 6000));
+      const minDelay = new Promise((resolve) => setTimeout(resolve, isEvacRevoked ? 3000 : 6000));
       const speechDone = voiceAnnouncer.waitForSpeechCompletion(7500);
       Promise.all([minDelay, speechDone]).then(() => {
         if (!cancelled) {
-          attemptWindowClose();
+          attemptWindowClose(isEvacRevoked ? 'evacuate' : 'submitted');
         }
       });
       return () => {

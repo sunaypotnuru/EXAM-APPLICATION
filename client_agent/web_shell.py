@@ -31,6 +31,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -754,6 +755,35 @@ def show_error_dialog(title: str, message: str, app_title: str = "ExamProctor") 
         _LOG.error("Unable to display error dialog (%s): %s", title, exc)
 
 
+def forward_launch_to_existing_portal(uri_or_ticket: str, app_role: str = "student") -> bool:
+    """Forward an exam launch URI/ticket to an already-open unlocked Portal window over IPC."""
+    if not uri_or_ticket or not _qt_available():
+        return False
+    role_norm = str(app_role or "student").strip().lower()
+    if role_norm == "faculty":
+        return False
+    try:
+        import json as _json
+        from PySide6.QtNetwork import QLocalSocket
+
+        _ensure_qapp("ExamProctor")
+        probe = QLocalSocket()
+        probe.connectToServer("ExamProctor_SingleUI_v2")
+        if not probe.waitForConnected(250):
+            return False
+        payload = b"LAUNCH:" + _json.dumps({"uri": str(uri_or_ticket).strip()}).encode("utf-8") + b"\n"
+        probe.write(payload)
+        probe.flush()
+        probe.waitForBytesWritten(250)
+        probe.waitForReadyRead(400)
+        resp = bytes(probe.readAll()).decode("utf-8", errors="ignore").strip()
+        probe.disconnectFromServer()
+        return resp.startswith("OK")
+    except Exception as exc:
+        _LOG.debug("Portal IPC launch handoff unavailable: %s", exc)
+        return False
+
+
 def launch_kiosk_shell(
     start_url: str,
     *,
@@ -1034,12 +1064,14 @@ def launch_kiosk_shell(
             return super().acceptNavigationRequest(url, nav_type, is_main_frame)
 
         def _on_feature_permission(self, sec_origin: QUrl, feature: Any) -> None:
-            allowed_feats = {
-                QWebEnginePage.Feature.MediaAudioCapture,
-                QWebEnginePage.Feature.MediaVideoCapture,
-                QWebEnginePage.Feature.MediaAudioVideoCapture,
-            }
-            if is_faculty_role and hasattr(QWebEnginePage.Feature, "ClipboardReadWrite"):
+            allowed_feats: set = set()
+            if not is_faculty_role:
+                allowed_feats.update({
+                    QWebEnginePage.Feature.MediaAudioCapture,
+                    QWebEnginePage.Feature.MediaVideoCapture,
+                    QWebEnginePage.Feature.MediaAudioVideoCapture,
+                })
+            elif hasattr(QWebEnginePage.Feature, "ClipboardReadWrite"):
                 allowed_feats.add(QWebEnginePage.Feature.ClipboardReadWrite)
             if feature in allowed_feats and is_url_allowed(sec_origin.toString(), origin):
                 self.setFeaturePermission(
@@ -1106,7 +1138,7 @@ def launch_kiosk_shell(
             threading.Thread(target=_worker, name="exam-enter-worker", daemon=True).start()
 
         def _apply_enter_result(self, req_id: str, payload: Any) -> None:
-            nonlocal origin, bridge, lan_target, start_url
+            nonlocal origin, raw_origin, bridge, lan_target, start_url
             self._transition_busy = False
             if not isinstance(payload, dict) or not payload.get("ok"):
                 err_msg = (payload or {}).get("error", "Unable to start examination.") if isinstance(payload, dict) else "Unable to start examination."
@@ -1115,7 +1147,7 @@ def launch_kiosk_shell(
                 return
             res = payload.get("result") or {}
             resolved_srv = extract_origin(str(res.get("server_url") or ""))
-            if resolved_srv and req_id == "__fileopen__" and resolved_srv != extract_origin(raw_origin):
+            if resolved_srv and req_id in ("__fileopen__", "__nav__", "__ipc__") and resolved_srv != extract_origin(raw_origin):
                 new_lan = _should_bridge_lan_http(resolved_srv) if not os.environ.get("PYTEST_CURRENT_TEST") else None
                 if new_lan is not None:
                     if bridge is not None:
@@ -1128,10 +1160,11 @@ def launch_kiosk_shell(
                     origin = f"http://127.0.0.1:{bridge.port}"
                 else:
                     origin = resolved_srv
+                raw_origin = resolved_srv
                 start_url = f"{origin}/"
             query_path = str(res.get("query") or "/?kiosk=1")
-            self._owner.set_kiosk_locked(True)
             self._owner._enter_ephemeral_exam_profile()
+            self._owner.set_kiosk_locked(True)
             self._owner._view.load(QUrl(f"{origin}{query_path}"))
             self.enterExamCompleted.emit(req_id, _json.dumps({"ok": True, **res}))
 
@@ -1793,6 +1826,7 @@ def launch_kiosk_shell(
             self._exam_channel = None
             self._page = self._portal_page
             self._view.setPage(self._portal_page)
+            self._sync_shortcut_guards()
             for obj in (old_page, old_chan, old_prof):
                 if obj is not None:
                     try:
@@ -2422,10 +2456,31 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
     if ipc_server is not None:
         def _on_ipc_activate() -> None:
+            launch_uris: List[str] = []
             while ipc_server.hasPendingConnections():
                 conn = ipc_server.nextPendingConnection()
                 if conn is not None:
-                    conn.waitForReadyRead(100)
+                    conn.waitForReadyRead(150)
+                    raw_msg = bytes(conn.readAll()).decode("utf-8", errors="ignore").strip()
+                    reply = b"FOCUSED\n"
+                    for msg_line in raw_msg.splitlines():
+                        if msg_line.startswith("LAUNCH:") and on_enter_exam is not None:
+                            try:
+                                payload_obj = _json.loads(msg_line[7:])
+                                uri_val = str((payload_obj or {}).get("uri") or "").strip()
+                                if uri_val and not window.is_kiosk_locked():
+                                    launch_uris.append(uri_val)
+                                    reply = b"OK\n"
+                                elif window.is_kiosk_locked():
+                                    reply = b"LOCKED\n"
+                            except Exception:
+                                pass
+                    try:
+                        conn.write(reply)
+                        conn.flush()
+                        conn.waitForBytesWritten(150)
+                    except Exception:
+                        pass
                     conn.close()
                     conn.deleteLater()
             if window.isMinimized():
@@ -2433,6 +2488,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             window.show()
             window.raise_()
             window.activateWindow()
+            if launch_uris and not window.is_kiosk_locked():
+                QTimer.singleShot(
+                    0,
+                    lambda u=launch_uris[-1]: window._native_bridge.requestEnterExam("__ipc__", u),
+                )
 
         ipc_server.newConnection.connect(_on_ipc_activate)
 

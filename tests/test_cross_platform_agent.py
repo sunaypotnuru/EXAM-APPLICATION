@@ -2125,6 +2125,72 @@ def test_macos_parity_pause_audio_restore_and_packaging_gates(tmp_path):
     assert "setCollectionBehavior:" in ws_src
     assert "_mac_edit_menu" in ws_src
     assert "examproctor://restore" in ws_src
+    assert "import time" in ws_src
+    assert "forward_launch_to_existing_portal" in ws_src
+    assert 'req_id in ("__fileopen__", "__nav__", "__ipc__")' in ws_src
+    assert "self._sync_shortcut_guards()" in ws_src
+
+    ap_src = (PROJECT_ROOT / "client_agent" / "app_main.py").read_text(encoding="utf-8")
+    assert "import time" in ap_src
+    assert '"server_url": resolved_srv' in ap_src
+    assert "forward_launch_to_existing_portal" in ap_src
+
+
+def test_agent_bt_lock_posix_deferred_restore_and_packaging_guards(tmp_path):
+    """Regression coverage for BT/audio stop-audit lock, vendor touchpad backup, Aqua retry, and signing."""
+    import proctor_agent as pa_win
+    import posix_daemon
+    import windows_service
+
+    wd = pa_win.Watchdog("http://localhost:8000", "slot-r", "ROLL1", "key1", str(tmp_path))
+    assert hasattr(wd, "_bt_audit_lock")
+
+    coord_w = windows_service.WindowsRecoveryCoordinator(state_dir=tmp_path / "win_state")
+    assert hasattr(coord_w, "_bt_lock_thread")
+    assert "ELAN_SmartPad" in {s[0] for s in windows_service._VENDOR_TOUCHPAD_SPECS}
+    assert "SYN_Defaults" in {s[0] for s in windows_service._VENDOR_TOUCHPAD_SPECS}
+    assert "AllowEdgeSwipe" in windows_service._EDGEUI_POLICY_KEYS
+
+    # Deferred POSIX crash recovery retries once session becomes restorable even after _active_pid cleared
+    calls = []
+    state_dir = tmp_path / "posix_state"
+
+    def _exec(op, payload):
+        calls.append(op)
+        return len(calls) >= 2  # first call fails (e.g., before GUI login), second succeeds
+
+    coord_p = posix_daemon.PosixRecoveryCoordinator(state_dir=state_dir, system_executor=_exec)
+    ckpt_file = posix_daemon.checkpoint_path(state_dir)
+    ckpt_file.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_file.write_text(
+        json.dumps({"exam_active": True, "agent_pid": 99999999, "agent_create_time": 1.0}),
+        encoding="utf-8",
+    )
+    coord_p.recover_stale_checkpoint_if_needed()
+    assert calls == ["restore_all"]
+    assert ckpt_file.exists(), "Checkpoint must remain when early-boot restore returns False"
+
+    # When _active_pid is None and checkpoint still exists on disk, calling _restore_unlocked retries cleanly
+    coord_p._restore_unlocked(json.loads(ckpt_file.read_text(encoding="utf-8")))
+    assert not ckpt_file.exists(), "Checkpoint must be unlinked once deferred restore succeeds"
+
+    sh_p = PROJECT_ROOT / "scripts" / "build_macos_installer.sh"
+    if sh_p.is_file():
+        sh_src = sh_p.read_text(encoding="utf-8")
+        assert "NSBluetoothAlwaysUsageDescription" in sh_src
+        assert "*Mach-O*executable*)" in sh_src
+        assert "codesign --verify --deep --strict" in sh_src
+        assert "entitlements-faculty.plist" in sh_src
+
+    inst_dir = PROJECT_ROOT / "installer"
+    if inst_dir.is_dir():
+        assert (inst_dir / "macos" / "entitlements-faculty.plist").is_file()
+        bnd = (inst_dir / "windows" / "Bundle.wxs").read_text(encoding="utf-8")
+        fbnd = (inst_dir / "windows" / "FacultyBundle.wxs").read_text(encoding="utf-8")
+        assert 'Name="CREATE_DESKTOP_SHORTCUT"' in bnd and 'Name="CREATE_DESKTOP_SHORTCUT"' in fbnd
+        theme_xml = (inst_dir / "windows" / "ExamProctorTheme.xml").read_text(encoding="utf-8")
+        assert "CREATE_STARTMENU_SHORTCUT" not in theme_xml
+
 
 
 

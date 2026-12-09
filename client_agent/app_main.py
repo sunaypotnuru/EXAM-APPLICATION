@@ -31,6 +31,7 @@ from pathlib import Path
 import ssl
 import subprocess
 import sys
+import time
 from typing import Any, Dict, Optional, Sequence
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 import urllib.request
@@ -850,6 +851,7 @@ def create_in_app_exam_controller(default_server_url: str):
             "slot_id": slot_id,
             "roll_number": roll,
             "exam_lab_id": lab_id,
+            "server_url": resolved_srv,
         }
 
     def _on_screen_change(count: int, ev_name: str) -> None:
@@ -894,6 +896,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if intent.action == "restore":
             return run_restore_flow()
         if intent.action == "launch":
+            if (
+                web_shell is not None
+                and not os.environ.get("PYTEST_CURRENT_TEST")
+                and intent.server_url
+                and intent.ticket
+                and hasattr(web_shell, "forward_launch_to_existing_portal")
+            ):
+                fwd_uri = f"examproctor://launch?{urlencode({'server': intent.server_url, 'ticket': intent.ticket})}"
+                if web_shell.forward_launch_to_existing_portal(fwd_uri, app_role="student"):
+                    return 0
             return run_locked_exam(intent)
 
         # Default Desktop / Portal / Faculty mode (opens single unified window with predefined URL)

@@ -78,10 +78,10 @@ def test_java_sibling_lookup(tmp_path):
 
 
 def test_rate_limiter_prunes_keys():
-    rl = RateLimiter(limit=2, window=0.05)
+    rl = RateLimiter(limit=2, window=0.25)
     for i in range(300):
         assert rl.hit(f"ip{i}")
-    time.sleep(0.1)
+    time.sleep(0.32)
     for i in range(200):
         rl.hit("x")
     assert len(rl._hits) < 50
@@ -541,3 +541,137 @@ def test_posix_watchdog_stop_title_word_boundary_and_chrome_helpers(tmp_path, mo
 
     wd._disambiguate_chrome(procs)
     assert killed == [200]
+
+
+def test_transcript_marks_branding_mcq_parity_and_sql_isolation(client, fac, live_slot, tmp_path, monkeypatch):
+    """Regression coverage for LAB marks breakdown, get_branding(), MCQ breakdown parity,
+    COMPLETED test-case cache invalidation, arch-strict installer lookup, and SQL isolation."""
+    import main as m
+    from conftest import auth, student_login
+
+    svc = m.service
+
+    # 1. Verify _evaluate_mcq_responses include_items=True handles negative_points=0 trap and uncomma'd "AB"
+    slot_cfg = {"negative_marking": True, "negative_factor": 0.25}
+    qs = [
+        {
+            "id": "q1",
+            "section": "Sec 1",
+            "question": "Pick A and B",
+            "options": [{"id": "A", "text": "1"}, {"id": "B", "text": "2"}, {"id": "C", "text": "3"}],
+            "correct_option": "AB",
+            "points": 4.0,
+            "negative_points": 0,
+        },
+        {
+            "id": "q2",
+            "section": "Sec 1",
+            "question": "Wrong answer trap",
+            "options": [{"id": "A", "text": "1"}, {"id": "B", "text": "2"}],
+            "correct_option": "A",
+            "points": 4.0,
+            "negative_points": 0,
+        },
+    ]
+    mcq_eval = svc._evaluate_mcq_responses(
+        slot_cfg,
+        qs,
+        {"q1": {"selected": "AB"}, "q2": {"selected": "B"}},
+        include_items=True,
+    )
+    assert mcq_eval["score"] == 3.0
+    assert len(mcq_eval["item_results"]) == 2
+    assert mcq_eval["item_results"][0]["is_correct"] is True
+    assert mcq_eval["item_results"][0]["score"] == 4.0
+    assert mcq_eval["item_results"][1]["is_correct"] is False
+    assert mcq_eval["item_results"][1]["score"] == -1.0  # negative_points=0 uses default 0.25*4
+
+    # 2. LAB transcript breakdown uses item["marks"] and get_branding() (not missing get_system_settings)
+    branding_before = svc.get_branding()
+    cr = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIEXAM-AUDIT-FIX-ISO",
+            "exam_title": "Isolation & Transcript Audit",
+            "subject_id": "sub-002",
+            "faculty_in_charge": "Dr. Audit",
+            "target_year": "2nd Year",
+            "entry_password": "enter-1",
+            "viva_password": "viva-1",
+            "finish_password": "finish-1",
+            "duration_mins": 30,
+            "num_sets": 1,
+            "sql_dialect": "sqlite",
+            "max_violations": 6,
+            "auto_enroll": True,
+        },
+    )
+    assert cr.status_code == 200, cr.text
+    iso_slot = cr.json()["slot"]
+    assert client.put(
+        f"/api/faculty/slots/{iso_slot['id']}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "ISO paper",
+            "description": "Sum",
+            "files": [{"file_path": "sum.py", "file_content": "a, b = map(int, input().split())\nprint(a + b)\n"}],
+            "test_cases": [
+                {"id": "v1", "name": "visible", "entry_file": "sum.py", "stdin": "2 3\n", "expected_output": "5\n", "hidden": False, "marks": 4},
+                {"id": "h1", "name": "hidden", "entry_file": "sum.py", "stdin": "10 -4\n", "expected_output": "6\n", "hidden": True, "marks": 6},
+            ],
+        },
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{iso_slot['id']}/launch", headers=fac).status_code == 200
+
+    s_in = student_login(client, iso_slot["exam_lab_id"], "UAITEST000", password="pw-test", entry="enter-1")
+    sh = auth(s_in)
+    assert client.post("/api/student/start", headers=sh).status_code == 200
+    # Seed a candidate lab_workspace.sqlite file, then run /api/student/tests/run -> must NOT wipe student's sqlite file
+    stu_wdir = ps.workspace_dir(iso_slot["id"], "UAITEST000")
+    stu_wdir.mkdir(parents=True, exist_ok=True)
+    stu_db = stu_wdir / "lab_workspace.sqlite"
+    stu_db.write_bytes(b"STUDENT_LIVE_SQLITE_KEEP")
+    assert client.post("/api/student/tests/run", headers=sh, json={"files": []}).status_code == 200
+    assert stu_db.read_bytes() == b"STUDENT_LIVE_SQLITE_KEEP"
+
+    # Faculty dry-run isolates SQL factory/env to FACULTY_<roll>
+    assert client.post(
+        f"/api/faculty/slots/{iso_slot['id']}/candidates/UAITEST000/run",
+        headers=fac,
+        json={"entry_file": "sum.py", "stdin": "2 3\n"},
+    ).status_code == 200
+    assert stu_db.read_bytes() == b"STUDENT_LIVE_SQLITE_KEEP"
+
+    assert client.post("/api/student/submit", headers=sh, json={"password": "finish-1"}).status_code == 200
+    ev = client.post(f"/api/faculty/slots/{iso_slot['id']}/evaluate-all?async_mode=false&force=true", headers=fac)
+    assert ev.status_code == 200
+    assert client.post(f"/api/faculty/slots/{iso_slot['id']}/complete", headers=fac).status_code == 200
+    pub = client.post(
+        f"/api/faculty/slots/{iso_slot['id']}/publish-results",
+        headers=fac,
+        json={"published": True},
+    )
+    assert pub.status_code == 200 and pub.json()["results_published"] is True
+
+    svc.update_branding({"institution_name": "Audit Test Institute"}, actor={"email": "a@b.c", "role": "SUPER_ADMIN"})
+    try:
+        tr = svc.get_student_portal_transcript("UAITEST000", iso_slot["id"])
+        assert tr["institution"]["institution_name"] == "Audit Test Institute"
+        assert tr["result"]["breakdown"]
+        assert any(row["max_score"] == 4.0 for row in tr["result"]["breakdown"])
+    finally:
+        svc.update_branding(branding_before, actor={"email": "a@b.c", "role": "SUPER_ADMIN"})
+
+    # 3. Strict macOS arch filter does not serve arm64 package for ?arch=x86_64
+    from fastapi import HTTPException
+    proj_dir = tmp_path / "proj" / "backend"
+    rel_dir = proj_dir.parent / "release-assets"
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    (rel_dir / "ExamProctor-1.0.0-arm64.pkg").write_bytes(b"PKG_ARM64")
+    with monkeypatch.context() as mp:
+        mp.setattr(m, "PROJECT_ROOT", proj_dir)
+        with pytest.raises(HTTPException) as exc_info:
+            m.download_native_installer("macos", arch="x86_64")
+        assert exc_info.value.status_code == 404
+

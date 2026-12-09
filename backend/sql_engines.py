@@ -590,7 +590,7 @@ class SqlEngines:
                     (wdir / f"lab_workspace.sqlite{ext}").unlink(missing_ok=True)
             self._provisioned.pop((dialect, slot_id, roll.upper()), None)
 
-    def drop_candidate_everywhere(self, slot_id: str, roll: str) -> None:
+    def _drop_single_candidate(self, slot_id: str, roll: str) -> None:
         db_name, user, _ = _names(slot_id, roll)
 
         # CRITICAL-001 FIX: Validate identifiers
@@ -626,6 +626,13 @@ class SqlEngines:
                         conn.close()
             except Exception as exc:
                 logger.warning(f"Cleanup warning for {roll}: {exc}")
+
+    def drop_candidate_everywhere(self, slot_id: str, roll: str) -> None:
+        self._drop_single_candidate(slot_id, roll)
+        upper_roll = str(roll or "").upper()
+        if upper_roll and not upper_roll.startswith(("EVAL_", "TEST_", "FACULTY_")):
+            for prefix in ("EVAL_", "TEST_", "FACULTY_"):
+                self._drop_single_candidate(slot_id, f"{prefix}{roll}")
 
     # ------------------------------------------------------------------ execution context
     def context(

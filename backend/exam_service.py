@@ -1425,73 +1425,73 @@ class ExamService:
             slot["status"] = "COMPLETED"
             slot["completed_at"] = now
             self._invalidate_slot(slot)
-        sealed = 0
-        failures = []
-        to_seal = []
-        # Fetch all candidate rolls who have saved drafts (chunked beyond 10k rows)
-        drafts_rolls: Set[str] = set()
-        draft_offset = 0
-        while True:
-            batch = repo.select(
-                "code_drafts",
-                {"slot_id": slot["id"]},
-                columns="roll_number",
-                limit=5000,
-                offset=draft_offset,
-            )
-            if not batch:
-                break
-            for d in batch:
-                drafts_rolls.add(d["roll_number"])
-            if len(batch) < 5000:
-                break
-            draft_offset += 5000
-        cand_offset = 0
-        while True:
-            cand_batch = repo.select(
-                "candidates",
-                {"slot_id": slot["id"]},
-                limit=5000,
-                offset=cand_offset,
-            )
-            if not cand_batch:
-                break
-            for cand in cand_batch:
-                if cand["status"] == "SUBMITTED":
-                    continue
-                if (
-                    cand["status"] == "REGISTERED"
-                    and cand["roll_number"] not in drafts_rolls
-                ):
-                    continue  # never started → nothing to seal (shown as ABSENT)
-                to_seal.append(cand)
-            if len(cand_batch) < 5000:
-                break
-            cand_offset += 5000
-        if to_seal:
-            import concurrent.futures
+            sealed = 0
+            failures = []
+            to_seal = []
+            # Fetch all candidate rolls who have saved drafts (chunked beyond 10k rows)
+            drafts_rolls: Set[str] = set()
+            draft_offset = 0
+            while True:
+                batch = repo.select(
+                    "code_drafts",
+                    {"slot_id": slot["id"]},
+                    columns="roll_number",
+                    limit=5000,
+                    offset=draft_offset,
+                )
+                if not batch:
+                    break
+                for d in batch:
+                    drafts_rolls.add(d["roll_number"])
+                if len(batch) < 5000:
+                    break
+                draft_offset += 5000
+            cand_offset = 0
+            while True:
+                cand_batch = repo.select(
+                    "candidates",
+                    {"slot_id": slot["id"]},
+                    limit=5000,
+                    offset=cand_offset,
+                )
+                if not cand_batch:
+                    break
+                for cand in cand_batch:
+                    if cand["status"] == "SUBMITTED":
+                        continue
+                    if (
+                        cand["status"] == "REGISTERED"
+                        and cand["roll_number"] not in drafts_rolls
+                    ):
+                        continue  # never started → nothing to seal (shown as ABSENT)
+                    to_seal.append(cand)
+                if len(cand_batch) < 5000:
+                    break
+                cand_offset += 5000
+            if to_seal:
+                import concurrent.futures
 
-            with concurrent.futures.ThreadPoolExecutor(
-                max_workers=min(16, len(to_seal))
-            ) as pool:
-                futs = {
-                    pool.submit(
-                        self.seal_submission,
-                        slot,
-                        c,
-                        mode="SLOT_COMPLETED",
-                        submitted_by=actor["email"],
-                    ): c["roll_number"]
-                    for c in to_seal
-                }
-                for fut in concurrent.futures.as_completed(futs):
-                    rn = futs[fut]
-                    try:
-                        fut.result()
-                        sealed += 1
-                    except Exception as exc:
-                        failures.append(f"{rn}: {exc}")
-        self._invalidate_slot(slot)
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=min(16, len(to_seal))
+                ) as pool:
+                    futs = {
+                        pool.submit(
+                            self.seal_submission,
+                            slot,
+                            c,
+                            mode="SLOT_COMPLETED",
+                            submitted_by=actor["email"],
+                        ): c["roll_number"]
+                        for c in to_seal
+                    }
+                    for fut in concurrent.futures.as_completed(futs):
+                        rn = futs[fut]
+                        try:
+                            fut.result()
+                            sealed += 1
+                        except Exception as exc:
+                            failures.append(f"{rn}: {exc}")
+            self._invalidate_slot(slot)
         self.trigger_slot_audio_grace(slot["id"], 12.0)
         hub.broadcast_slot(
             slot["id"],
@@ -1970,6 +1970,11 @@ class ExamService:
                         {"score": None, "max_score": None, "evaluation": {}, "updated_at": utcnow()},
                         {"slot_id": slot["id"], "assigned_set": code},
                     )
+                with self._cache_lock:
+                    self._ro_paths_cache.pop((slot["id"], code), None)
+                    self._qsets_cache.pop(slot["id"], None)
+                    self._summary_cache.pop(slot["id"], None)
+                    self._slots_overview_cache = None
             else:
                 raw_files = data.get("files")
                 files = raw_files if raw_files is not None else (cur.get("files") or [])
@@ -2364,6 +2369,7 @@ class ExamService:
         slot: Dict[str, Any],
         questions: List[Dict[str, Any]],
         responses: Dict[str, Any],
+        include_items: bool = False,
     ) -> Dict[str, Any]:
         """Single source of truth for MCQ/MSQ scoring across submit and re-evaluation."""
         sec_groups: Dict[str, List[Dict[str, Any]]] = {}
@@ -2380,6 +2386,7 @@ class ExamService:
         max_score = 0.0
         total_deductions = 0.0
         sections_result = []
+        item_records_by_key: List[Dict[str, Any]] = []
 
         neg_enabled = bool(slot.get("negative_marking", False))
         neg_raw = slot.get("negative_factor")
@@ -2395,6 +2402,7 @@ class ExamService:
             default_factor = 0.25
 
         resp_map = responses if isinstance(responses, dict) else {}
+        sec_q_offset = 0
         for s_name, s_qs in sec_groups.items():
             s_max_vals = []
             for q in s_qs:
@@ -2408,7 +2416,9 @@ class ExamService:
 
             sec_unanswered = 0
             evaluated_items = []
+            sec_all_items: List[Tuple[Optional[Dict[str, Any]], Dict[str, Any]]] = []
             for idx, q in enumerate(s_qs):
+                global_idx = sec_q_offset + idx + 1
                 qid = str(q.get("id") or f"q{idx+1}").strip()
                 q_points = cls._q_points(q)
                 option_ids = {
@@ -2439,6 +2449,10 @@ class ExamService:
                 sel = resp.get("selected")
                 if sel is None:
                     sel = resp.get("selected_options")
+                if sel is None and "selected_option" in resp:
+                    sel = resp.get("selected_option")
+                if not isinstance(raw_resp, dict) and raw_resp is not None:
+                    sel = raw_resp
 
                 selected_set = set()
                 if isinstance(sel, list):
@@ -2458,6 +2472,7 @@ class ExamService:
                     else:
                         selected_set = {s_raw}
 
+                eval_entry: Optional[Dict[str, Any]] = None
                 if selected_set:
                     if selected_set == correct_set:
                         item_net = q_points
@@ -2484,7 +2499,7 @@ class ExamService:
                             penalty = 0.0
                         item_net = -penalty
 
-                    evaluated_items.append({
+                    eval_entry = {
                         "question_id": qid,
                         "points": q_points,
                         "is_correct": is_corr,
@@ -2493,9 +2508,30 @@ class ExamService:
                         "choice_group": str(q.get("choice_group") or "").strip(),
                         "selected": sorted(list(selected_set)),
                         "correct": sorted(list(correct_set)),
-                    })
+                    }
+                    evaluated_items.append(eval_entry)
                 else:
                     sec_unanswered += 1
+
+                if include_items:
+                    sec_all_items.append(
+                        (
+                            eval_entry,
+                            {
+                                "index": global_idx,
+                                "question_id": qid,
+                                "prompt": str(q.get("question") or q.get("title") or f"Question {global_idx}")[:240],
+                                "selected_option": ",".join(sorted(selected_set)) if selected_set else "—",
+                                "correct_option": ",".join(sorted(correct_set)) if correct_set else "—",
+                                "is_correct": bool(eval_entry["is_correct"]) if eval_entry else False,
+                                "score": round(float(eval_entry["net_points"]), 2) if eval_entry else 0.0,
+                                "max_score": q_points,
+                                "counted": True if eval_entry is None else False,
+                            },
+                        )
+                    )
+
+            sec_q_offset += len(s_qs)
 
             cg_filtered = []
             grouped_by_cg: Dict[str, List[Dict[str, Any]]] = {}
@@ -2514,6 +2550,16 @@ class ExamService:
                 counted_items = cg_filtered[:s_max_attempt]
             else:
                 counted_items = cg_filtered
+
+            if include_items:
+                counted_ids = {id(it) for it in counted_items}
+                for eval_entry, rec in sec_all_items:
+                    if eval_entry is not None:
+                        is_counted = id(eval_entry) in counted_ids
+                        rec["counted"] = is_counted
+                        if not is_counted:
+                            rec["score"] = 0.0
+                    item_records_by_key.append(rec)
 
             sec_score = max(0.0, sum(it["net_points"] for it in counted_items))
             sec_deductions = sum(it["penalty"] for it in counted_items)
@@ -2545,7 +2591,7 @@ class ExamService:
         final_score = max(0.0, round(earned_score, 2))
         max_score = round(max_score, 2)
         percentage = round((final_score / max_score) * 100, 2) if max_score > 0 else 0.0
-        return {
+        out: Dict[str, Any] = {
             "total_questions": total_questions,
             "attempted": attempted,
             "correct": correct,
@@ -2557,6 +2603,9 @@ class ExamService:
             "negative_deductions": round(total_deductions, 2),
             "sections": sections_result,
         }
+        if include_items:
+            out["item_results"] = item_records_by_key
+        return out
 
     def submit_student_mcq_exam(
         self,
@@ -4005,26 +4054,26 @@ class ExamService:
         actor: Dict[str, Any],
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
-        self._assert_actor_slot_access(slot, actor, require_owner=True)
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
-            raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
-        if published and str(slot.get("status") or "").upper() != "COMPLETED":
-            raise ServiceError(
-                400,
-                "Cannot publish marks or transcripts while the examination slot is still open or in draft. Conclude the exam first.",
-            )
-        now_ts = utcnow()
-        actor_email = (actor.get("email") or "") if actor else ""
-        patch = {
-            "results_published": bool(published),
-            "results_published_at": now_ts if published else None,
-            "results_published_by": actor_email if published else "",
-            "updated_at": now_ts,
-        }
-        updated_rows = repo.update("exam_slots", patch, {"id": slot["id"]})
-        with self._cache_lock:
-            self._slot_cache.pop(slot["id"], None)
-            self._summary_cache.pop(slot["id"], None)
+        with self.slot_lock_for(slot["id"]):
+            slot = self.require_slot(slot["id"])
+            self._assert_actor_slot_access(slot, actor, require_owner=True)
+            if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+                raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
+            if published and str(slot.get("status") or "").upper() != "COMPLETED":
+                raise ServiceError(
+                    400,
+                    "Cannot publish marks or transcripts while the examination slot is still open or in draft. Conclude the exam first.",
+                )
+            now_ts = utcnow()
+            actor_email = (actor.get("email") or "") if actor else ""
+            patch = {
+                "results_published": bool(published),
+                "results_published_at": now_ts if published else None,
+                "results_published_by": actor_email if published else "",
+                "updated_at": now_ts,
+            }
+            updated_rows = repo.update("exam_slots", patch, {"id": slot["id"]})
+            self._invalidate_slot(slot)
         self.audit(
             actor_email,
             actor.get("role") or "FACULTY",
@@ -4061,13 +4110,17 @@ class ExamService:
             limit=1,
         )
         sub = subs[0] if subs else None
-        branding = self.get_system_settings() if hasattr(self, "get_system_settings") else {}
+        branding = self.get_branding()
 
         qs_rows = repo.select(
             "question_sets", {"id": f"{slot['id']}:{cand.get('assigned_set') or 'SET_A'}"}, limit=1
         )
         qs = qs_rows[0] if qs_rows else {}
         exam_type = str(slot.get("exam_type") or "LAB").upper()
+        if exam_type == "MCQ" and not (qs.get("questions") or []) and (cand.get("assigned_set") or "SET_A") != "SET_A":
+            master_qs = repo.select("question_sets", {"id": f"{slot['id']}:SET_A"}, limit=1)
+            if master_qs:
+                qs = master_qs[0]
         eval_obj = (sub.get("evaluation") or {}) if sub else {}
         if isinstance(eval_obj, str):
             try:
@@ -4153,52 +4206,20 @@ class ExamService:
                     stu_resp = json.loads(stu_resp)
                 except Exception:
                     stu_resp = {}
-            neg_enabled = bool(slot.get("negative_marking", False))
-            neg_factor = float(slot.get("negative_factor") or 0.25)
-            for idx, q in enumerate(qs.get("questions") or [], start=1):
-                qid = str(q.get("id") or f"q{idx}")
-                raw_ans = stu_resp.get(qid)
-                if isinstance(raw_ans, dict):
-                    sel_val = raw_ans.get("selected")
-                    if sel_val is None:
-                        sel_val = raw_ans.get("selected_options")
-                    if sel_val is None:
-                        sel_val = raw_ans.get("selected_option")
-                else:
-                    sel_val = raw_ans
-                if isinstance(sel_val, list):
-                    sel_str = ",".join(str(x).strip().upper() for x in sel_val if str(x).strip())
-                else:
-                    sel_str = str(sel_val or "").strip().upper()
-                corr_raw = q.get("correct_options") or q.get("correct_option") or ""
-                if isinstance(corr_raw, list):
-                    corr_str = ",".join(str(x).strip().upper() for x in corr_raw if str(x).strip())
-                else:
-                    corr_str = str(corr_raw).strip().upper()
-                q_pts = float(q.get("points") if q.get("points") is not None else (q.get("marks") or 1))
-                sel_set = {x.strip() for x in sel_str.split(",") if x.strip()}
-                corr_set = {x.strip() for x in corr_str.split(",") if x.strip()}
-                is_corr = bool(sel_set and sel_set == corr_set)
-                if is_corr:
-                    earned = q_pts
-                elif sel_set and len(corr_set) > 1 and sel_set.issubset(corr_set):
-                    is_corr = True
-                    earned = round(q_pts * (len(sel_set) / max(1, len(corr_set))), 2)
-                elif sel_set and neg_enabled:
-                    q_neg = q.get("negative_points")
-                    earned = -float(q_neg if q_neg is not None else round(q_pts * neg_factor, 2))
-                else:
-                    earned = 0.0
-                mcq_breakdown.append({
-                    "index": idx,
-                    "question_id": qid,
-                    "prompt": str(q.get("question") or q.get("title") or f"Question {idx}")[:240],
-                    "selected_option": sel_str or "—",
-                    "correct_option": corr_str or "—",
-                    "is_correct": is_corr,
-                    "score": round(earned, 2),
-                    "max_score": q_pts,
-                })
+            mcq_eval = self._evaluate_mcq_responses(
+                slot, qs.get("questions") or [], stu_resp if isinstance(stu_resp, dict) else {}, include_items=True
+            )
+            if not breakdown and mcq_eval.get("sections"):
+                for sec in mcq_eval["sections"]:
+                    breakdown.append({
+                        "label": str(sec.get("section_name") or "Section"),
+                        "attempted": int(sec.get("attempted") or 0),
+                        "total": int(sec.get("total_questions") or 0),
+                        "correct": int(sec.get("correct") or 0),
+                        "score": float(sec.get("score") or 0),
+                        "max_score": float(sec.get("max_score") or 0),
+                    })
+            mcq_breakdown = list(mcq_eval.get("item_results") or [])
         else:
             hidden_idx = 0
             for idx, item in enumerate(eval_obj.get("results") or [], start=1):
@@ -4208,7 +4229,11 @@ class ExamService:
                     lbl = f"Hidden Test Case {hidden_idx}"
                 else:
                     lbl = str(item.get("name") or item.get("id") or f"Test Case {idx}")
-                pts = float(item.get("points") or item.get("weight") or 0)
+                pts = float(
+                    item.get("marks")
+                    if item.get("marks") is not None
+                    else (item.get("points") or item.get("weight") or 0)
+                )
                 passed = bool(item.get("passed"))
                 breakdown.append({
                     "label": lbl,

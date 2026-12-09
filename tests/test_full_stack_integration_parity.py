@@ -255,53 +255,73 @@ def test_student_and_faculty_ws_contracts(client, fac, parity_slot):
     import concurrent.futures
     import asyncio
 
-    def _recv(ws, timeout=3.0):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            fut = ex.submit(ws.receive_json)
+    class _WsReader:
+        def __init__(self, ws):
+            self.ws = ws
+            self._ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+            self._pending = None
+
+        def recv(self, timeout=3.0):
+            if self._pending is None:
+                self._pending = self._ex.submit(self.ws.receive_json)
             try:
-                return fut.result(timeout=timeout)
+                msg = self._pending.result(timeout=timeout)
+                self._pending = None
+                return msg
             except concurrent.futures.TimeoutError:
                 return None
 
+        def close(self):
+            self._ex.shutdown(wait=False, cancel_futures=True)
+
     # Open Faculty WS filtering by slot_id
+    fac_verified = False
     try:
         with client.websocket_connect(
             f"/ws/faculty?token={fac_token}&slot_id={slot_id}"
         ) as fac_ws:
-            # First message is hello
-            hello_msg = _recv(fac_ws)
-            assert hello_msg and hello_msg["event"] == "hello"
-
-            # Trigger an action: lock candidate
-            client.post(
-                f"/api/faculty/slots/{slot_id}/candidates/{roll1}/lock",
-                headers=fac,
-                json={"reason": "Audit Test Lock"},
-            )
-
-            # Read faculty WS events (telemetry and candidate_changed)
-            ev1 = _recv(fac_ws)
-            ev2 = _recv(fac_ws)
-            events = [e.get("event") for e in (ev1, ev2) if e]
-            assert "candidate_changed" in events
-
-            # Unlock
-            client.post(
-                f"/api/faculty/slots/{slot_id}/candidates/{roll1}/unlock", headers=fac
-            )
-            unlock_events = set()
-            for _ in range(3):
-                ev = _recv(fac_ws)
-                if ev:
-                    unlock_events.add(ev.get("event"))
-                if "candidate_changed" in unlock_events:
-                    break
-            assert "candidate_changed" in unlock_events
-            fac_verified = True
+            f_reader = _WsReader(fac_ws)
             try:
-                fac_ws.close()
-            except Exception:
-                pass
+                # First message is hello
+                hello_msg = f_reader.recv()
+                assert hello_msg and hello_msg["event"] == "hello"
+
+                # Trigger an action: lock candidate
+                client.post(
+                    f"/api/faculty/slots/{slot_id}/candidates/{roll1}/lock",
+                    headers=fac,
+                    json={"reason": "Audit Test Lock"},
+                )
+
+                # Read faculty WS events (telemetry and candidate_changed)
+                events = []
+                for _ in range(3):
+                    ev = f_reader.recv()
+                    if ev:
+                        events.append(ev.get("event"))
+                    if "candidate_changed" in events:
+                        break
+                assert "candidate_changed" in events
+
+                # Unlock
+                client.post(
+                    f"/api/faculty/slots/{slot_id}/candidates/{roll1}/unlock", headers=fac
+                )
+                unlock_events = set()
+                for _ in range(3):
+                    ev = f_reader.recv()
+                    if ev:
+                        unlock_events.add(ev.get("event"))
+                    if "candidate_changed" in unlock_events:
+                        break
+                assert "candidate_changed" in unlock_events
+                fac_verified = True
+                try:
+                    fac_ws.close()
+                except Exception:
+                    pass
+            finally:
+                f_reader.close()
     except (concurrent.futures.CancelledError, asyncio.CancelledError):
         pass
     assert fac_verified
@@ -310,20 +330,24 @@ def test_student_and_faculty_ws_contracts(client, fac, parity_slot):
     stu_verified = False
     try:
         with client.websocket_connect(f"/ws/student?token={stu_token}") as stu_ws:
-            # Initial message is state
-            first_msg = _recv(stu_ws)
-            assert first_msg and first_msg["type"] == "state"
-            assert first_msg["state"]["roll_number"] == roll1
-
-            # Student sends ping
-            stu_ws.send_json({"type": "ping"})
-            pong_msg = _recv(stu_ws)
-            assert pong_msg and pong_msg["type"] == "pong"
-            stu_verified = True
+            s_reader = _WsReader(stu_ws)
             try:
-                stu_ws.close()
-            except Exception:
-                pass
+                # Initial message is state
+                first_msg = s_reader.recv()
+                assert first_msg and first_msg["type"] == "state"
+                assert first_msg["state"]["roll_number"] == roll1
+
+                # Student sends ping
+                stu_ws.send_json({"type": "ping"})
+                pong_msg = s_reader.recv()
+                assert pong_msg and pong_msg["type"] == "pong"
+                stu_verified = True
+                try:
+                    stu_ws.close()
+                except Exception:
+                    pass
+            finally:
+                s_reader.close()
     except (concurrent.futures.CancelledError, asyncio.CancelledError):
         pass
     assert stu_verified
@@ -369,16 +393,22 @@ def test_dual_websocket_realtime_anomaly_and_unlock_sync(client, fac, parity_slo
     fac_token = fac["Authorization"].replace("Bearer ", "")
 
     def _recv_until(ws, pred, limit=6):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        pending = None
+        try:
             for _ in range(limit):
-                fut = ex.submit(ws.receive_json)
+                if pending is None:
+                    pending = ex.submit(ws.receive_json)
                 try:
-                    msg = fut.result(timeout=3.0)
+                    msg = pending.result(timeout=3.0)
+                    pending = None
                 except concurrent.futures.TimeoutError:
                     return None
                 if pred(msg):
                     return msg
-        return None
+            return None
+        finally:
+            ex.shutdown(wait=False, cancel_futures=True)
 
     with client.websocket_connect(f"/ws/faculty?token={fac_token}&slot_id={slot_id}") as fac_ws:
         hello = _recv_until(fac_ws, lambda m: m.get("event") == "hello", limit=2)

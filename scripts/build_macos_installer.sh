@@ -77,6 +77,7 @@ prune_locales() {
 sign_app_inside_out() {
   local app_dir="$1"
   local id="$2"
+  local ent_plist="${3:-$ENTITLEMENTS}"
   local sign_id="${id:-"-"}"
 
   _codesign_one() {
@@ -84,13 +85,13 @@ sign_app_inside_out() {
     local with_ent="${2:-yes}"
     if [ -n "$id" ]; then
       if [ "$with_ent" = "yes" ]; then
-        codesign --force --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$sign_id" "$target"
+        codesign --force --options runtime --timestamp --entitlements "$ent_plist" --sign "$sign_id" "$target"
       else
         codesign --force --options runtime --timestamp --sign "$sign_id" "$target"
       fi
     else
       if [ "$with_ent" = "yes" ]; then
-        codesign --force --entitlements "$ENTITLEMENTS" --sign - "$target"
+        codesign --force --entitlements "$ent_plist" --sign - "$target"
       else
         codesign --force --sign - "$target"
       fi
@@ -108,9 +109,20 @@ sign_app_inside_out() {
     _codesign_one "$bin_p" "no"
   done < <(find "$app_dir/Contents" \( -name "*.dylib" -o -name "*.so" \) -print0)
 
-  # 2. Inner executables & QtWebEngineProcess binary BEFORE enclosing .app/.framework bundles
+  # 2. Inner binaries BEFORE enclosing .app/.framework bundles.
+  # Apply entitlements ONLY to Mach-O executables (MH_EXECUTE); extensionless framework
+  # dylibs inside Versions/*/ are MH_DYLIB and must be signed without --entitlements.
   while IFS= read -r -d '' exe_p; do
-    _codesign_one "$exe_p" "yes"
+    local f_desc
+    f_desc="$(file -b "$exe_p" 2>/dev/null || true)"
+    case "$f_desc" in
+      *Mach-O*executable*)
+        _codesign_one "$exe_p" "yes"
+        ;;
+      *Mach-O*)
+        _codesign_one "$exe_p" "no"
+        ;;
+    esac
   done < <(find "$app_dir/Contents" -type f -perm +111 ! -name "*.dylib" ! -name "*.so" -print0)
 
   # 3. Nested helper .app bundles (e.g. QtWebEngineProcess.app) & .framework bundles deepest-first
@@ -124,6 +136,12 @@ sign_app_inside_out() {
 
   # 4. Finally sign outer .app bundle
   _codesign_one "$app_dir" "yes"
+
+  # 5. Strict structural + cryptographic signature verification
+  codesign --verify --deep --strict --verbose=2 "$app_dir"
+  if [ -f "$app_dir/Contents/Helpers/daemon/examproctor-daemon" ]; then
+    codesign --verify --strict --verbose=2 "$app_dir/Contents/Helpers/daemon/examproctor-daemon"
+  fi
 }
 
 plist_set() {
@@ -233,6 +251,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   plist_set "$PLIST_PATH" "NSHighResolutionCapable" bool "true"
   plist_set "$PLIST_PATH" "NSCameraUsageDescription" string "ExamProctor requires camera access for continuous identity proctoring during live exams."
   plist_set "$PLIST_PATH" "NSMicrophoneUsageDescription" string "ExamProctor monitors microphone audio during proctored sessions."
+  plist_set "$PLIST_PATH" "NSBluetoothAlwaysUsageDescription" string "ExamProctor checks Bluetooth headset state during proctored sessions."
   plist_set "$PLIST_PATH" "NSAppleEventsUsageDescription" string "ExamProctor requires permission to enforce single-window lockdown."
   plist_set "$PLIST_PATH" "NSLocalNetworkUsageDescription" string "ExamProctor connects to institutional examination servers on your LAN."
   /usr/libexec/PlistBuddy -c "Delete :CFBundleURLTypes" "$PLIST_PATH" 2>/dev/null || true
@@ -385,7 +404,9 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   cp "$REPO_ROOT/installer/macos/scripts/faculty-postinstall" "$FAC_SCRIPTS/postinstall"
   chmod +x "$FAC_SCRIPTS/postinstall"
 
-  sign_app_inside_out "$FAC_APP" "${CODESIGN_IDENTITY:-}"
+  FACULTY_ENTITLEMENTS="$REPO_ROOT/installer/macos/entitlements-faculty.plist"
+  [ -f "$FACULTY_ENTITLEMENTS" ] || FACULTY_ENTITLEMENTS="$ENTITLEMENTS"
+  sign_app_inside_out "$FAC_APP" "${CODESIGN_IDENTITY:-}" "$FACULTY_ENTITLEMENTS"
 
   if [ "$ARCH" = "$HOST_ARCH" ]; then
     echo "Running Faculty --self-check ..."

@@ -73,7 +73,7 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
   const evaluateAll = async () => {
     setBusy(true);
     try {
-      const r = await facultyApi.evaluateAll(slot.id, true);
+      const r = await facultyApi.evaluateAll(slot.id, true, true);
       if (!mountedRef.current) return;
       if (r?.job_id || r?.status === 'PROCESSING') {
         const jobId = r.job_id;

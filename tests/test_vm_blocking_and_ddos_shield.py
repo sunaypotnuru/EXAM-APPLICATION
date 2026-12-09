@@ -529,25 +529,34 @@ def test_ws_run_per_student_concurrency_limit(client, sec_slot, monkeypatch):
     ).status_code == 200
 
     import asyncio
+    import threading
     import main as app_main
 
-    # Replace interactive_session with a lightweight wait so 3rd simultaneous socket hits per-student cap (2)
+    hold_ev = threading.Event()
+
+    # Hold ws1 & ws2 open deterministically so the 3rd simultaneous socket always hits the per-student cap (2)
     async def fake_interactive(websocket, *_args, **_kwargs):
         await websocket.send_json({"type": "started", "entry_file": "sum.py"})
-        await asyncio.sleep(0.4)
+        for _ in range(100):
+            if hold_ev.is_set():
+                break
+            await asyncio.sleep(0.05)
 
     monkeypatch.setattr(app_main.sandbox, "interactive_session", fake_interactive)
 
-    with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws1:
-        msg1 = ws1.receive_json()
-        assert msg1["type"] == "started"
-        with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws2:
-            msg2 = ws2.receive_json()
-            assert msg2["type"] == "started"
-            with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws3:
-                msg3 = ws3.receive_json()
-                assert msg3["type"] == "error"
-                assert "too many active terminal sessions" in msg3["data"].lower()
+    try:
+        with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws1:
+            msg1 = ws1.receive_json()
+            assert msg1["type"] == "started"
+            with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws2:
+                msg2 = ws2.receive_json()
+                assert msg2["type"] == "started"
+                with client.websocket_connect(f"/ws/run?token={tok}&entry_file=sum.py") as ws3:
+                    msg3 = ws3.receive_json()
+                    assert msg3["type"] == "error"
+                    assert "too many active terminal sessions" in msg3["data"].lower()
+    finally:
+        hold_ev.set()
 
 
 def test_mobile_tablet_and_client_hint_desktop_site_blocked(client, sec_slot):

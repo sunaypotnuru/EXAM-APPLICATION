@@ -528,12 +528,13 @@ def test_missing_faculty_slot_candidate_agent_and_user_endpoints(client, fac, li
     ex_job = client.post(f"/api/faculty/slots/{slot_id}/export-job", headers=fac)
     assert ex_job.status_code in (200, 202)
     job_id = ex_job.json()["job_id"]
-    for _ in range(30):
+    for _ in range(50):
         st = client.get(f"/api/faculty/slots/{slot_id}/export-job/{job_id}", headers=fac).json()
-        if st.get("status") == "done":
+        if st.get("status") in ("READY", "DONE", "done", "ERROR", "FAILED"):
             break
         time.sleep(0.1)
-    assert client.get(f"/api/faculty/slots/{slot_id}/export-job/{job_id}/download", headers=fac).status_code in (200, 409)
+    assert st.get("status") in ("READY", "DONE", "done")
+    assert client.get(f"/api/faculty/slots/{slot_id}/export-job/{job_id}/download", headers=fac).status_code == 200
 
     assert client.post(f"/api/faculty/slots/{slot_id}/lock-all", headers=fac, json={"reason": "Security lock all"}).status_code == 200
     cloned = client.post(f"/api/faculty/slots/{slot_id}/clone", headers=fac, json={"exam_lab_id": f"CLONE-{int(time.time()) % 10000}"})
