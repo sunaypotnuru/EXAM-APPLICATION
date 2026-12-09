@@ -223,10 +223,15 @@ jobs:
           pip install -r backend/requirements.txt
           pip install pytest-xdist pytest-cov httpx
 
-      - name: Install platform-specific desktop test tooling (Windows / macOS)
-        if: runner.os != 'Linux'
+      - name: Install platform-specific desktop test tooling (Windows)
+        if: runner.os == 'Windows'
         run: |
           pip install psutil PySide6 PySide6-Addons certifi
+
+      - name: Install platform-specific desktop test tooling (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pip install psutil "PySide6==6.9.3" "PySide6-Addons==6.9.3" certifi
 
       - name: Run macOS native shell & daemon self-checks
         if: runner.os == 'macOS'
@@ -451,7 +456,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python3 -m pip install --upgrade pip
-          python3 -m pip install PySide6 PySide6-Addons psutil certifi requests nuitka ordered-set zstandard
+          python3 -m pip install "PySide6==6.9.3" "PySide6-Addons==6.9.3" psutil certifi requests nuitka ordered-set zstandard
           chmod +x scripts/build_macos_installer.sh installer/macos/scripts/preinstall installer/macos/scripts/postinstall installer/macos/scripts/faculty-postinstall
           VERSION="1.0.0" BUILD_TARGET=all PYTHON_BIN=python3 bash scripts/build_macos_installer.sh
           ls -lh build/macos/out/
@@ -486,6 +491,44 @@ jobs:
             ls -la /tmp/pkg_verify
             rm -rf /tmp/pkg_verify
           done
+          python3 - <<'PY'
+          import http.server, os, subprocess, threading, time
+          class _Ok(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.end_headers()
+                  self.wfile.write(b"<html><body>OK</body></html>")
+              def log_message(self, *a):
+                  pass
+          srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          url = f"http://127.0.0.1:{srv.server_address[1]}"
+          apps = [
+              ("Student", ["build/macos/pkg_root_student/Applications/ExamProctor.app/Contents/MacOS/ExamProctor", "--portal", "--server", url]),
+              ("Faculty", ["build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app/Contents/MacOS/ExamProctor Faculty", "--faculty", "--server", url]),
+          ]
+          try:
+              for label, cmd in apps:
+                  env = dict(os.environ)
+                  env.setdefault("QT_QPA_PLATFORM", "offscreen")
+                  proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                  time.sleep(5)
+                  rc = proc.poll()
+                  if rc is None:
+                      proc.terminate()
+                      try:
+                          proc.wait(timeout=5)
+                      except subprocess.TimeoutExpired:
+                          proc.kill()
+                      print(f"{label} macOS launch smoke test OK (alive 5s)")
+                  else:
+                      out, err = proc.communicate(timeout=3)
+                      raise RuntimeError(f"{label} exited early with rc={rc}\nSTDOUT:\n{out[-1500:]}\nSTDERR:\n{err[-1500:]}")
+          finally:
+              srv.shutdown()
+              srv.server_close()
+          PY
           python3 -m pip install fastapi starlette "uvicorn[standard]" "anyio>=4,<5" "websockets>=12,<14" "pydantic>=2.5,<3" python-multipart httpx cryptography pycryptodome psutil sqlalchemy pymysql openpyxl requests pytest pytest-asyncio pyyaml
           python3 -m pytest \
             tests/test_cross_platform_agent.py \

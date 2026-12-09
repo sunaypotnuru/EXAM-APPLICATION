@@ -201,3 +201,79 @@ def test_offline_html_and_prefs_pytest_isolation():
     assert "examproctor_pytest_prefs" in str(p_fac)
     assert p_stu != p_fac
 
+
+def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_props():
+    """Regression test for macOS EXC_BAD_ACCESS (PySide::getWrapperForQObject during Hover/DynamicPropertyChange)."""
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    assert "app.installEventFilter" not in ws_src
+    assert "class _ExamQApplication(QApplication)" in ws_src
+    assert "def _configure_shortcut_guards(" in ws_src
+    assert "class _HardenedWebView(QWebEngineView)" in ws_src
+
+    try:
+        from PySide6.QtCore import QDynamicPropertyChangeEvent, QEvent, QPointF, Qt, QTimer
+        from PySide6.QtGui import QHoverEvent
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        from PySide6.QtWidgets import QApplication
+    except Exception:
+        return  # PySide6-WebEngine not installed in minimal backend-only venv
+
+    prev_qpa = os.environ.get("QT_QPA_PLATFORM")
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        import http.server
+        import threading
+
+        class _Ok(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><body><h1>Portal OK</h1></body></html>")
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            app, _ = web_shell._ensure_qapp("ExamProctor")
+            QTimer.singleShot(
+                150,
+                lambda: [
+                    app.sendEvent(
+                        w,
+                        QHoverEvent(
+                            QEvent.Type.HoverMove,
+                            QPointF(10, 10),
+                            QPointF(10, 10),
+                            QPointF(5, 5),
+                        ),
+                    )
+                    for w in app.topLevelWidgets()
+                ],
+            )
+            QTimer.singleShot(
+                220,
+                lambda: [
+                    app.sendEvent(w, QDynamicPropertyChangeEvent(b"_probe_prop"))
+                    for w in app.topLevelWidgets()
+                ],
+            )
+            QTimer.singleShot(350, app.quit)
+            rc = web_shell.launch_kiosk_shell(
+                f"http://127.0.0.1:{srv.server_address[1]}/",
+                kiosk_locked=False,
+                app_role="student",
+            )
+            assert rc == 0
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        if prev_qpa is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
+        else:
+            os.environ["QT_QPA_PLATFORM"] = prev_qpa
+
+

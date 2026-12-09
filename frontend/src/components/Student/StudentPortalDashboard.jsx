@@ -183,10 +183,21 @@ export default function StudentPortalDashboard() {
   }, [portalDark, student, signedIn, branding?.short_name, launchModal, launchBusy]);
 
   useEffect(() => {
-    const onPortalUnauth = () => {
+    const onPortalUnauth = (e) => {
+      const lower = String(e?.detail || '').toLowerCase();
+      if (lower.includes('entry password') || lower.includes('current password')) {
+        return;
+      }
       tokens.setPortal(null);
       setStudent(null);
       setError('');
+      setDetailSlot(null);
+      setLaunchModal(null);
+      setEntryPw('');
+      setShowEntryPw(false);
+      setLaunchError('');
+      setLaunchNotice('');
+      setLaunchBusy(false);
     };
     window.addEventListener('uai:portal-unauthorized', onPortalUnauth);
     return () => window.removeEventListener('uai:portal-unauthorized', onPortalUnauth);

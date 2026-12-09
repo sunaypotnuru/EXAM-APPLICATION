@@ -4047,7 +4047,7 @@ class ExamService:
                 for c in cands
             )
         if not verified:
-            raise ServiceError(401, "Current password is incorrect.")
+            raise ServiceError(400, "Current password is incorrect.")
 
         now_ts = utcnow()
         new_hash = hash_password(new_pw, validate_strength=False)
@@ -4118,7 +4118,7 @@ class ExamService:
             expected_entry = (slot.get("entry_password") or "").strip()
             provided_entry = (entry_password or "").strip()
             if not provided_entry or not _hmac.compare_digest(provided_entry, expected_entry):
-                raise ServiceError(401, "Invalid Exam Entry Password.")
+                raise ServiceError(403, "Invalid Exam Entry Password.")
         if cand.get("status") in ("SUBMITTED", "COMPLETED", "TERMINATED", "EVICTED", "REMOVED", "ABSENT"):
             raise ServiceError(403, "Examination session has already ended.")
         if (

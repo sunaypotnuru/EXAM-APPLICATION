@@ -679,7 +679,134 @@ def speak(text: str, issue_key: str = "") -> None:
 
 _touchpad_orig_settings: Dict[str, Any] = {}
 _touchpad_orig_types: Dict[str, int] = {}
+_touchpad_snapshot_taken: bool = False
 _accessibility_orig_settings: Dict[str, Tuple[Any, int]] = {}
+
+
+def snapshot_touchpad_gestures() -> None:
+    """Read-only snapshot of pre-exam Windows touchpad & EdgeUI settings before daemon/agent lockdown."""
+    global _touchpad_orig_settings, _touchpad_orig_types, _touchpad_snapshot_taken
+    if not IS_WINDOWS or os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV"):
+        return
+    if _touchpad_snapshot_taken:
+        return
+    try:
+        import winreg
+
+        _touchpad_snapshot_taken = True
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", 0, winreg.KEY_READ) as key:
+                try:
+                    val, val_type = winreg.QueryValueEx(key, "TouchGestureSetting")
+                    _touchpad_orig_settings["TouchGestureSetting"] = val
+                    _touchpad_orig_types["TouchGestureSetting"] = val_type
+                except FileNotFoundError:
+                    _touchpad_orig_settings["TouchGestureSetting"] = None
+        except OSError:
+            pass
+
+        reg_specs = (
+            (
+                r"Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad",
+                "PTP",
+                (
+                    "ThreeFingerSlideEnabled", "FourFingerSlideEnabled",
+                    "ThreeFingerTapEnabled", "FourFingerTapEnabled",
+                    "ThreeFingerSwipeEnabled", "FourFingerSwipeEnabled",
+                    "ThreeFingerSlideHorzAction", "ThreeFingerSlideVertAction",
+                    "FourFingerSlideHorzAction", "FourFingerSlideVertAction",
+                    "ThreeFingerTapAction", "FourFingerTapAction",
+                    "ThreeFingerHorzAction", "ThreeFingerUpAction", "ThreeFingerDownAction",
+                    "FourFingerHorzAction", "FourFingerUpAction", "FourFingerDownAction",
+                    "EnableEdgy", "AllowEdgeSwipe",
+                ),
+            ),
+            (
+                r"Software\Elantech\SmartPad",
+                "ELAN_SmartPad",
+                (
+                    "ThreeFinger_Swipe_Enable", "ThreeFinger_Tap_Enable", "ThreeFingerMove_Enable",
+                    "FourFinger_Swipe_Enable", "FourFinger_Tap_Enable", "FourFingerMove_Enable",
+                    "Edge_Swipe_Enable", "Mag_Enable", "Rotation_Enable",
+                    "3FingerSlideEnabled", "4FingerSlideEnabled",
+                    "3FingerTapEnabled", "4FingerTapEnabled",
+                    "SwitchWindow_Enable", "ShowDesktop_Enable",
+                ),
+            ),
+            (
+                r"Software\Elantech\Gesture",
+                "ELAN_Gesture",
+                (
+                    "ThreeFinger_Swipe_Enable", "ThreeFinger_Tap_Enable", "ThreeFingerMove_Enable",
+                    "FourFinger_Swipe_Enable", "FourFinger_Tap_Enable", "FourFingerMove_Enable",
+                    "Edge_Swipe_Enable", "Mag_Enable", "Rotation_Enable",
+                    "3FingerSlideEnabled", "4FingerSlideEnabled",
+                    "3FingerTapEnabled", "4FingerTapEnabled",
+                    "SwitchWindow_Enable", "ShowDesktop_Enable",
+                ),
+            ),
+            (
+                r"Software\Synaptics\SynTP\Defaults",
+                "SYN_Defaults",
+                (
+                    "3FingerGestures", "4FingerGestures", "3FingerSwipe", "4FingerSwipe",
+                    "3FingerTap", "4FingerTap", "ThreeFingerAction", "FourFingerAction",
+                    "MultiFingerGestures", "ThreeFingerSwipeAction", "FourFingerSwipeAction",
+                ),
+            ),
+            (
+                r"Software\Synaptics\SynTPEnh",
+                "SYN_Enh",
+                (
+                    "3FingerGestures", "4FingerGestures", "3FingerSwipe", "4FingerSwipe",
+                    "3FingerTap", "4FingerTap", "ThreeFingerAction", "FourFingerAction",
+                    "MultiFingerGestures", "ThreeFingerSwipeAction", "FourFingerSwipeAction",
+                ),
+            ),
+            (
+                r"Software\Alps\Apoint\Gesture",
+                "ALPS_Gesture",
+                ("ThreeFingerGesture", "FourFingerGesture", "ThreeFingerSwipe", "FourFingerSwipe", "MultiFingerEnable"),
+            ),
+            (
+                r"Software\Alps\Apoint",
+                "ALPS_Apoint",
+                ("ThreeFingerGesture", "FourFingerGesture", "ThreeFingerSwipe", "FourFingerSwipe", "MultiFingerEnable"),
+            ),
+            (
+                r"Software\ASUS\ASUS Smart Gesture",
+                "ASUS",
+                ("ThreeFingerSwipe", "FourFingerSwipe", "ThreeFingerTap", "FourFingerTap"),
+            ),
+        )
+        for hive, hive_name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
+            for subkey, pfx, keys in reg_specs:
+                try:
+                    with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
+                        for k in keys:
+                            skey = f"{hive_name}_{pfx}_{k}"
+                            try:
+                                val, val_type = winreg.QueryValueEx(key, k)
+                                _touchpad_orig_settings[skey] = val
+                                _touchpad_orig_types[skey] = val_type
+                            except FileNotFoundError:
+                                _touchpad_orig_settings[skey] = None
+                except OSError:
+                    pass
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\Policies\Microsoft\Windows\EdgeUI", 0, winreg.KEY_READ) as key:
+                    for policy_key in ("AllowEdgeSwipe", "TurnOffMultitaskingGestures"):
+                        skey = f"{hive_name}_{policy_key}"
+                        try:
+                            val, val_type = winreg.QueryValueEx(key, policy_key)
+                            _touchpad_orig_settings[skey] = val
+                            _touchpad_orig_types[skey] = val_type
+                        except FileNotFoundError:
+                            _touchpad_orig_settings[skey] = None
+            except OSError:
+                pass
+    except Exception:
+        pass
 
 
 def _snapshot_accessibility_settings() -> None:
@@ -739,7 +866,7 @@ def disable_touchpad_gestures() -> bool:
     
     try:
         import winreg
-        global _touchpad_orig_settings, _touchpad_orig_types
+        global _touchpad_orig_settings, _touchpad_orig_types, _touchpad_snapshot_taken
         
         # 1. Main touch/trackpad gesture setting in Control Panel\Desktop
         try:
@@ -749,12 +876,13 @@ def disable_touchpad_gestures() -> bool:
                 0,
                 winreg.KEY_READ | winreg.KEY_SET_VALUE
             )
-            try:
-                val, val_type = winreg.QueryValueEx(key, "TouchGestureSetting")
-                _touchpad_orig_settings["TouchGestureSetting"] = val
-                _touchpad_orig_types["TouchGestureSetting"] = val_type
-            except FileNotFoundError:
-                _touchpad_orig_settings["TouchGestureSetting"] = None
+            if "TouchGestureSetting" not in _touchpad_orig_settings:
+                try:
+                    val, val_type = winreg.QueryValueEx(key, "TouchGestureSetting")
+                    _touchpad_orig_settings["TouchGestureSetting"] = val
+                    _touchpad_orig_types["TouchGestureSetting"] = val_type
+                except FileNotFoundError:
+                    _touchpad_orig_settings["TouchGestureSetting"] = None
             winreg.SetValueEx(key, "TouchGestureSetting", 0, winreg.REG_DWORD, 0)
             winreg.CloseKey(key)
         except Exception as exc:
@@ -789,14 +917,17 @@ def disable_touchpad_gestures() -> bool:
                     "FourFingerUpAction",
                     "FourFingerDownAction",
                     "EnableEdgy",
+                    "AllowEdgeSwipe",
                 )
                 for k in ptp_keys:
-                    try:
-                        val, val_type = winreg.QueryValueEx(key, k)
-                        _touchpad_orig_settings[f"{hive_name}_PTP_{k}"] = val
-                        _touchpad_orig_types[f"{hive_name}_PTP_{k}"] = val_type
-                    except FileNotFoundError:
-                        _touchpad_orig_settings[f"{hive_name}_PTP_{k}"] = None
+                    skey = f"{hive_name}_PTP_{k}"
+                    if skey not in _touchpad_orig_settings:
+                        try:
+                            val, val_type = winreg.QueryValueEx(key, k)
+                            _touchpad_orig_settings[skey] = val
+                            _touchpad_orig_types[skey] = val_type
+                        except FileNotFoundError:
+                            _touchpad_orig_settings[skey] = None
                     winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, 0)
                 winreg.CloseKey(key)
             except Exception as exc:
@@ -816,12 +947,14 @@ def disable_touchpad_gestures() -> bool:
                         "SwitchWindow_Enable", "ShowDesktop_Enable"
                     )
                     for k in elan_keys:
-                        try:
-                            val, val_type = winreg.QueryValueEx(key, k)
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = val
-                            _touchpad_orig_types[f"{hive_name}_{pfx}_{k}"] = val_type
-                        except FileNotFoundError:
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = None
+                        skey = f"{hive_name}_{pfx}_{k}"
+                        if skey not in _touchpad_orig_settings:
+                            try:
+                                val, val_type = winreg.QueryValueEx(key, k)
+                                _touchpad_orig_settings[skey] = val
+                                _touchpad_orig_types[skey] = val_type
+                            except FileNotFoundError:
+                                _touchpad_orig_settings[skey] = None
                         winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, 0)
                     winreg.CloseKey(key)
                 except Exception:
@@ -838,12 +971,14 @@ def disable_touchpad_gestures() -> bool:
                         "MultiFingerGestures", "ThreeFingerSwipeAction", "FourFingerSwipeAction"
                     )
                     for k in syn_keys:
-                        try:
-                            val, val_type = winreg.QueryValueEx(key, k)
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = val
-                            _touchpad_orig_types[f"{hive_name}_{pfx}_{k}"] = val_type
-                        except FileNotFoundError:
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = None
+                        skey = f"{hive_name}_{pfx}_{k}"
+                        if skey not in _touchpad_orig_settings:
+                            try:
+                                val, val_type = winreg.QueryValueEx(key, k)
+                                _touchpad_orig_settings[skey] = val
+                                _touchpad_orig_types[skey] = val_type
+                            except FileNotFoundError:
+                                _touchpad_orig_settings[skey] = None
                         winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, 0)
                     winreg.CloseKey(key)
                 except Exception:
@@ -856,12 +991,14 @@ def disable_touchpad_gestures() -> bool:
                     key = winreg.CreateKeyEx(hive, alps_path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE)
                     alps_keys = ("ThreeFingerGesture", "FourFingerGesture", "ThreeFingerSwipe", "FourFingerSwipe", "MultiFingerEnable")
                     for k in alps_keys:
-                        try:
-                            val, val_type = winreg.QueryValueEx(key, k)
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = val
-                            _touchpad_orig_types[f"{hive_name}_{pfx}_{k}"] = val_type
-                        except FileNotFoundError:
-                            _touchpad_orig_settings[f"{hive_name}_{pfx}_{k}"] = None
+                        skey = f"{hive_name}_{pfx}_{k}"
+                        if skey not in _touchpad_orig_settings:
+                            try:
+                                val, val_type = winreg.QueryValueEx(key, k)
+                                _touchpad_orig_settings[skey] = val
+                                _touchpad_orig_types[skey] = val_type
+                            except FileNotFoundError:
+                                _touchpad_orig_settings[skey] = None
                         winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, 0)
                     winreg.CloseKey(key)
                 except Exception:
@@ -873,12 +1010,14 @@ def disable_touchpad_gestures() -> bool:
                 key = winreg.CreateKeyEx(hive, r"Software\ASUS\ASUS Smart Gesture", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE)
                 asus_keys = ("ThreeFingerSwipe", "FourFingerSwipe", "ThreeFingerTap", "FourFingerTap")
                 for k in asus_keys:
-                    try:
-                        val, val_type = winreg.QueryValueEx(key, k)
-                        _touchpad_orig_settings[f"{hive_name}_ASUS_{k}"] = val
-                        _touchpad_orig_types[f"{hive_name}_ASUS_{k}"] = val_type
-                    except FileNotFoundError:
-                        _touchpad_orig_settings[f"{hive_name}_ASUS_{k}"] = None
+                    skey = f"{hive_name}_ASUS_{k}"
+                    if skey not in _touchpad_orig_settings:
+                        try:
+                            val, val_type = winreg.QueryValueEx(key, k)
+                            _touchpad_orig_settings[skey] = val
+                            _touchpad_orig_types[skey] = val_type
+                        except FileNotFoundError:
+                            _touchpad_orig_settings[skey] = None
                     winreg.SetValueEx(key, k, 0, winreg.REG_DWORD, 0)
                 winreg.CloseKey(key)
             except Exception:
@@ -894,16 +1033,19 @@ def disable_touchpad_gestures() -> bool:
                     winreg.KEY_READ | winreg.KEY_SET_VALUE
                 )
                 for policy_key in ("AllowEdgeSwipe", "TurnOffMultitaskingGestures"):
-                    try:
-                        val, val_type = winreg.QueryValueEx(key, policy_key)
-                        _touchpad_orig_settings[f"{hive_name}_{policy_key}"] = val
-                        _touchpad_orig_types[f"{hive_name}_{policy_key}"] = val_type
-                    except FileNotFoundError:
-                        _touchpad_orig_settings[f"{hive_name}_{policy_key}"] = None
+                    skey = f"{hive_name}_{policy_key}"
+                    if skey not in _touchpad_orig_settings:
+                        try:
+                            val, val_type = winreg.QueryValueEx(key, policy_key)
+                            _touchpad_orig_settings[skey] = val
+                            _touchpad_orig_types[skey] = val_type
+                        except FileNotFoundError:
+                            _touchpad_orig_settings[skey] = None
                     winreg.SetValueEx(key, policy_key, 0, winreg.REG_DWORD, 0 if policy_key == "AllowEdgeSwipe" else 1)
                 winreg.CloseKey(key)
             except Exception:
                 pass
+        _touchpad_snapshot_taken = True
 
         # 3b. Do not forcefully terminate vendor driver daemons (ETDCtrl.exe, ETDCtrlHelper.exe, SynTPEnh.exe)
         # Force-killing vendor driver daemons crashes Windows Explorer shell and freezes keyboard input queues.
@@ -1040,6 +1182,7 @@ def restore_touchpad_gestures() -> None:
             "FourFingerDownAction",
             "FourFingerTapAction",
             "EnableEdgy",
+            "AllowEdgeSwipe",
         )
         for hive, hive_name in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
             _restore_reg_keys(
@@ -1117,7 +1260,8 @@ def restore_touchpad_gestures() -> None:
             user32.SystemParametersInfoW(0x201B, 0, ctypes.byref(gv_on), 0x01)
             WM_SETTINGCHANGE = 0x001A
             if not _suppress_tp_broadcast:
-                user32.SendNotifyMessageW(0xFFFF, WM_SETTINGCHANGE, 0, "Policy")
+                for param in ("PrecisionTouchPad", "TouchGestureSetting", "Policy"):
+                    user32.SendNotifyMessageW(0xFFFF, WM_SETTINGCHANGE, 0, param)
         except Exception:
             pass
 
@@ -2206,16 +2350,12 @@ class Watchdog:
         self._secondary_blankers: List[int] = []
         self._reported_bt_audio_devs: Dict[str, float] = {}
         
-        # Disable Windows trackpad gestures (three/four finger swipes)
+        # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
         self._has_announced_lock: bool = False
         self._touchpad_disabled = False
         if IS_WINDOWS and not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("UAI_MOCK_ENV"):
             _snapshot_accessibility_settings()
-            self._touchpad_disabled = disable_touchpad_gestures()
-            if self._touchpad_disabled:
-                self.report("TOUCHPAD_GESTURES_DISABLED", 
-                           "Three- and four-finger trackpad gestures have been disabled for exam security",
-                           throttle_s=0)
+            snapshot_touchpad_gestures()
 
     def _speak_text(self, text: str, issue_key: str = "") -> None:
         speak(text, issue_key=issue_key)
@@ -4782,6 +4922,17 @@ class Watchdog:
             orig_excepthook(exc_type, exc_val, exc_tb)
 
         sys.excepthook = on_exception
+
+        if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+            if not getattr(self, "_touchpad_disabled", False):
+                snapshot_touchpad_gestures()
+                self._touchpad_disabled = disable_touchpad_gestures()
+                if self._touchpad_disabled:
+                    self.report(
+                        "TOUCHPAD_GESTURES_DISABLED",
+                        "Three- and four-finger trackpad gestures have been disabled for exam security",
+                        throttle_s=0,
+                    )
 
         if IS_WINDOWS and not getattr(self, "_initial_cleanup_done", False):
             try:

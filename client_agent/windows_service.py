@@ -82,6 +82,29 @@ _PROTECTED_SYSTEM_EXES = frozenset({
     "examproctorfaculty.exe", "qtwebengineprocess.exe",
 })
 
+_PRECISION_TOUCHPAD_KEYS: Tuple[str, ...] = (
+    "ThreeFingerSlideEnabled",
+    "FourFingerSlideEnabled",
+    "ThreeFingerTapEnabled",
+    "FourFingerTapEnabled",
+    "ThreeFingerSwipeEnabled",
+    "FourFingerSwipeEnabled",
+    "ThreeFingerSlideHorzAction",
+    "ThreeFingerSlideVertAction",
+    "FourFingerSlideHorzAction",
+    "FourFingerSlideVertAction",
+    "ThreeFingerTapAction",
+    "FourFingerTapAction",
+    "ThreeFingerHorzAction",
+    "ThreeFingerUpAction",
+    "ThreeFingerDownAction",
+    "FourFingerHorzAction",
+    "FourFingerUpAction",
+    "FourFingerDownAction",
+    "EnableEdgy",
+    "AllowEdgeSwipe",
+)
+
 
 def default_state_dir() -> Path:
     base = os.environ.get("ProgramData") or os.environ.get("ALLUSERSPROFILE") or r"C:\ProgramData"
@@ -496,77 +519,277 @@ class WindowsRecoveryCoordinator:
         return killed, failed
 
     @staticmethod
+    def _enable_token_privileges(priv_names: Sequence[str]) -> None:
+        """Enable required privileges (e.g. SeTcbPrivilege, SeAssignPrimaryTokenPrivilege) on LocalSystem token."""
+        if os.name != "nt":
+            return
+        try:
+            k32 = ctypes.windll.kernel32
+            adv = ctypes.windll.advapi32
+
+            class _LUID(ctypes.Structure):
+                _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+            class _LUID_AND_ATTRIBUTES(ctypes.Structure):
+                _fields_ = [("Luid", _LUID), ("Attributes", wintypes.DWORD)]
+
+            class _TOKEN_PRIVILEGES(ctypes.Structure):
+                _fields_ = [("PrivilegeCount", wintypes.DWORD), ("Privileges", _LUID_AND_ATTRIBUTES * 1)]
+
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+            adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+            adv.OpenProcessToken.restype = wintypes.BOOL
+            adv.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(_LUID)]
+            adv.LookupPrivilegeValueW.restype = wintypes.BOOL
+            adv.AdjustTokenPrivileges.argtypes = [
+                wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(_TOKEN_PRIVILEGES),
+                wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+            ]
+            adv.AdjustTokenPrivileges.restype = wintypes.BOOL
+
+            h_proc_tok = wintypes.HANDLE()
+            # TOKEN_ADJUST_PRIVILEGES (0x20) | TOKEN_QUERY (0x08)
+            if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0028, ctypes.byref(h_proc_tok)):
+                return
+            try:
+                for priv in priv_names:
+                    luid = _LUID()
+                    if adv.LookupPrivilegeValueW(None, str(priv), ctypes.byref(luid)):
+                        tp = _TOKEN_PRIVILEGES()
+                        tp.PrivilegeCount = 1
+                        tp.Privileges[0].Luid = luid
+                        tp.Privileges[0].Attributes = 0x00000002  # SE_PRIVILEGE_ENABLED
+                        adv.AdjustTokenPrivileges(h_proc_tok, False, ctypes.byref(tp), 0, None, None)
+            finally:
+                k32.CloseHandle(h_proc_tok)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _candidate_console_sessions() -> List[int]:
+        """Return active interactive desktop Windows session IDs (non-Session 0)."""
+        sessions: List[int] = []
+        if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return sessions
+        try:
+            k32 = ctypes.windll.kernel32
+            wts = ctypes.windll.wtsapi32
+            k32.WTSGetActiveConsoleSessionId.argtypes = []
+            k32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+            active_sid = int(k32.WTSGetActiveConsoleSessionId())
+            if active_sid not in (0, 0xFFFFFFFF):
+                sessions.append(active_sid)
+
+            class _WTS_SESSION_INFOW(ctypes.Structure):
+                _fields_ = [
+                    ("SessionId", wintypes.DWORD),
+                    ("pWinStationName", wintypes.LPWSTR),
+                    ("State", wintypes.DWORD),
+                ]
+
+            wts.WTSEnumerateSessionsW.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                ctypes.POINTER(ctypes.POINTER(_WTS_SESSION_INFOW)), ctypes.POINTER(wintypes.DWORD),
+            ]
+            wts.WTSEnumerateSessionsW.restype = wintypes.BOOL
+            wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+            wts.WTSFreeMemory.restype = None
+
+            info_ptr = ctypes.POINTER(_WTS_SESSION_INFOW)()
+            count = wintypes.DWORD(0)
+            if wts.WTSEnumerateSessionsW(None, 0, 1, ctypes.byref(info_ptr), ctypes.byref(count)):
+                try:
+                    for idx in range(int(count.value)):
+                        item = info_ptr[idx]
+                        sid = int(item.SessionId)
+                        # State == 0 => WTSActive
+                        if sid != 0 and int(item.State) == 0 and sid not in sessions:
+                            sessions.append(sid)
+                finally:
+                    wts.WTSFreeMemory(info_ptr)
+        except Exception:
+            pass
+        return sessions
+
+    @staticmethod
+    def _live_explorer_pids(exclude_pids: Optional[set] = None) -> List[int]:
+        """Return PIDs of explorer.exe processes alive in interactive user sessions (> 0)."""
+        if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return []
+        excluded = set(exclude_pids or ())
+        k32 = ctypes.windll.kernel32
+        k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        k32.ProcessIdToSessionId.restype = wintypes.BOOL
+        pids: List[int] = []
+        try:
+            import psutil as _ps_exp  # type: ignore
+            for proc in _ps_exp.process_iter(["pid", "name"]):
+                if (proc.info.get("name") or "").lower() != "explorer.exe":
+                    continue
+                pid = int(proc.info.get("pid") or 0)
+                if pid <= 0 or pid in excluded:
+                    continue
+                sid = wintypes.DWORD(0)
+                if k32.ProcessIdToSessionId(pid, ctypes.byref(sid)) and int(sid.value) == 0:
+                    continue
+                pids.append(pid)
+        except Exception:
+            pass
+        return pids
+
+    @staticmethod
     def _spawn_explorer_in_console_session() -> bool:
         """Launch explorer.exe in the active Windows desktop user session from LocalSystem (Session 0)."""
         if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
             return False
         try:
-            k32 = ctypes.windll.kernel32
-            wts = ctypes.windll.wtsapi32
-            adv = ctypes.windll.advapi32
-            uenv = ctypes.windll.userenv
-            sess_id = k32.WTSGetActiveConsoleSessionId()
-            if sess_id == 0xFFFFFFFF:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
+            adv = ctypes.WinDLL("advapi32", use_last_error=True)
+            uenv = ctypes.WinDLL("userenv", use_last_error=True)
+
+            wts.WTSQueryUserToken.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+            wts.WTSQueryUserToken.restype = wintypes.BOOL
+            adv.DuplicateTokenEx.argtypes = [
+                wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p,
+                wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+            ]
+            adv.DuplicateTokenEx.restype = wintypes.BOOL
+            uenv.CreateEnvironmentBlock.argtypes = [ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.BOOL]
+            uenv.CreateEnvironmentBlock.restype = wintypes.BOOL
+            uenv.DestroyEnvironmentBlock.argtypes = [ctypes.c_void_p]
+            uenv.DestroyEnvironmentBlock.restype = wintypes.BOOL
+            k32.CloseHandle.argtypes = [wintypes.HANDLE]
+            k32.CloseHandle.restype = wintypes.BOOL
+
+            WindowsRecoveryCoordinator._enable_token_privileges(
+                ("SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege")
+            )
+
+            sess_ids = WindowsRecoveryCoordinator._candidate_console_sessions()
+            if not sess_ids:
+                _LOG.warning("No active interactive Windows session found for explorer.exe respawn.")
                 return False
-            h_token = wintypes.HANDLE()
-            if not wts.WTSQueryUserToken(sess_id, ctypes.byref(h_token)):
-                return False
-            h_primary = wintypes.HANDLE()
-            env_ptr = ctypes.c_void_p()
-            try:
-                if not adv.DuplicateTokenEx(h_token, 0x02000000, None, 2, 1, ctypes.byref(h_primary)):
-                    return False
-                if not uenv.CreateEnvironmentBlock(ctypes.byref(env_ptr), h_primary, False):
-                    env_ptr = ctypes.c_void_p()
 
-                class _STARTUPINFOW(ctypes.Structure):
-                    _fields_ = [
-                        ("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR),
-                        ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
-                        ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
-                        ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
-                        ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
-                        ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
-                        ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
-                        ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
-                        ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE),
-                        ("hStdError", wintypes.HANDLE),
-                    ]
+            class _STARTUPINFOW(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR),
+                    ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR),
+                    ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD),
+                    ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD),
+                    ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD),
+                    ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                    ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD),
+                    ("lpReserved2", ctypes.POINTER(wintypes.BYTE)),
+                    ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE),
+                    ("hStdError", wintypes.HANDLE),
+                ]
 
-                class _PROCESS_INFORMATION(ctypes.Structure):
-                    _fields_ = [
-                        ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
-                        ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
-                    ]
+            class _PROCESS_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE),
+                    ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD),
+                ]
 
-                si = _STARTUPINFOW()
-                si.cb = ctypes.sizeof(_STARTUPINFOW)
-                si.lpDesktop = "winsta0\\default"
-                pi = _PROCESS_INFORMATION()
-                exp_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
-                flags = 0x00000400  # CREATE_UNICODE_ENVIRONMENT
-                ok = bool(
-                    adv.CreateProcessAsUserW(
-                        h_primary, exp_exe, None, None, None, False, flags, env_ptr, None, ctypes.byref(si), ctypes.byref(pi)
+            adv.CreateProcessAsUserW.argtypes = [
+                wintypes.HANDLE, wintypes.LPCWSTR, wintypes.LPWSTR,
+                ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL,
+                wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+                ctypes.POINTER(_STARTUPINFOW), ctypes.POINTER(_PROCESS_INFORMATION),
+            ]
+            adv.CreateProcessAsUserW.restype = wintypes.BOOL
+
+            sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+            exp_exe = os.path.join(sys_root, "explorer.exe")
+
+            for sess_id in sess_ids:
+                h_token = wintypes.HANDLE()
+                ctypes.set_last_error(0)
+                if not wts.WTSQueryUserToken(wintypes.DWORD(sess_id), ctypes.byref(h_token)):
+                    _LOG.warning("WTSQueryUserToken(session=%d) failed err=%d", sess_id, ctypes.get_last_error())
+                    continue
+                h_primary = wintypes.HANDLE()
+                env_ptr = ctypes.c_void_p()
+                try:
+                    ctypes.set_last_error(0)
+                    if not adv.DuplicateTokenEx(h_token, 0x02000000, None, 2, 1, ctypes.byref(h_primary)):
+                        _LOG.warning("DuplicateTokenEx(session=%d) failed err=%d", sess_id, ctypes.get_last_error())
+                        continue
+                    has_env = bool(uenv.CreateEnvironmentBlock(ctypes.byref(env_ptr), h_primary, False))
+                    si = _STARTUPINFOW()
+                    si.cb = ctypes.sizeof(_STARTUPINFOW)
+                    si.lpDesktop = "winsta0\\default"
+                    si.dwFlags = 0x00000001  # STARTF_USESHOWWINDOW
+                    si.wShowWindow = 1  # SW_SHOWNORMAL
+                    pi = _PROCESS_INFORMATION()
+                    flags = (0x00000400 if has_env else 0) | 0x00000010  # CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_CONSOLE
+                    ctypes.set_last_error(0)
+                    ok = bool(
+                        adv.CreateProcessAsUserW(
+                            h_primary,
+                            exp_exe,
+                            None,
+                            None,
+                            None,
+                            False,
+                            flags,
+                            env_ptr if has_env else ctypes.c_void_p(),
+                            sys_root,
+                            ctypes.byref(si),
+                            ctypes.byref(pi),
+                        )
                     )
-                )
-                if ok:
-                    k32.CloseHandle(pi.hThread)
-                    k32.CloseHandle(pi.hProcess)
-                return ok
-            finally:
-                if env_ptr:
-                    try:
-                        uenv.DestroyEnvironmentBlock(env_ptr)
-                    except Exception:
-                        pass
-                if h_primary:
-                    k32.CloseHandle(h_primary)
-                if h_token:
-                    k32.CloseHandle(h_token)
+                    if ok:
+                        k32.CloseHandle(pi.hThread)
+                        k32.CloseHandle(pi.hProcess)
+                        time.sleep(0.35)
+                        if WindowsRecoveryCoordinator._live_explorer_pids():
+                            _LOG.info("Spawned interactive explorer.exe in session %d.", sess_id)
+                            return True
+                    else:
+                        _LOG.warning(
+                            "CreateProcessAsUserW(explorer.exe, session=%d) failed err=%d",
+                            sess_id, ctypes.get_last_error(),
+                        )
+                finally:
+                    if env_ptr:
+                        try:
+                            uenv.DestroyEnvironmentBlock(env_ptr)
+                        except Exception:
+                            pass
+                    if h_primary:
+                        k32.CloseHandle(h_primary)
+                    if h_token:
+                        k32.CloseHandle(h_token)
+            return False
         except Exception as exc:
             _LOG.warning("Failed spawning console session explorer.exe: %s", exc)
             return False
+
+    def _restart_explorer_in_console_session(self, wait_s: float = 3.0) -> bool:
+        """Bounce explorer.exe and guarantee a fresh interactive session shell is alive afterwards."""
+        if os.name != "nt" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return True
+        pre_pids = set(self._live_explorer_pids())
+        self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
+        # Brief settle so terminating PIDs leave psutil before probing for a fresh winlogon respawn
+        time.sleep(0.35)
+        deadline = time.monotonic() + float(wait_s)
+        while time.monotonic() < deadline:
+            new_pids = self._live_explorer_pids(exclude_pids=pre_pids)
+            if new_pids:
+                time.sleep(0.25)
+                if self._live_explorer_pids(exclude_pids=pre_pids):
+                    return True
+            time.sleep(0.2)
+        if self._live_explorer_pids():
+            return True
+        _LOG.warning("winlogon did not auto-restart explorer.exe within %.1fs; spawning interactive session shell.", wait_s)
+        if self._spawn_explorer_in_console_session():
+            return True
+        return bool(self._live_explorer_pids())
 
     @staticmethod
     def _firewall_rule_name(server_url: str) -> str:
@@ -648,17 +871,7 @@ class WindowsRecoveryCoordinator:
                 try:
                     import winreg
 
-                    ptp_keys = (
-                        "ThreeFingerSlideEnabled", "FourFingerSlideEnabled",
-                        "ThreeFingerTapEnabled", "FourFingerTapEnabled",
-                        "ThreeFingerSwipeEnabled", "FourFingerSwipeEnabled",
-                        "ThreeFingerSlideHorzAction", "ThreeFingerSlideVertAction",
-                        "FourFingerSlideHorzAction", "FourFingerSlideVertAction",
-                        "ThreeFingerTapAction", "FourFingerTapAction",
-                        "ThreeFingerHorzAction", "ThreeFingerUpAction", "ThreeFingerDownAction",
-                        "FourFingerHorzAction", "FourFingerUpAction", "FourFingerDownAction",
-                        "EnableEdgy",
-                    )
+                    ptp_keys = _PRECISION_TOUCHPAD_KEYS
                     loaded_sids: List[str] = []
                     idx = 0
                     while True:
@@ -721,18 +934,8 @@ class WindowsRecoveryCoordinator:
                         except OSError:
                             pass
 
-                    # Restart explorer.exe once while AutoRestartShell=1 and wait for winlogon respawn before locking AutoRestartShell=0
-                    self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
-                    deadline = time.monotonic() + 2.5
-                    while time.monotonic() < deadline:
-                        try:
-                            import psutil as _ps_exp  # type: ignore
-                            if any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_exp.process_iter(["name"])):
-                                break
-                        except Exception:
-                            time.sleep(0.5)
-                            break
-                        time.sleep(0.15)
+                    # Restart explorer.exe once while AutoRestartShell=1 and ensure it respawns before locking AutoRestartShell=0
+                    self._restart_explorer_in_console_session(wait_s=2.5)
 
                     try:
                         with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", 0, winreg.KEY_SET_VALUE) as k:
@@ -760,16 +963,7 @@ class WindowsRecoveryCoordinator:
                 tp_backup_file = self.state_dir / "touchpad_lock_backup.json"
                 has_tp_backup = tp_backup_file.exists()
                 tp_snap = _read_json(tp_backup_file) or {}
-                ptp_defaults = (
-                    "ThreeFingerSlideEnabled", "FourFingerSlideEnabled",
-                    "ThreeFingerTapEnabled", "FourFingerTapEnabled",
-                    "ThreeFingerSwipeEnabled", "FourFingerSwipeEnabled",
-                    "ThreeFingerHorzAction", "ThreeFingerUpAction", "ThreeFingerDownAction",
-                    "ThreeFingerSlideHorzAction", "ThreeFingerSlideVertAction",
-                    "FourFingerHorzAction", "FourFingerUpAction", "FourFingerDownAction",
-                    "FourFingerSlideHorzAction", "FourFingerSlideVertAction",
-                    "EnableEdgy",
-                )
+                ptp_defaults = _PRECISION_TOUCHPAD_KEYS
 
                 loaded_sids: List[str] = []
                 idx = 0
@@ -798,7 +992,7 @@ class WindowsRecoveryCoordinator:
                     except OSError:
                         pass
                     try:
-                        with winreg.OpenKey(r_hive, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", 0, winreg.KEY_SET_VALUE) as pk:
+                        with winreg.OpenKey(r_hive, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\PrecisionTouchPad", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as pk:
                             for kname in ptp_defaults:
                                 ent = tp_snap.get(f"{tag}|PTP|{kname}")
                                 if isinstance(ent, dict) and "v" in ent:
@@ -808,8 +1002,13 @@ class WindowsRecoveryCoordinator:
                                         winreg.DeleteValue(pk, kname)
                                     except FileNotFoundError:
                                         pass
-                                elif kname.endswith("Enabled") or kname == "EnableEdgy":
-                                    winreg.SetValueEx(pk, kname, 0, winreg.REG_DWORD, 1)
+                                else:
+                                    try:
+                                        _, vtype = winreg.QueryValueEx(pk, kname)
+                                        winreg.SetValueEx(pk, kname, 0, vtype, 1)
+                                    except FileNotFoundError:
+                                        if kname.endswith("Enabled") or kname in ("EnableEdgy", "AllowEdgeSwipe", "ThreeFingerTapAction", "FourFingerTapAction"):
+                                            winreg.SetValueEx(pk, kname, 0, winreg.REG_DWORD, 1)
                     except OSError:
                         pass
 
@@ -856,25 +1055,10 @@ class WindowsRecoveryCoordinator:
                     tp_backup_file.unlink(missing_ok=True)
                 except OSError:
                     pass
-                # Refresh explorer.exe cleanly with AutoRestartShell=1 so touchpad gestures work immediately
-                self._safe_run(["taskkill", "/F", "/IM", "explorer.exe"], timeout=4.0)
-                exp_alive = False
-                deadline = time.monotonic() + 3.5
-                while time.monotonic() < deadline:
-                    try:
-                        import psutil as _ps_exp  # type: ignore
-                        if any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_exp.process_iter(["name"])):
-                            exp_alive = True
-                            break
-                    except Exception:
-                        time.sleep(0.5)
-                        break
-                    time.sleep(0.2)
-                if not exp_alive:
-                    _LOG.warning("winlogon did not auto-restart explorer.exe within 3.5s; spawning interactive session shell.")
-                    self._spawn_explorer_in_console_session()
-            except Exception:
-                pass
+                # Refresh explorer.exe cleanly with AutoRestartShell=1 and guarantee interactive session shell restarts
+                self._restart_explorer_in_console_session(wait_s=3.5)
+            except Exception as exc:
+                _LOG.warning("Session hive / Explorer restore warning: %s", exc)
             self._bt_cancel_ev.set()
             rule = str(payload.get("firewall_rule") or "")
             if rule:

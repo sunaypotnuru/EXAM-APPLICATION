@@ -378,7 +378,10 @@ def test_portal_launch_ticket_exchange_and_single_use_bootstrap(client, v2_live_
         json={"slot_id": v2_live_slot["id"], "entry_password": "wrong-password"},
         headers=native_headers,
     )
-    assert bad.status_code in (401, 403)
+    assert bad.status_code == 403
+    assert "Invalid Exam Entry Password" in bad.json().get("detail", "")
+    # Portal session remains valid to retry without kicking the student out
+    assert client.get("/api/student/portal/exams", headers=native_headers).status_code == 200
 
     # Correct entry password inside ExamProctor desktop issues launch URI
     good = client.post(
@@ -763,7 +766,9 @@ def test_web_shell_fullscreen_chrome_sync_and_exit_guard():
     assert "WM_NCHITTEST" in ws_src
     assert "WM_GETMINMAXINFO" in ws_src
     assert "--proxy-server" in ws_src
-    assert "app.removeEventFilter(key_filter)" in ws_src
+    assert "class _ExamQApplication(QApplication)" in ws_src
+    assert "set_file_open_handler(None)" in ws_src
+    assert "app.installEventFilter" not in ws_src
 
     filtered = web_shell.filter_chromium_argv(
         ["ExamProctor", "--proxy-server=http://evil:8080", "--ignore-certificate-errors", "--kiosk"]
@@ -950,8 +955,8 @@ def test_anomaly_reason_broadcast_and_zero_point_shortcuts(client, v2_live_slot)
     fbp_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "FacultyBrowserPortal.jsx").read_text(encoding="utf-8")
     assert "bgCss: ''" in fbp_src
     ws_src = (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
-    assert "Qt.Key.Key_S," not in ws_src
-    assert 'if sys.platform == "darwin":\n                    blocked_primary.update({Qt.Key.Key_H, Qt.Key.Key_M})' in ws_src
+    assert '"Ctrl+S"' not in ws_src and "Qt.Key.Key_S," not in ws_src
+    assert 'if sys.platform == "darwin":\n                exam_specs.extend(["Ctrl+H", "Ctrl+M"])' in ws_src
     assert "JavascriptCanAccessClipboard" in ws_src
     assert "SetCurrentProcessExplicitAppUserModelID" in ws_src
     sv_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
@@ -1291,6 +1296,38 @@ def test_pre_exam_cleanup_kills_visible_apps_and_escalates(monkeypatch):
     assert 503 not in killed_user and 503 not in escalated
     assert wd._initial_cleanup_done is True
     assert wd._is_sanitized is True
+
+
+def test_touchpad_tap_keys_and_snapshot_ordering_and_explorer_session_restart():
+    import proctor_agent as pa
+    import windows_service as ws_mod
+
+    for required in (
+        "ThreeFingerTapEnabled",
+        "FourFingerTapEnabled",
+        "ThreeFingerTapAction",
+        "FourFingerTapAction",
+        "AllowEdgeSwipe",
+    ):
+        assert required in ws_mod._PRECISION_TOUCHPAD_KEYS
+
+    pa_src = (CLIENT_AGENT / "proctor_agent.py").read_text(encoding="utf-8")
+    init_section = pa_src.split("def __init__(", 1)[1].split("def _speak_text(", 1)[0]
+    assert "snapshot_touchpad_gestures()" in init_section
+    assert "disable_touchpad_gestures()" not in init_section
+
+    start_section = pa_src.split("def start(self) -> None:", 1)[1].split("targets = [", 1)[0]
+    assert "disable_touchpad_gestures()" in start_section
+
+    svc_src = (CLIENT_AGENT / "windows_service.py").read_text(encoding="utf-8")
+    assert "_enable_token_privileges" in svc_src
+    assert "_candidate_console_sessions" in svc_src
+    assert "_restart_explorer_in_console_session" in svc_src
+    assert "SeAssignPrimaryTokenPrivilege" in svc_src
+
+    ap_src = (CLIENT_AGENT / "app_main.py").read_text(encoding="utf-8")
+    assert "ShellExecuteW" in ap_src
+    assert "ProcessIdToSessionId" in ap_src
 
 
 

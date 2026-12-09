@@ -565,9 +565,34 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(aumid)
         except Exception:
             pass
+    from PySide6.QtCore import QEvent
     from PySide6.QtWidgets import QApplication
 
-    app = QApplication.instance() or QApplication(clean_argv)
+    class _ExamQApplication(QApplication):
+        """QApplication subclass handling macOS FileOpen events directly without global event filters."""
+
+        def __init__(self, argv_list: List[str]) -> None:
+            super().__init__(argv_list)
+            self._file_open_handler: Optional[Callable[[Any], bool]] = None
+
+        def set_file_open_handler(self, handler: Optional[Callable[[Any], bool]]) -> None:
+            self._file_open_handler = handler
+
+        def event(self, event: Any) -> bool:
+            try:
+                if (
+                    sys.platform == "darwin"
+                    and event.type() == QEvent.Type.FileOpen
+                    and self._file_open_handler is not None
+                ):
+                    if self._file_open_handler(event):
+                        event.accept()
+                        return True
+            except Exception:
+                pass
+            return super().event(event)
+
+    app = QApplication.instance() or _ExamQApplication(clean_argv)
     app.setOrganizationName("Universal Ai University")
     app.setApplicationName(app_title)
     return app, clean_argv
@@ -731,7 +756,7 @@ def launch_kiosk_shell(
     import json as _json
     import tempfile as _tempfile
     from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QPointF, QRect, QStandardPaths, QTimer, Qt, QUrl, Signal, Slot
-    from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap
+    from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWebChannel import QWebChannel
     from PySide6.QtWebEngineCore import (
@@ -742,6 +767,10 @@ def launch_kiosk_shell(
         QWebEngineUrlRequestInterceptor,
     )
     from PySide6.QtWebEngineWidgets import QWebEngineView
+    try:
+        import PySide6.QtQuickWidgets  # noqa: F401
+    except Exception:
+        pass
     from PySide6.QtWidgets import (
         QApplication,
         QFileDialog,
@@ -1333,99 +1362,31 @@ def launch_kiosk_shell(
                 self._owner.toggle_maximize()
                 event.accept()
 
-    class ExamKeyEventFilter(QObject):
-        def __init__(self, owner: "ExamMainWindow") -> None:
-            super().__init__(owner)
-            self._owner = owner
+    class _HardenedWebView(QWebEngineView):
+        """QWebEngineView subclass that eats bare OS/system keys during lockdown without global event filters."""
 
-        def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-            ev_type = event.type()
-            if sys.platform == "darwin" and ev_type == QEvent.Type.FileOpen:
-                try:
-                    url_str = event.url().toString() if hasattr(event, "url") else ""
-                    file_str = event.file() if hasattr(event, "file") else ""
-                    target = url_str or ""
-                    if not target and file_str and os.path.isfile(file_str):
-                        from urllib.parse import quote as _url_quote
-                        data = _json.loads(Path(file_str).read_text(encoding="utf-8"))
-                        if data.get("launch_uri"):
-                            target = str(data["launch_uri"])
-                        elif data.get("ticket"):
-                            t_q = _url_quote(str(data["ticket"]), safe="")
-                            s_val = str(data.get("server_url") or "").strip()
-                            target = f"examproctor://launch?ticket={t_q}" + (f"&server={_url_quote(s_val, safe='')}" if s_val else "")
-                    if target.lower().startswith("examproctor://restore"):
-                        return True
-                    if target.lower().startswith("examproctor://") and not self._owner.is_kiosk_locked():
-                        if on_enter_exam is not None:
-                            QTimer.singleShot(0, lambda t=target: self._owner._native_bridge.requestEnterExam("__fileopen__", t))
-                        return True
-                except Exception as exc:
-                    _LOG.warning("macOS FileOpen dispatch warning: %s", exc)
-                return False
+        _BLOCKED_BARE_KEYS = frozenset(
+            {
+                Qt.Key.Key_Print,
+                Qt.Key.Key_Menu,
+                Qt.Key.Key_Super_L,
+                Qt.Key.Key_Super_R,
+                Qt.Key.Key_Meta,
+            }
+        )
 
-            if not self._owner.is_kiosk_locked():
-                if getattr(self._owner, "_controls_locked", False) and ev_type in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
-                    kev: Any = event
-                    mods = kev.modifiers()
-                    k = kev.key()
-                    is_refresh = k == Qt.Key.Key_F5 or ((mods & Qt.KeyboardModifier.ControlModifier) and k == Qt.Key.Key_R)
-                    is_close = (mods & Qt.KeyboardModifier.AltModifier) and k == Qt.Key.Key_F4
-                    if is_refresh or is_close:
-                        if ev_type == QEvent.Type.ShortcutOverride:
-                            event.accept()
-                        return True
-                return False
-            if ev_type in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride):
-                key_ev: Any = event
-                mods = key_ev.modifiers()
-                key = key_ev.key()
-                # On macOS Qt maps physical Cmd -> ControlModifier and physical Ctrl -> MetaModifier.
-                # Keep physical Ctrl (^C, ^D, ^R, ^L, ^U, ^W) working inside XTerm; block Cmd shortcuts.
-                primary_mod = (
-                    bool(mods & Qt.KeyboardModifier.ControlModifier)
-                    if sys.platform == "darwin"
-                    else bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier))
-                )
-                shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-                alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        def __init__(self, owner_win: "ExamMainWindow", parent: Optional[QWidget] = None) -> None:
+            super().__init__(parent)
+            self._owner = owner_win
 
-                # Block Paste (Ctrl+V / Cmd+V / Shift+Insert) everywhere; keep Ctrl+C enabled for SIGINT
-                if key_ev.matches(QKeySequence.StandardKey.Paste) or (primary_mod and key == Qt.Key.Key_V) or (
-                    shift and key == Qt.Key.Key_Insert
-                ):
-                    if ev_type == QEvent.Type.ShortcutOverride:
-                        event.accept()
-                    return True
-                # Block F1-F12, Print, Menu/Win keys, Close/Refresh/NewWindow/DevTools (+ Cmd+H/M on macOS)
-                if Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12:
-                    if ev_type == QEvent.Type.ShortcutOverride:
-                        event.accept()
-                    return True
-                if key in (
-                    Qt.Key.Key_Print,
-                    Qt.Key.Key_Menu,
-                    Qt.Key.Key_Super_L,
-                    Qt.Key.Key_Super_R,
-                    Qt.Key.Key_Meta,
-                ):
-                    return True
-                if alt and key in (Qt.Key.Key_F4, Qt.Key.Key_Tab, Qt.Key.Key_Escape, Qt.Key.Key_Space):
-                    if ev_type == QEvent.Type.ShortcutOverride:
-                        event.accept()
-                    return True
-                blocked_primary = {
-                    Qt.Key.Key_R, Qt.Key.Key_W, Qt.Key.Key_Q, Qt.Key.Key_T, Qt.Key.Key_N,
-                    Qt.Key.Key_P, Qt.Key.Key_O, Qt.Key.Key_L, Qt.Key.Key_J,
-                    Qt.Key.Key_U, Qt.Key.Key_I, Qt.Key.Key_F5,
-                }
-                if sys.platform == "darwin":
-                    blocked_primary.update({Qt.Key.Key_H, Qt.Key.Key_M})
-                if primary_mod and key in blocked_primary:
-                    if ev_type == QEvent.Type.ShortcutOverride:
-                        event.accept()
-                    return True
-            return False
+        def keyPressEvent(self, event: Any) -> None:
+            try:
+                if self._owner.is_kiosk_locked() and event.key() in self._BLOCKED_BARE_KEYS:
+                    event.accept()
+                    return
+            except Exception:
+                pass
+            super().keyPressEvent(event)
 
     class ExamMainWindow(QMainWindow):
         def __init__(self, curtains: MultiMonitorCurtainManager, hook_bridge: AgentHookBridge) -> None:
@@ -1516,7 +1477,7 @@ def launch_kiosk_shell(
             )
             vbox.addWidget(self._titlebar)
 
-            self._view = QWebEngineView(self._container)
+            self._view = _HardenedWebView(self, self._container)
             self._view.setPage(self._page)
             if not is_faculty_role:
                 self._view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
@@ -1551,8 +1512,123 @@ def launch_kiosk_shell(
             self._view.loadFinished.connect(self._on_portal_load_finished)
             self._view.titleChanged.connect(self._on_page_title_changed)
             self._bridge.finish_signal.connect(self._handle_exam_finished)
+            self._configure_shortcut_guards()
+            self._sync_shortcut_guards()
             self._apply_window_mode()
             self._view.load(QUrl(start_url))
+
+        def _handle_macos_file_open(self, event: QEvent) -> bool:
+            """Dispatch macOS Finder/LaunchServices QEvent.Type.FileOpen directly from QApplication.event."""
+            if sys.platform != "darwin":
+                return False
+            try:
+                url_str = event.url().toString() if hasattr(event, "url") else ""
+                file_str = event.file() if hasattr(event, "file") else ""
+                target = url_str or ""
+                if not target and file_str and os.path.isfile(file_str):
+                    from urllib.parse import quote as _url_quote
+
+                    data = _json.loads(Path(file_str).read_text(encoding="utf-8"))
+                    if data.get("launch_uri"):
+                        target = str(data["launch_uri"])
+                    elif data.get("ticket"):
+                        t_q = _url_quote(str(data["ticket"]), safe="")
+                        s_val = str(data.get("server_url") or "").strip()
+                        target = f"examproctor://launch?ticket={t_q}" + (
+                            f"&server={_url_quote(s_val, safe='')}" if s_val else ""
+                        )
+                if target.lower().startswith("examproctor://restore"):
+                    return True
+                if target.lower().startswith("examproctor://") and not self.is_kiosk_locked():
+                    if on_enter_exam is not None:
+                        QTimer.singleShot(
+                            0, lambda t=target: self._native_bridge.requestEnterExam("__fileopen__", t)
+                        )
+                    return True
+            except Exception as exc:
+                _LOG.warning("macOS FileOpen dispatch warning: %s", exc)
+            return False
+
+        def _configure_shortcut_guards(self) -> None:
+            """Register native Qt QShortcuts (ApplicationShortcut) so we never attach global event filters."""
+            self._transition_shortcuts: List[QShortcut] = []
+            self._exam_shortcuts: List[QShortcut] = []
+            registered: set[str] = set()
+
+            def _add_guard(bucket: List[QShortcut], seq_spec: Any) -> None:
+                try:
+                    seq = QKeySequence(seq_spec)
+                    seq_txt = seq.toString()
+                    if not seq_txt or seq_txt in registered:
+                        return
+                    registered.add(seq_txt)
+                    sc = QShortcut(seq, self)
+                    sc.setContext(Qt.ShortcutContext.ApplicationShortcut)
+                    sc.setEnabled(False)
+                    sc.activated.connect(lambda: None)
+                    bucket.append(sc)
+                except Exception:
+                    pass
+
+            for seq_spec in (
+                Qt.Key.Key_F5,
+                QKeySequence.StandardKey.Refresh,
+                "Ctrl+R",
+                Qt.Modifier.ALT | Qt.Key.Key_F4,
+            ):
+                _add_guard(self._transition_shortcuts, seq_spec)
+
+            exam_specs: List[Any] = [
+                QKeySequence.StandardKey.Paste,
+                "Ctrl+V",
+                "Ctrl+Shift+V",
+                "Ctrl+Alt+Shift+V",
+                Qt.Modifier.SHIFT | Qt.Key.Key_Insert,
+                "Ctrl+W",
+                "Ctrl+Q",
+                "Ctrl+T",
+                "Ctrl+N",
+                "Ctrl+P",
+                "Ctrl+O",
+                "Ctrl+L",
+                "Ctrl+J",
+                "Ctrl+U",
+                "Ctrl+I",
+                "Ctrl+Shift+I",
+                "Ctrl+Shift+J",
+                "Ctrl+Shift+C",
+                "Ctrl+Shift+W",
+                "Ctrl+Shift+T",
+                "Ctrl+Shift+N",
+                "Ctrl+Shift+R",
+                Qt.Modifier.ALT | Qt.Key.Key_Tab,
+                Qt.Modifier.ALT | Qt.Key.Key_Escape,
+                Qt.Modifier.ALT | Qt.Key.Key_Space,
+                Qt.Key.Key_Print,
+                Qt.Key.Key_Menu,
+            ]
+            exam_specs.extend(getattr(Qt.Key, f"Key_F{i}") for i in range(1, 13))
+            if sys.platform == "darwin":
+                exam_specs.extend(["Ctrl+H", "Ctrl+M"])
+            for seq_spec in exam_specs:
+                _add_guard(self._exam_shortcuts, seq_spec)
+
+        def _sync_shortcut_guards(self) -> None:
+            trans_on = bool(self._kiosk_locked or self._controls_locked)
+            exam_on = bool(self._kiosk_locked)
+            for sc in getattr(self, "_transition_shortcuts", ()):
+                sc.setEnabled(trans_on)
+            for sc in getattr(self, "_exam_shortcuts", ()):
+                sc.setEnabled(exam_on)
+
+        def keyPressEvent(self, event: Any) -> None:
+            try:
+                if self._kiosk_locked and event.key() in _HardenedWebView._BLOCKED_BARE_KEYS:
+                    event.accept()
+                    return
+            except Exception:
+                pass
+            super().keyPressEvent(event)
 
         def _configure_page(self, page: QWebEnginePage, profile: QWebEngineProfile, app_role: str) -> None:
             page.featurePermissionRequested.connect(page._on_feature_permission)
@@ -1778,9 +1854,11 @@ def launch_kiosk_shell(
         def set_window_controls_locked(self, locked: bool) -> None:
             if is_faculty_role:
                 self._controls_locked = False
+                self._sync_shortcut_guards()
                 return
             effective = bool(locked) or self._kiosk_locked or bool(getattr(self._native_bridge, "_transition_busy", False))
             self._controls_locked = effective
+            self._sync_shortcut_guards()
             if hasattr(self, "_titlebar"):
                 self._titlebar.set_controls_locked(effective)
 
@@ -2081,6 +2159,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         def set_kiosk_locked(self, locked: bool) -> None:
             self._kiosk_locked = bool(locked)
+            self._sync_shortcut_guards()
             self._titlebar.setVisible(not self._kiosk_locked)
             if getattr(self, "_mac_edit_menu", None) is not None:
                 try:
@@ -2253,8 +2332,8 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         ipc_server.newConnection.connect(_on_ipc_activate)
 
-    key_filter = ExamKeyEventFilter(window)
-    app.installEventFilter(key_filter)
+    if hasattr(app, "set_file_open_handler"):
+        app.set_file_open_handler(window._handle_macos_file_open)
 
     # Decoupled Watchdog / Low-Level Input Hook Runner:
     # `watchdog.start()` MUST spawn dedicated OS threads (`GetMessageW` / `CFRunLoopRun`)
@@ -2277,9 +2356,10 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
     try:
         return int(app.exec())
     finally:
-        try:
-            app.removeEventFilter(key_filter)
-        except Exception:
-            pass
+        if hasattr(app, "set_file_open_handler"):
+            try:
+                app.set_file_open_handler(None)
+            except Exception:
+                pass
         if bridge is not None:
             bridge.stop()

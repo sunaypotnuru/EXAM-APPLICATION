@@ -537,32 +537,63 @@ def _ensure_explorer_running(wait_before_spawn_s: float = 0.0) -> None:
         return
     try:
         import ctypes
+        from ctypes import wintypes
         import psutil as _ps_chk  # type: ignore
 
+        k32 = ctypes.windll.kernel32
+        k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        k32.ProcessIdToSessionId.restype = wintypes.BOOL
+        my_sid = wintypes.DWORD(0)
+        k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(my_sid))
+        target_sid = int(my_sid.value)
+
         def _shell_alive() -> bool:
-            has_proc = any((p.info.get("name") or "").lower() == "explorer.exe" for p in _ps_chk.process_iter(["name"]))
+            has_proc = False
+            for p in _ps_chk.process_iter(["pid", "name"]):
+                if (p.info.get("name") or "").lower() != "explorer.exe":
+                    continue
+                if target_sid > 0:
+                    psid = wintypes.DWORD(0)
+                    if k32.ProcessIdToSessionId(int(p.info["pid"]), ctypes.byref(psid)) and int(psid.value) != target_sid:
+                        continue
+                has_proc = True
+                break
             has_tray = bool(ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None))
             return has_proc and has_tray
 
-        if _shell_alive():
-            return
-        if wait_before_spawn_s > 0:
-            deadline = time.monotonic() + float(wait_before_spawn_s)
+        def _wait_shell(timeout_s: float) -> bool:
+            deadline = time.monotonic() + float(timeout_s)
             while time.monotonic() < deadline:
                 if _shell_alive():
-                    return
-                time.sleep(0.25)
-        if not _shell_alive():
-            exp_exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
-            if not os.path.isfile(exp_exe):
-                exp_exe = "explorer.exe"
-            flags = 0x01000000 | 0x00000008 | 0x00000200  # BREAKAWAY | DETACHED | NEW_GROUP
+                    return True
+                time.sleep(0.2)
+            return _shell_alive()
+
+        if _shell_alive():
+            return
+        if wait_before_spawn_s > 0 and _wait_shell(wait_before_spawn_s):
+            return
+
+        sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+        exp_exe = os.path.join(sys_root, "explorer.exe")
+        if not os.path.isfile(exp_exe):
+            exp_exe = "explorer.exe"
+        # Do NOT pass DETACHED_PROCESS for Explorer GUI shell startup; break away from Job Object if possible.
+        for flags in (0x01000000 | 0x00000200, 0x00000200):
             try:
-                subprocess.Popen([exp_exe], shell=False, creationflags=flags)
-                return
+                subprocess.Popen([exp_exe], shell=False, cwd=sys_root, creationflags=flags)
+                if _wait_shell(2.0):
+                    return
+                break
             except OSError:
+                continue
+
+        if not _shell_alive():
+            try:
+                ctypes.windll.shell32.ShellExecuteW(None, "open", exp_exe, None, sys_root, 1)
+                _wait_shell(2.0)
+            except Exception:
                 pass
-            subprocess.Popen([exp_exe], shell=False, creationflags=0x00000008 | 0x00000200)
     except Exception:
         pass
 

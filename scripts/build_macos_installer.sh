@@ -34,7 +34,7 @@ rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$ICON_DIR"
 
 echo "=== [1/7] Checking macOS build dependencies ==="
-"$PYTHON_BIN" -c "import PySide6.QtWebEngineWidgets, nuitka, psutil, certifi; print('MAC BUILD DEPS OK')"
+"$PYTHON_BIN" -c "import PySide6, PySide6.QtWebEngineWidgets, PySide6.QtQuickWidgets, nuitka, nuitka.Version, psutil, certifi; print(f'MAC BUILD DEPS OK: PySide6={PySide6.__version__} Nuitka={nuitka.Version.getNuitkaVersion()}')"
 
 echo "=== [2/7] Generating App Icon (.icns / .png / .ico) ==="
 "$PYTHON_BIN" "$REPO_ROOT/installer/generate_icons.py" "$ICON_DIR"
@@ -173,6 +173,9 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     --include-module=_build_config \
     --include-module=PySide6.QtWebChannel \
     --include-module=PySide6.QtNetwork \
+    --include-module=PySide6.QtQuick \
+    --include-module=PySide6.QtQuickWidgets \
+    --include-module=PySide6.QtQml \
     --include-module=certifi \
     --include-package=psutil \
     --noinclude-data-files="*.debug.*" \
@@ -334,6 +337,9 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
     --include-module=_build_config \
     --include-module=PySide6.QtWebChannel \
     --include-module=PySide6.QtNetwork \
+    --include-module=PySide6.QtQuick \
+    --include-module=PySide6.QtQuickWidgets \
+    --include-module=PySide6.QtQml \
     --include-module=certifi \
     --include-package=psutil \
     --noinclude-data-files="*.debug.*" \

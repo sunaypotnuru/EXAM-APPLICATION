@@ -259,12 +259,12 @@ def test_student_portal_self_service_password_and_profile_photo(client, fac):
     assert up_pic.json()["profile_pic_b64"] == TINY_PNG_DATA_URL
     assert client.get("/api/student/portal/profile", headers=pheaders).json()["profile_pic_b64"] == TINY_PNG_DATA_URL
 
-    # Password validation & update
+    # Password validation & update (returns 400 rather than 401 so portal stays signed in)
     assert client.post(
         "/api/student/portal/change-password",
         headers=pheaders,
         json={"current_password": "wrong", "new_password": new_pw},
-    ).status_code == 401
+    ).status_code == 400
     assert client.post(
         "/api/student/portal/change-password",
         headers=pheaders,
