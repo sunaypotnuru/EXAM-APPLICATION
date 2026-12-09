@@ -202,7 +202,7 @@ def test_offline_html_and_prefs_pytest_isolation():
     assert p_stu != p_fac
 
 
-def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_props():
+def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_props(tmp_path):
     """Regression test for macOS EXC_BAD_ACCESS (PySide::getWrapperForQObject during Hover/DynamicPropertyChange)."""
     ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
     assert "app.installEventFilter" not in ws_src
@@ -220,7 +220,7 @@ def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_pro
     import subprocess
 
     script = f"""
-import http.server, os, sys, threading
+import faulthandler, http.server, os, sys, threading
 sys.path.insert(0, {repr(str(CLIENT_AGENT_DIR))})
 import web_shell
 from PySide6.QtCore import QDynamicPropertyChangeEvent, QEvent, QPointF, QTimer
@@ -234,6 +234,16 @@ class _Ok(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"<html><body><h1>Portal OK</h1></body></html>")
     def log_message(self, *args):
         pass
+
+def _watchdog_abort():
+    sys.stderr.write("SMOKE_WATCHDOG_TIMEOUT: Qt event loop did not exit cleanly\\n")
+    sys.stderr.flush()
+    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+    os._exit(99)
+
+wd = threading.Timer(18.0, _watchdog_abort)
+wd.daemon = True
+wd.start()
 
 srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -276,14 +286,33 @@ try:
     )
     assert rc == 0, f"Unexpected rc={{rc}}"
 finally:
-    srv.shutdown()
-    srv.server_close()
+    wd.cancel()
+    try:
+        srv.shutdown()
+        srv.server_close()
+    except Exception:
+        pass
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)
 """
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
     env["PYTHONFAULTHANDLER"] = "1"
-    proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30)
-    assert proc.returncode == 0, f"QtWebEngine smoke subprocess failed rc={proc.returncode}:\nSTDOUT:{proc.stdout[-800:]}\nSTDERR:{proc.stderr[-800:]}"
+    out_file = tmp_path / "smoke_out.txt"
+    err_file = tmp_path / "smoke_err.txt"
+    with out_file.open("w", encoding="utf-8") as fout, err_file.open("w", encoding="utf-8") as ferr:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=fout,
+            stderr=ferr,
+            timeout=30,
+        )
+    stdout_txt = out_file.read_text(encoding="utf-8", errors="replace")
+    stderr_txt = err_file.read_text(encoding="utf-8", errors="replace")
+    assert proc.returncode == 0, f"QtWebEngine smoke subprocess failed rc={proc.returncode}:\nSTDOUT:{stdout_txt[-800:]}\nSTDERR:{stderr_txt[-800:]}"
 
 
