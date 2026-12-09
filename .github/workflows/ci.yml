@@ -492,7 +492,7 @@ jobs:
             rm -rf /tmp/pkg_verify
           done
           python3 - <<'PY'
-          import http.server, os, subprocess, threading, time
+          import http.server, os, socketserver, subprocess, threading, time
           class _Ok(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
                   self.send_response(200)
@@ -501,7 +501,12 @@ jobs:
                   self.wfile.write(b"<html><body>OK</body></html>")
               def log_message(self, *a):
                   pass
-          srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
+          class _FastHTTPServer(http.server.HTTPServer):
+              def server_bind(self):
+                  socketserver.TCPServer.server_bind(self)
+                  self.server_name = "127.0.0.1"
+                  self.server_port = self.server_address[1]
+          srv = _FastHTTPServer(("127.0.0.1", 0), _Ok)
           threading.Thread(target=srv.serve_forever, daemon=True).start()
           url = f"http://127.0.0.1:{srv.server_address[1]}"
           apps = [

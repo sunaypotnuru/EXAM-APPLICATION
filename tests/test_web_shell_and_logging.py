@@ -149,8 +149,14 @@ def test_process_kill_safety_and_mac_input_monitoring():
 
 def test_lan_bridge_detection_and_url_normalization():
     import app_main
-    import socket, threading
+    import socket, socketserver, threading
     from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class _FastHTTPServer(HTTPServer):
+        def server_bind(self):
+            socketserver.TCPServer.server_bind(self)
+            self.server_name = "127.0.0.1"
+            self.server_port = self.server_address[1]
 
     assert app_main._normalize_server_url("192.168.137.1:8080") == "http://192.168.137.1:8080"
     assert app_main._normalize_server_url("localhost:8080/") == "http://localhost:8080"
@@ -170,7 +176,7 @@ def test_lan_bridge_detection_and_url_normalization():
         def log_message(self, *args):
             pass
 
-    srv = HTTPServer(("127.0.0.1", 0), _OkHandler)
+    srv = _FastHTTPServer(("127.0.0.1", 0), _OkHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     bridge = web_shell._LocalhostTcpBridge("127.0.0.1", srv.server_address[1])
     try:
@@ -220,7 +226,7 @@ def test_web_shell_avoids_global_app_event_filter_and_survives_hover_dynamic_pro
     import subprocess
 
     script = f"""
-import faulthandler, http.server, os, sys, threading
+import faulthandler, http.server, os, socketserver, sys, threading
 sys.path.insert(0, {repr(str(CLIENT_AGENT_DIR))})
 import web_shell
 from PySide6.QtCore import QDynamicPropertyChangeEvent, QEvent, QPointF, QTimer
@@ -235,6 +241,12 @@ class _Ok(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+class _FastHTTPServer(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
 def _watchdog_abort():
     sys.stderr.write("SMOKE_WATCHDOG_TIMEOUT: Qt event loop did not exit cleanly\\n")
     sys.stderr.flush()
@@ -245,7 +257,7 @@ wd = threading.Timer(18.0, _watchdog_abort)
 wd.daemon = True
 wd.start()
 
-srv = http.server.HTTPServer(("127.0.0.1", 0), _Ok)
+srv = _FastHTTPServer(("127.0.0.1", 0), _Ok)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 try:
     app, _ = web_shell._ensure_qapp("ExamProctor")
