@@ -207,7 +207,7 @@ jobs:
             --ignore=tests/test_client_agent_and_scripts.py \
             -q --tb=short --junitxml=test-results-${{ runner.os }}.xml
 
-      - name: Pre-warm compiler toolchains & Go build cache (Windows)
+      - name: Pre-warm Go build cache (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
