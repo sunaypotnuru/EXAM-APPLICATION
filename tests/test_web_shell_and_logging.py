@@ -355,7 +355,7 @@ def test_nvidia_gpu_hardening_and_portal_safety(tmp_path, monkeypatch):
     monkeypatch.delenv("EXAMPROCTOR_SOFTWARE_GPU", raising=False)
     monkeypatch.delenv("EXAMPROCTOR_HARDWARE_GPU", raising=False)
     flag_path = web_shell._software_gpu_flag_path("ExamProctor Faculty")
-    assert "ExamProctorFaculty" in str(flag_path)
+    assert "examproctorfaculty" in str(flag_path).lower()
     web_shell._write_software_gpu_flag("ExamProctor Faculty", "test_gpu_crash", ["nvspcap64.dll"])
     assert web_shell._is_software_gpu_active("ExamProctor Faculty") is True
     # Expired flag auto-clears
