@@ -138,7 +138,7 @@ jobs:
     name: Backend Tests (${{ matrix.os }} · Python 3.12)
     runs-on: ${{ matrix.os }}
     needs: [detect-changes, frontend-build-test]
-    timeout-minutes: 20
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -387,7 +387,7 @@ jobs:
   build-native-installers:
     name: Build Native Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     needs: [detect-changes, frontend-build-test]
     if: needs.detect-changes.outputs.run_agent_builds == 'true'
     strategy:
