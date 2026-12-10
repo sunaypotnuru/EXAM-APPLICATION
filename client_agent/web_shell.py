@@ -413,6 +413,9 @@ def _should_bridge_lan_http(origin: str) -> Optional[Tuple[str, int]]:
     return parsed.hostname, port
 
 
+_SOFTWARE_GPU_TTL_SECONDS = 7 * 86400
+
+
 def _software_gpu_flag_path(app_title: str = "ExamProctor") -> Path:
     """Return per-user fallback marker path used when hardware GPU/renderer crashes."""
     clean = "ExamProctorFaculty" if "faculty" in (app_title or "").lower() else "ExamProctor"
@@ -427,12 +430,79 @@ def _software_gpu_flag_path(app_title: str = "ExamProctor") -> Path:
     return root / "software_gpu.flag"
 
 
+def _clear_software_gpu_flag(app_title: str = "ExamProctor") -> None:
+    try:
+        flag = _software_gpu_flag_path(app_title)
+        if flag.exists():
+            flag.unlink()
+    except Exception:
+        pass
+
+
+def _is_software_gpu_active(app_title: str = "ExamProctor") -> bool:
+    """Return True if software GPU mode was forced or triggered within TTL."""
+    if os.environ.get("EXAMPROCTOR_HARDWARE_GPU", "").strip() == "1" or "--hardware-gpu" in sys.argv[1:]:
+        _clear_software_gpu_flag(app_title)
+        return False
+    if os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1" or "--software-gpu" in sys.argv[1:]:
+        return True
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    try:
+        flag = _software_gpu_flag_path(app_title)
+        if flag.is_file():
+            raw = flag.read_text(encoding="utf-8", errors="ignore").strip()
+            ts = None
+            if raw.startswith("{"):
+                import json as _json
+
+                try:
+                    ts = float(_json.loads(raw).get("ts") or 0.0)
+                except Exception:
+                    ts = None
+            if ts is None or ts <= 0:
+                ts = flag.stat().st_mtime
+            if (time.time() - ts) > _SOFTWARE_GPU_TTL_SECONDS:
+                _clear_software_gpu_flag(app_title)
+            else:
+                return True
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            return _has_only_basic_display_adapter()
+        except Exception:
+            return False
+    return False
+
+
+def _write_software_gpu_flag(app_title: str, reason: str, overlays: Sequence[str] = ()) -> None:
+    try:
+        import json as _json
+
+        payload = _json.dumps(
+            {
+                "ts": time.time(),
+                "reason": str(reason or "render_crash"),
+                "overlays": list(overlays or ()),
+            }
+        )
+        _software_gpu_flag_path(app_title).write_text(payload, encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _detect_conflicting_overlay_dlls() -> List[str]:
-    """Return known third-party overlay/audio DLL names loaded into the current process."""
+    """Return known third-party overlay/audio/NVIDIA hook DLLs loaded into host or WebEngine child processes."""
     if os.name != "nt":
         return []
     targets = (
         "nvspcap",
+        "nvcamera",
+        "nvngx",
+        "nvapi64",
+        "nvofapi",
+        "nvpresent",
         "nahimic",
         "a-volute",
         "rtsshooks",
@@ -442,15 +512,65 @@ def _detect_conflicting_overlay_dlls() -> List[str]:
         "sonicstudio",
     )
     found: List[str] = []
+    pids: List[int] = [os.getpid()]
     try:
         import psutil  # type: ignore
 
-        for mm in psutil.Process(os.getpid()).memory_maps():
-            p_low = (getattr(mm, "path", "") or "").lower()
-            if p_low.endswith(".dll") and any(t in p_low for t in targets):
-                name = Path(mm.path).name
-                if name not in found:
-                    found.append(name)
+        try:
+            for ch in psutil.Process(os.getpid()).children(recursive=True):
+                if "webengine" in (ch.name() or "").lower() or ch.pid not in pids:
+                    pids.append(ch.pid)
+        except Exception:
+            pass
+        for pid in pids:
+            try:
+                for mm in psutil.Process(pid).memory_maps():
+                    p_low = (getattr(mm, "path", "") or "").lower()
+                    if p_low.endswith(".dll") and any(t in p_low for t in targets):
+                        name = Path(mm.path).name
+                        if name not in found:
+                            found.append(name)
+            except Exception:
+                continue
+        return found
+    except Exception:
+        pass
+
+    # Fallback without psutil (e.g. Faculty Nuitka build): enumerate modules via kernel32 Toolhelp32Snapshot
+    try:
+        from ctypes import wintypes
+
+        class _MODULEENTRY32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("th32ModuleID", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("GlblcntUsage", wintypes.DWORD),
+                ("ProccntUsage", wintypes.DWORD),
+                ("modBaseAddr", ctypes.c_void_p),
+                ("modBaseSize", wintypes.DWORD),
+                ("hModule", wintypes.HMODULE),
+                ("szModule", wintypes.WCHAR * 256),
+                ("szExePath", wintypes.WCHAR * 260),
+            ]
+
+        snap = ctypes.windll.kernel32.CreateToolhelp32Snapshot(0x00000018, os.getpid())
+        if snap and snap != ctypes.c_void_p(-1).value:
+            try:
+                me = _MODULEENTRY32W()
+                me.dwSize = ctypes.sizeof(me)
+                if ctypes.windll.kernel32.Module32FirstW(snap, ctypes.byref(me)):
+                    while True:
+                        mod_path = (me.szExePath or me.szModule or "").strip()
+                        p_low = mod_path.lower()
+                        if p_low.endswith(".dll") and any(t in p_low for t in targets):
+                            name = Path(mod_path).name
+                            if name not in found:
+                                found.append(name)
+                        if not ctypes.windll.kernel32.Module32NextW(snap, ctypes.byref(me)):
+                            break
+            finally:
+                ctypes.windll.kernel32.CloseHandle(snap)
     except Exception:
         pass
     return found
@@ -565,6 +685,7 @@ def _set_windows_awake_state(keep_awake: bool) -> None:
 def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
     """Return process QApplication with consistent Organization/Application metadata."""
     scrub_chromium_env()
+    use_software_gpu = _is_software_gpu_active(app_title)
     if sys.platform == "darwin":
         # Avoid macOS "Chromium Safe Storage" keychain prompts and trackpad back/forward swipe navigation
         flags = [
@@ -572,42 +693,49 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
             "--disable-background-timer-throttling",
             "--overscroll-history-navigation=0",
         ]
-        use_software_gpu = (
-            os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
-            or "--software-gpu" in sys.argv[1:]
-        )
-        if not use_software_gpu and not os.environ.get("PYTEST_CURRENT_TEST"):
-            try:
-                use_software_gpu = _software_gpu_flag_path(app_title).is_file()
-            except Exception:
-                use_software_gpu = False
         if use_software_gpu:
             flags.extend(["--disable-gpu-compositing", "--disable-gpu-rasterization"])
             _LOG.warning("Running macOS QtWebEngine in software compositing fallback mode (--disable-gpu-compositing --disable-gpu-rasterization)")
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
     elif os.name == "nt":
         _harden_windows_process_mitigations()
-        # Keep GPU hardware compositing enabled for low CPU/battery impact & smooth webcam video,
-        # while disabling DXGI DirectComposition & hardware video overlay planes that trigger
-        # diagonal swapchain tearing or black video feeds under NVIDIA GeForce Overlay / Intel MPO.
+        # On hybrid NVIDIA Optimus / RTX systems, force stable ANGLE D3D11 and disable DXGI
+        # DirectComposition overlays & Vulkan probing so Chromium does not black-screen,
+        # tear diagonally, or drop webcam video frames under NVIDIA Overlay / Intel MPO.
         flags = [
             "--disable-direct-composition",
             "--disable-direct-composition-video-overlays",
-            "--disable-features=CalculateNativeWinOcclusion",
+            "--disable-features=CalculateNativeWinOcclusion,Vulkan",
             "--disable-background-timer-throttling",
         ]
-        use_software_gpu = (
-            os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
-            or "--software-gpu" in sys.argv[1:]
-        )
-        if not use_software_gpu and not os.environ.get("PYTEST_CURRENT_TEST"):
-            try:
-                use_software_gpu = _software_gpu_flag_path(app_title).is_file() or _has_only_basic_display_adapter()
-            except Exception:
-                use_software_gpu = False
         if use_software_gpu:
-            flags.extend(["--disable-gpu-compositing", "--use-gl=angle", "--use-angle=swiftshader"])
-            _LOG.warning("Running QtWebEngine in software compositing fallback mode (--disable-gpu-compositing)")
+            os.environ.setdefault("QT_OPENGL", "software")
+            os.environ.setdefault("QSG_RHI_BACKEND", "software")
+            flags.extend([
+                "--disable-gpu",
+                "--disable-gpu-compositing",
+                "--disable-gpu-rasterization",
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader",
+            ])
+            _LOG.warning("Running Windows QtWebEngine in software GPU fallback mode (--disable-gpu --use-angle=swiftshader)")
+        else:
+            flags.extend(["--use-gl=angle", "--use-angle=d3d11"])
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+    elif sys.platform.startswith("linux"):
+        flags = [
+            "--disable-features=CalculateNativeWinOcclusion,Vulkan",
+            "--disable-background-timer-throttling",
+        ]
+        if use_software_gpu:
+            flags.extend([
+                "--disable-gpu",
+                "--disable-gpu-compositing",
+                "--disable-gpu-rasterization",
+                "--enable-unsafe-swiftshader",
+            ])
+            _LOG.warning("Running Linux QtWebEngine in software GPU fallback mode")
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
     clean_argv = filter_chromium_argv(sys.argv)
     if os.name == "nt":
@@ -700,7 +828,7 @@ def prompt_desktop_shortcut_dialog(app_label: str = "ExamProctor", icon_path: st
     return box.exec() == int(QMessageBox.StandardButton.Yes)
 
 
-def build_ico_from_image_bytes(raw_bytes: bytes, dest_ico: Path) -> bool:
+def build_ico_from_image_bytes(raw_bytes: bytes, dest_ico: Path, app_title: str = "ExamProctor") -> bool:
     """Convert PNG/JPG/WEBP image bytes into a multi-size Windows .ico using Qt."""
     if not raw_bytes or not _qt_available():
         return False
@@ -711,8 +839,8 @@ def build_ico_from_image_bytes(raw_bytes: bytes, dest_ico: Path) -> bool:
         from PySide6.QtCore import QBuffer, QIODevice, Qt
         from PySide6.QtGui import QImage
 
-        # Must reuse _ensure_qapp so process mitigations/AUMID/FileOpen subclass remain intact
-        _app, _ = _ensure_qapp()
+        # Must reuse _ensure_qapp with accurate app_title so process mitigations/AUMID/GPU flags match role
+        _app, _ = _ensure_qapp(app_title)
         img = QImage.fromData(raw_bytes)
         if img.isNull():
             return False
@@ -845,6 +973,16 @@ def launch_kiosk_shell(
     else:
         origin = raw_origin
 
+    ok_res, missing_res = verify_webengine_resources()
+    if not ok_res:
+        msg = f"Missing required QtWebEngine bundled resources: {', '.join(missing_res)}"
+        _LOG.error(msg)
+        if _is_frozen_bundle():
+            raise RuntimeError(msg)
+
+    # Configure Chromium GPU/ANGLE flags & QApplication BEFORE importing QtWebEngineCore/Widgets
+    app, clean_argv = _ensure_qapp(app_display_name)
+
     import json as _json
     import tempfile as _tempfile
     from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QPointF, QRect, QStandardPaths, QTimer, Qt, QUrl, Signal, Slot
@@ -876,14 +1014,6 @@ def launch_kiosk_shell(
         QWidget,
     )
 
-    ok_res, missing_res = verify_webengine_resources()
-    if not ok_res:
-        msg = f"Missing required QtWebEngine bundled resources: {', '.join(missing_res)}"
-        _LOG.error(msg)
-        if _is_frozen_bundle():
-            raise RuntimeError(msg)
-
-    app, clean_argv = _ensure_qapp(app_display_name)
     if icon_path and os.path.isfile(icon_path):
         try:
             app.setWindowIcon(QIcon(icon_path))
@@ -1943,6 +2073,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 Qt.Modifier.ALT | Qt.Key.Key_Tab,
                 Qt.Modifier.ALT | Qt.Key.Key_Escape,
                 Qt.Modifier.ALT | Qt.Key.Key_Space,
+                Qt.Modifier.ALT | Qt.Key.Key_Z,
+                Qt.Modifier.ALT | Qt.Key.Key_R,
                 Qt.Key.Key_Print,
                 Qt.Key.Key_Menu,
             ]
@@ -2234,10 +2366,37 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 exit_code,
                 inj or "none",
             )
-            try:
-                _software_gpu_flag_path(app_display_name).write_text("1", encoding="utf-8")
-            except Exception:
-                pass
+            _write_software_gpu_flag(app_display_name, f"render_terminated:{status}:{exit_code}", inj)
+            # In pre-exam Portal or Faculty window (unlocked), Chromium reads GPU flags only at startup:
+            # respawn cleanly once with --software-gpu so software compositing activates immediately.
+            already_sw = (
+                "--software-gpu" in sys.argv[1:]
+                or os.environ.get("EXAMPROCTOR_SOFTWARE_GPU", "").strip() == "1"
+                or os.environ.get("EXAMPROCTOR_GPU_RESPAWNED", "").strip() == "1"
+            )
+            if (
+                not self._kiosk_locked
+                and not already_sw
+                and not os.environ.get("PYTEST_CURRENT_TEST")
+                and (os.name == "nt" or sys.platform.startswith("linux"))
+            ):
+                try:
+                    import subprocess as _sp
+
+                    if ipc_server is not None:
+                        ipc_server.close()
+                    spawn_env = dict(os.environ)
+                    spawn_env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+                    spawn_env["EXAMPROCTOR_GPU_RESPAWNED"] = "1"
+                    spawn_args = [a for a in sys.argv if a not in ("--hardware-gpu", "--software-gpu")]
+                    if "--software-gpu" not in spawn_args:
+                        spawn_args.append("--software-gpu")
+                    _LOG.warning("Respawning %s cleanly with --software-gpu after GPU/render crash...", app_display_name)
+                    _sp.Popen(spawn_args, env=spawn_env)
+                    QTimer.singleShot(50, app.quit)
+                    return
+                except Exception as exc:
+                    _LOG.warning("Could not respawn with --software-gpu: %s", exc)
             retries = int(getattr(self, "_render_crash_retries", 0))
             if retries < 2 and page is self._view.page():
                 self._render_crash_retries = retries + 1

@@ -94,7 +94,7 @@ chmod 711 "${EXAM_DATA_DIR:-/app/data}" "${EXAM_DATA_DIR:-/app/data}/workspaces"
 ldconfig 2>/dev/null || true
 
 # Allow dynamically allocated unprivileged sandbox UIDs (200000+) to access /dev/nvidia* GPU nodes cleanly.
-for _nv_dev in /dev/nvidia* /dev/dri/renderD*; do
+for _nv_dev in /dev/nvidia* /dev/nvidia-caps/* /dev/dri/renderD*; do
     [ -e "$_nv_dev" ] && chmod a+rw "$_nv_dev" 2>/dev/null || true
 done
 

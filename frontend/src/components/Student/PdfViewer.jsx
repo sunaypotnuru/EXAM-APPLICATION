@@ -35,6 +35,12 @@ export default function PdfViewer({ filePath, fileInfo, theme = 'light' }) {
     };
   }, [filePath, fileInfo?.updated_at, reloadKey]);
 
+  useEffect(() => {
+    const closeFs = () => setIsFullscreen(false);
+    window.addEventListener('uai:close-fullscreen-preview', closeFs);
+    return () => window.removeEventListener('uai:close-fullscreen-preview', closeFs);
+  }, []);
+
   const isDark = theme === 'dark';
   const fileName = filePath ? filePath.split('/').pop() : 'document.pdf';
 

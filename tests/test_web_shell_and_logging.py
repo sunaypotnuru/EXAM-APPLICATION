@@ -332,3 +332,64 @@ os._exit(0)
     assert proc.returncode == 0, f"QtWebEngine smoke subprocess failed rc={proc.returncode}:\nSTDOUT:{stdout_txt[-800:]}\nSTDERR:{stderr_txt[-800:]}"
 
 
+def test_nvidia_gpu_hardening_and_portal_safety(tmp_path, monkeypatch):
+    """Verify QtWebEngine GPU init ordering, TTL software_gpu.flag, NVIDIA service protection, and frontend safety."""
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    qapp_idx = ws_src.index("_ensure_qapp(app_display_name)")
+    we_idx = ws_src.index("from PySide6.QtWebEngineCore import")
+    assert qapp_idx < we_idx, "_ensure_qapp() must set QTWEBENGINE_CHROMIUM_FLAGS before importing QtWebEngineCore"
+    assert '"--disable-features=CalculateNativeWinOcclusion,Vulkan"' in ws_src
+    assert 'os.environ.setdefault("QT_OPENGL", "software")' in ws_src
+    assert 'os.environ.setdefault("QSG_RHI_BACKEND", "software")' in ws_src
+    assert "Qt.Modifier.ALT | Qt.Key.Key_Z" in ws_src
+    assert "Qt.Modifier.ALT | Qt.Key.Key_R" in ws_src
+
+    app_src = (CLIENT_AGENT_DIR / "app_main.py").read_text(encoding="utf-8")
+    assert "--hardware-gpu" in app_src
+    assert "build_ico_from_image_bytes(img_bytes, icon_dest, app_title=title)" in app_src
+
+    # TTL expiration on software_gpu.flag
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("EXAMPROCTOR_SOFTWARE_GPU", raising=False)
+    monkeypatch.delenv("EXAMPROCTOR_HARDWARE_GPU", raising=False)
+    flag_path = web_shell._software_gpu_flag_path("ExamProctor Faculty")
+    assert "ExamProctorFaculty" in str(flag_path)
+    web_shell._write_software_gpu_flag("ExamProctor Faculty", "test_gpu_crash", ["nvspcap64.dll"])
+    assert web_shell._is_software_gpu_active("ExamProctor Faculty") is True
+    # Expired flag auto-clears
+    flag_path.write_text('{"ts": 1000, "reason": "stale"}', encoding="utf-8")
+    assert web_shell._is_software_gpu_active("ExamProctor Faculty") is False
+    assert not flag_path.exists()
+
+    # NVIDIA display driver containers stay protected on Windows agent & service
+    ws_svc_src = (CLIENT_AGENT_DIR / "windows_service.py").read_text(encoding="utf-8")
+    for nv_exe in ("nvcontainer.exe", "nvdisplay.container.exe"):
+        assert nv_exe in proctor_agent.SYSTEM_PROTECTED_PROCESSES
+        assert f'"{nv_exe}"' in ws_svc_src
+        assert proctor_agent.is_blacklisted_process(nv_exe) is False
+    if os.name == "nt":
+        import windows_service
+
+        assert "nvcontainer.exe" in windows_service._PROTECTED_SYSTEM_EXES
+        assert "nvdisplay.container.exe" in windows_service._PROTECTED_SYSTEM_EXES
+    assert "nvidia share.exe" in proctor_agent.Watchdog._BACKGROUND_HELPER_SKIP_IF_INVISIBLE
+    assert "nvidia broadcast.exe" in proctor_agent.BLACKLIST_PROCESSES
+
+    # Frontend GPU/PDF/Overlay safety checks
+    fe = ROOT / "frontend" / "src"
+    if fe.is_dir():
+        webcam_src = (fe / "components" / "Student" / "WebcamCapture.jsx").read_text(encoding="utf-8")
+        assert "ImageCapture" in webcam_src
+        assert "zIndex: -100" not in webcam_src
+        drawer_src = (fe / "components" / "Faculty" / "CandidateDrawer.jsx").read_text(encoding="utf-8")
+        assert "Base64PdfFrame" in drawer_src
+        assert 'sandbox=""' not in drawer_src
+        fac_view = (fe / "components" / "Faculty" / "FacultyView.jsx").read_text(encoding="utf-8")
+        assert "<ErrorBoundary>" in fac_view
+        api_js = (fe / "services" / "api.js").read_text(encoding="utf-8")
+        assert "WEBGL_lose_context" in api_js
+
+
+

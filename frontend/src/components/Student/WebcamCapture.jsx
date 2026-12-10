@@ -81,7 +81,46 @@ export default function WebcamCapture({
     /**
      * Captures the current frame and uploads it as evidence, followed by anomaly telemetry.
      */
-    const reportAnomalyWithSnapshot = (eventType, details) => {
+    const captureVideoToCanvas = async (video, canvas) => {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      const w = canvas.width;
+      const h = canvas.height;
+      const hasDims = video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0 && !video.paused && !video.ended;
+      let drew = false;
+      if (hasDims) {
+        try {
+          ctx.drawImage(video, 0, 0, w, h);
+          drew = true;
+        } catch { /* ignore */ }
+      }
+      // On NVIDIA DXVA / Windows hybrid GPU laptops, occluded <video> surfaces can draw solid black pixels.
+      // Fallback to direct track frame grab when available if pixels are completely zero.
+      let needGrab = !drew;
+      if (drew) {
+        try {
+          const px = ctx.getImageData(0, 0, Math.min(w, 32), Math.min(h, 32)).data;
+          let sum = 0;
+          for (let i = 0; i < px.length; i += 4) sum += px[i] + px[i + 1] + px[i + 2];
+          if (sum === 0) needGrab = true;
+        } catch { /* ignore */ }
+      }
+      if (needGrab && typeof window !== 'undefined' && typeof window.ImageCapture === 'function') {
+        const vTrack = streamRef.current?.getVideoTracks?.()[0];
+        if (vTrack && vTrack.readyState === 'live') {
+          try {
+            const ic = new window.ImageCapture(vTrack);
+            const bitmap = await ic.grabFrame();
+            ctx.drawImage(bitmap, 0, 0, w, h);
+            if (typeof bitmap.close === 'function') bitmap.close();
+            drew = true;
+          } catch { /* ignore */ }
+        }
+      }
+      return drew ? ctx : null;
+    };
+
+    const reportAnomalyWithSnapshot = async (eventType, details) => {
       const now = Date.now();
       const cooldown = COOLDOWN_MS[eventType] || 14000;
       if (now - (lastReported[eventType] || 0) < cooldown) return;
@@ -97,7 +136,8 @@ export default function WebcamCapture({
       }
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video.readyState < 2) {
+      const ctx = await captureVideoToCanvas(video, canvas);
+      if (!ctx || !alive || pausedRef.current) {
         dispatchTelemetry(eventType, {
           ...details,
           timestamp: new Date().toISOString(),
@@ -105,10 +145,6 @@ export default function WebcamCapture({
         });
         return;
       }
-
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
       canvas.toBlob(
         (blob) => {
@@ -133,24 +169,44 @@ export default function WebcamCapture({
      */
     let hasCapturedBaseline = false;
     let baselineInFlight = false;
+    let baselineDarkRetries = 0;
     let baselineRetryTimerId = null;
     let pollReadyTimerId = null;
     let readyDelayTimerId = null;
     let muteTimerId = null;
-    const captureBaselineSnapshot = () => {
+    const captureBaselineSnapshot = async () => {
       if (!alive || pausedRef.current || baselineInFlight || !videoRef.current || !canvasRef.current) return;
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video.readyState < 2) {
+      if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
         if (baselineRetryTimerId) clearTimeout(baselineRetryTimerId);
         baselineRetryTimerId = setTimeout(captureBaselineSnapshot, 500);
         return;
       }
 
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
       baselineInFlight = true;
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const ctx = await captureVideoToCanvas(video, canvas);
+      if (!ctx || !alive || pausedRef.current) {
+        baselineInFlight = false;
+        return;
+      }
+      try {
+        const probe = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let sum = 0;
+        let n = 0;
+        for (let i = 0; i < probe.length; i += 16) {
+          sum += 0.299 * probe[i] + 0.587 * probe[i + 1] + 0.114 * probe[i + 2];
+          n += 1;
+        }
+        const avg = n ? (sum / n) : 0;
+        if (avg < 4 && baselineDarkRetries < 5) {
+          baselineDarkRetries += 1;
+          baselineInFlight = false;
+          if (baselineRetryTimerId) clearTimeout(baselineRetryTimerId);
+          baselineRetryTimerId = setTimeout(captureBaselineSnapshot, 450);
+          return;
+        }
+      } catch { /* ignore */ }
 
       canvas.toBlob(
         (blob) => {
@@ -190,14 +246,10 @@ export default function WebcamCapture({
       try {
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (video.readyState < 2) return;
-
       const width = canvas.width;
       const height = canvas.height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const ctx = await captureVideoToCanvas(video, canvas);
       if (!ctx) return;
-
-      ctx.drawImage(video, 0, 0, width, height);
 
       // Blackout / Blocked Camera Detection (Luminance & Variance Analysis)
       let imgData = null;
@@ -318,15 +370,28 @@ export default function WebcamCapture({
         }
 
         let stream = null;
+        const acquireStream = () => navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 320 },
+            height: { ideal: 240 },
+            facingMode: 'user',
+          },
+          audio: false,
+        });
         try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              width: { ideal: 320 },
-              height: { ideal: 240 },
-              facingMode: 'user',
-            },
-            audio: false,
-          });
+          try {
+            stream = await acquireStream();
+          } catch (firstErr) {
+            const firstErrName = String(firstErr?.name || '');
+            // NVIDIA Broadcast / UVC drivers occasionally hold the handle briefly after preflight cleanup.
+            if (firstErrName === 'NotReadableError' || firstErrName === 'AbortError') {
+              await new Promise((r) => setTimeout(r, 380));
+              if (!alive) return;
+              stream = await acquireStream();
+            } else {
+              throw firstErr;
+            }
+          }
         } catch (camErr) {
           const errName = String(camErr?.name || '');
           const postHasCam = await hasAnyVideoInput();
@@ -637,8 +702,8 @@ export default function WebcamCapture({
   }, [audioProctoringEnabled]);
 
   return (
-    <div style={{ position: 'fixed', bottom: 0, right: 0, width: 2, height: 2, opacity: 0.01, pointerEvents: 'none', overflow: 'hidden', zIndex: -100 }} aria-hidden="true">
-      <video ref={videoRef} playsInline muted autoPlay width="320" height="240" />
+    <div style={{ position: 'fixed', bottom: 0, right: 0, width: 160, height: 120, opacity: 0.015, pointerEvents: 'none', overflow: 'hidden', zIndex: 0 }} aria-hidden="true">
+      <video ref={videoRef} playsInline muted autoPlay width="320" height="240" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
       <canvas ref={canvasRef} width="320" height="240" />
     </div>
   );

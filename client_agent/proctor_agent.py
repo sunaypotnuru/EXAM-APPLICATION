@@ -179,7 +179,7 @@ BLACKLIST_PROCESSES = {
     "poe.exe", "boltai.exe", "raycast.exe", "monica.exe", "sider.exe",
     "chatgpt-desktop.exe", "chatgpt desktop.exe", "claude-desktop.exe", "claude desktop.exe",
     "gemini-desktop.exe", "gemini desktop.exe", "microsoft.copilot.exe",
-    "nvidia overlay.exe", "psr.exe", "bdcam.exe", "ffmpeg.exe",
+    "nvidia overlay.exe", "nvidia broadcast.exe", "nvidia rtx voice.exe", "psr.exe", "bdcam.exe", "ffmpeg.exe",
     "powertoys.textextractor.exe", "powertoys.keyboardmanagerengine.exe",
     "livecaptions.exe", "voiceaccess.exe", "llama-server.exe", "koboldcpp.exe",
     "codex.exe", "pieces_os.exe",
@@ -493,6 +493,7 @@ REMOTE_SHARING_SERVICE_MAP: Dict[str, tuple] = {
     "armourycrate.usersessionhelper": ("ArmouryCrateService",),
     "awcc.service": ("AWCCService",),
     "omencap": ("HpOmenCap",),
+    "sunshine": ("SunshineService",),
 }
 
 ALL_REMOTE_SHARING_SERVICES = tuple(
@@ -505,6 +506,7 @@ SYSTEM_PROTECTED_PROCESSES = {
     "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe",
     "textinputhost.exe", "applicationframehost.exe",
     "csrss.exe", "lsass.exe", "winlogon.exe", "services.exe", "smss.exe", "wininit.exe", "svchost.exe",
+    "nvcontainer.exe", "nvdisplay.container.exe",
     "exam_proctor_agent.exe", "uai_proctor_agent.exe",
     "examproctor.exe", "examproctorservice.exe", "qtwebengineprocess.exe",
 }
@@ -2139,6 +2141,8 @@ def _keyboard_proc(n_code, w_param, l_param):
                 blocked = ("KEYBOARD_TRAP_BLOCKED", "Alt+Arrow history navigation blocked", "History navigation is disabled.")
             elif alt and vk == VK["HOME"]:
                 blocked = ("KEYBOARD_TRAP_BLOCKED", "Alt+Home blocked", "Homepage navigation is disabled.")
+            elif alt and not ctrl and not _down(VK["RMENU"]) and vk in (ord("Z"), ord("R")):
+                blocked = ("SCREENSHOT_ATTEMPT_BLOCKED", f"Alt+{chr(vk)} (GPU overlay shortcut) blocked", "Screen overlay shortcuts are prohibited.")
             elif ctrl and alt and not _down(VK["RMENU"]) and (vk in (VK["F12"], VK["F11"], VK["F8"], VK["UP"], VK["DOWN"], VK["LEFT"], VK["RIGHT"]) or ord("0") <= vk <= ord("9")):
                 return 1  # Swallow Intel graphics and display orientation hotkeys silently without anomaly
             elif win:
@@ -3051,11 +3055,17 @@ class Watchdog:
                     paths = (_PATH_INFO * q_num_paths.value)()
                     modes = (_MODE_INFO * max(1, q_num_modes.value))()
                     if user32.QueryDisplayConfig(0x00000002, ctypes.byref(q_num_paths), paths, ctypes.byref(q_num_modes), modes, None) == 0:
-                        unique_targets = {
-                            (p.targetInfo.adapterId.LowPart, p.targetInfo.adapterId.HighPart, p.targetInfo.id)
-                            for p in paths[:q_num_paths.value]
-                            if (p.flags & 0x1) and p.targetInfo.targetAvailable
-                        }
+                        # Collapse internal eDP paths across Optimus iGPU/dGPU adapters onto one built-in display
+                        # so dynamic MUX switching does not trigger a false MULTIPLE_MONITORS_DETECTED event.
+                        unique_targets = set()
+                        for p in paths[:q_num_paths.value]:
+                            if not ((p.flags & 0x1) and p.targetInfo.targetAvailable):
+                                continue
+                            tech = int(p.targetInfo.outputTechnology)
+                            if tech in (0x80000000, 11) and real_monitors <= 1:
+                                unique_targets.add(("internal_panel",))
+                            else:
+                                unique_targets.add((p.targetInfo.adapterId.LowPart, p.targetInfo.adapterId.HighPart, p.targetInfo.id))
                         if len(unique_targets) > real_monitors and len(unique_targets) > 1:
                             real_monitors = max(real_monitors, len(unique_targets))
         except Exception:
@@ -3503,7 +3513,7 @@ class Watchdog:
             "asusosd.exe", "armourycrate.exe", "hphotkey.exe", "hphotkeyservice.exe",
             "omapsvcbroker.exe", "omencommandcenterbackground.exe", "slidetoshutdown.exe",
             "copilot_setup.exe", "synaptics.exe", "syntpenh.exe", "etdctrl.exe", "alpspoint.exe",
-            "rtkngui64.exe", "ravcpl64.exe", "nahimic3.exe", "nahimicsvc.exe", "nvcontainer.exe",
+            "rtkngui64.exe", "ravcpl64.exe", "nahimic3.exe", "nahimicsvc.exe", "nvcontainer.exe", "nvdisplay.container.exe",
             "dellservice.exe", "dellsupportassist.exe", "itcsservice.exe",
             "shellexperiencehost.exe", "systemsettings.exe", "applicationframehost.exe",
         }
@@ -4196,7 +4206,7 @@ class Watchdog:
         "msedgewebview2.exe", "msedgeview2.exe",
         "asusappservice.exe", "armourycrate.service.exe", "armourycrate.usersessionhelper.exe",
         "awcc.service.exe", "hphotkeyservice.exe", "dellservice.exe",
-        "omencommandcenterbackground.exe", "nvidia overlay.exe", "copilot_setup.exe",
+        "omencommandcenterbackground.exe", "nvidia overlay.exe", "nvidia share.exe", "copilot_setup.exe",
         "nvcontainer.exe", "nvdisplay.container.exe", "nvidia web helper.exe",
         "igfxem.exe", "igfxhk.exe", "igfxcuiservice.exe",
         "rtkauduservice64.exe", "realtekaudioservice.exe", "wavesmaxxaudio.exe", "nahimicservice.exe",
@@ -4304,6 +4314,7 @@ class Watchdog:
         "lockapp.exe", "logonui.exe", "consent.exe", "smartscreen.exe",
         "credentialuibroker.exe", "securityhealthsystray.exe", "securityhealthhost.exe",
         "musnotificationux.exe", "musnotification.exe", "pickerhost.exe", "werfault.exe", "audiodg.exe",
+        "nvcontainer.exe", "nvdisplay.container.exe",
         "examproctor.exe", "qtwebengineprocess.exe", "examproctorservice.exe",
     })
 

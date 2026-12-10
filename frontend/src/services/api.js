@@ -151,19 +151,28 @@ try {
 /** Best-effort macOS CPU architecture ('arm64' | 'x86_64') for Download Gate links. */
 export function detectMacArch() {
   if (_cachedMacArch) return _cachedMacArch;
+  let gl = null;
   try {
     if (typeof document !== 'undefined') {
       const c = document.createElement('canvas');
-      const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+      gl = c.getContext('webgl') || c.getContext('experimental-webgl');
       if (gl) {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         const renderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : String(gl.getParameter(gl.RENDERER) || '');
         const low = renderer.toLowerCase();
-        if (/\bapple\s+m\d|\bapple\s+gpu\b/.test(low)) return 'arm64';
-        if (/\bintel\b|\bamd\b|\bradeon\b/.test(low)) return 'x86_64';
+        if (/\bapple\s+m\d|\bapple\s+gpu\b/.test(low)) {
+          _cachedMacArch = 'arm64';
+          return 'arm64';
+        }
+        if (/\bintel\b|\bamd\b|\bradeon\b/.test(low)) {
+          _cachedMacArch = 'x86_64';
+          return 'x86_64';
+        }
       }
     }
-  } catch { /* ignore */ }
+  } catch { /* ignore */ } finally {
+    try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+  }
   return 'arm64';
 }
 
@@ -267,14 +276,16 @@ export function detectBrowser() {
  * Does NOT flag bare-metal GPUs or headless SwiftShader.
  */
 export function detectVirtualMachine() {
+  let gl = null;
   try {
     const ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '').toLowerCase();
     for (const tok of ['virtualbox', 'vmware', 'parallels', 'qemu']) {
       if (ua.includes(tok)) return `VM Browser UA (${tok})`;
     }
+    const isNativeLinuxDesktop = ua.includes('examproctor') && ua.includes('linux');
     if (typeof document !== 'undefined') {
       const canvas = document.createElement('canvas');
-      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl') || canvas.getContext('webgl2');
+      gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl') || canvas.getContext('webgl2');
       if (gl) {
         const dbg = gl.getExtension('WEBGL_debug_renderer_info');
         const parts = [];
@@ -300,13 +311,18 @@ export function detectVirtualMachine() {
           ['softpipe', 'Software/VM CPU Renderer (softpipe)'],
         ];
         for (const [needle, label] of vmGpuSignatures) {
+          if (isNativeLinuxDesktop && (needle === 'llvmpipe' || needle === 'softpipe')) {
+            continue;
+          }
           if (gpu.includes(needle)) {
             return `${label} (WebGL)`;
           }
         }
       }
     }
-  } catch { /* ignore WebGL errors */ }
+  } catch { /* ignore WebGL errors */ } finally {
+    try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* ignore */ }
+  }
   return '';
 }
 

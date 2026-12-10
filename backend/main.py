@@ -4328,6 +4328,7 @@ def _detect_gpu() -> Dict[str, Any]:
     summary = get_gpu_runtime_summary()
     gpu_info = {
         "available": False,
+        "sandbox_active": bool(summary.get("active")),
         "name": "No dedicated hardware GPU detected (CPU mode active)",
         "count": 0,
         "memory_total_mb": 0,
@@ -4336,7 +4337,7 @@ def _detect_gpu() -> Dict[str, Any]:
         "driver_version": "N/A",
         "gpu_config": summary,
     }
-    # 1. Query nvidia-smi FIRST so we never allocate a 300-500 MB CUDA context inside the web server PID
+    # 1. Query nvidia-smi ONLY (never import torch inside the FastAPI web server PID, which wastes 300-500 MB RAM/VRAM)
     nvsmi = shutil.which("nvidia-smi")
     if nvsmi:
         try:
@@ -4372,6 +4373,8 @@ def _detect_gpu() -> Dict[str, Any]:
                         )
                         return {
                             "available": True,
+                            "hardware_detected": True,
+                            "sandbox_active": bool(summary.get("active")),
                             "name": name,
                             "count": len(lines),
                             "memory_total_mb": total_mb,
@@ -4383,33 +4386,7 @@ def _detect_gpu() -> Dict[str, Any]:
         except Exception:
             pass
 
-    # 2. Fallback to PyTorch CUDA check only when nvidia-smi CLI is absent
-    try:
-        import torch
-
-        if torch.cuda.is_available():
-            count = torch.cuda.device_count()
-            name = torch.cuda.get_device_name(0)
-            mem_total = round(
-                torch.cuda.get_device_properties(0).total_memory / (1024 * 1024)
-            )
-            mem_allocated = round(torch.cuda.memory_allocated(0) / (1024 * 1024))
-            return {
-                "available": True,
-                "name": name,
-                "count": count,
-                "memory_total_mb": mem_total,
-                "memory_used_mb": mem_allocated,
-                "utilization_percent": (
-                    round((mem_allocated / mem_total) * 100, 1) if mem_total else 0
-                ),
-                "driver_version": torch.version.cuda or "CUDA Active",
-                "gpu_config": summary,
-            }
-    except Exception:
-        pass
-
-    # 3. Fallback on Windows: query display adapter
+    # 2. Fallback on Windows: report display adapter metadata without falsely claiming active CUDA when GPU_ENABLED=false
     if os.name == "nt":
         try:
             res = subprocess.run(
@@ -4446,7 +4423,9 @@ def _detect_gpu() -> Dict[str, Any]:
                 chosen = dedicated[0] if dedicated else adapters[0]
                 is_dedicated = bool(dedicated)
                 return {
-                    "available": is_dedicated,
+                    "available": bool(is_dedicated and summary.get("active")),
+                    "hardware_detected": is_dedicated,
+                    "sandbox_active": bool(summary.get("active")),
                     "name": chosen,
                     "count": len(adapters),
                     "memory_total_mb": 0,

@@ -59,7 +59,7 @@ def test_gpu_ml_framework_detection_and_sandbox_env(tmp_path, monkeypatch):
     )
     assert env_gpu["CUDA_MODULE_LOADING"] == "LAZY"
     assert env_gpu["TF_FORCE_GPU_ALLOW_GROWTH"] == "true"
-    assert env_gpu["PYTORCH_CUDA_ALLOC_CONF"] == "expandable_segments:True"
+    assert env_gpu["PYTORCH_CUDA_ALLOC_CONF"] == ("expandable_segments:True" if ps.IS_POSIX else "max_split_size_mb:128")
     assert env_gpu["UAI_GPU_MEMORY_LIMIT_MB"] != "99999"
     assert env_gpu.get("LD_LIBRARY_PATH") != "/evil"
     assert "SUPABASE_KEY" not in env_gpu
@@ -247,4 +247,46 @@ async def test_gpu_semaphore_bounds_gpu_jobs_without_starving_cpu_runs(monkeypat
     assert all(r["success"] for r in results)
     assert peak_gpu == 2, f"Expected peak GPU concurrency 2, got {peak_gpu}"
     assert cpu_finished_while_gpu_busy is True
+
+
+def test_detect_gpu_never_imports_torch_or_falsely_activates_wmi(monkeypatch):
+    """_detect_gpu() must not allocate a CUDA context inside the FastAPI server or mark DirectX WMI active when GPU_ENABLED=false."""
+    import gpu_config as gc
+    import main as m
+
+    monkeypatch.setattr(gc, "GPU_ENABLED", False)
+    fake_wmi = subprocess.CompletedProcess(
+        args=["powershell"],
+        returncode=0,
+        stdout="NVIDIA GeForce RTX 4060 Laptop GPU\nIntel(R) UHD Graphics\n",
+        stderr="",
+    )
+    with mock.patch("main.shutil.which", return_value=None), \
+         mock.patch("main.os.name", "nt"), \
+         mock.patch("main.subprocess.run", return_value=fake_wmi):
+        info = m._detect_gpu()
+
+    assert info["available"] is False
+    assert info.get("hardware_detected") is True
+    assert info.get("sandbox_active") is False
+    assert "RTX 4060" in info["name"]
+
+
+def test_gpu_import_detection_precision_and_rlimit_scaling(tmp_path):
+    import polyglot_sandbox as ps
+
+    # Bare word 'cuda' inside a comment/print must NOT falsely mark CPU script as GPU workload
+    comment_dir = tmp_path / "comment_only"
+    comment_dir.mkdir()
+    (comment_dir / "main.py").write_text("# discuss cuda architecture in notes\nprint('cuda ok')\n", encoding="utf-8")
+    assert ps._uses_gpu_ml_frameworks("python", comment_dir) is False
+
+    # Newly covered ML/DL packages must trigger GPU framework detection
+    cv_dir = tmp_path / "cv_proj"
+    cv_dir.mkdir()
+    (cv_dir / "main.py").write_text("import torchvision\nprint(1)\n", encoding="utf-8")
+    assert ps._uses_gpu_ml_frameworks("python", cv_dir) is True
+
+    assert ps._compute_rlimit_as_bytes(gpu_mode=True) >= 65536 * 1024 * 1024
+
 

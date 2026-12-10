@@ -306,7 +306,8 @@ def sync_branding_and_shortcut(server_url: str, app_role: str = "student") -> st
         if logo_url:
             img_bytes = _decode_logo_bytes(server_url, logo_url)
             if img_bytes and web_shell is not None:
-                web_shell.build_ico_from_image_bytes(img_bytes, icon_dest)
+                title = "ExamProctor Faculty" if role == "faculty" else "ExamProctor"
+                web_shell.build_ico_from_image_bytes(img_bytes, icon_dest, app_title=title)
     except Exception:
         pass
     return str(icon_dest) if icon_dest.is_file() else ""
@@ -363,10 +364,15 @@ def parse_launch_intent(argv: Sequence[str]) -> LaunchIntent:
     parser.add_argument("--faculty", action="store_true")
     parser.add_argument("--self-check", action="store_true")
     parser.add_argument("--software-gpu", action="store_true")
+    parser.add_argument("--hardware-gpu", action="store_true")
     ns, rest = parser.parse_known_args(list(argv))
 
     if ns.software_gpu:
         os.environ["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+        os.environ.pop("EXAMPROCTOR_HARDWARE_GPU", None)
+    elif ns.hardware_gpu:
+        os.environ["EXAMPROCTOR_HARDWARE_GPU"] = "1"
+        os.environ.pop("EXAMPROCTOR_SOFTWARE_GPU", None)
 
     role = "faculty" if ns.faculty else default_role
     if ns.self_check:

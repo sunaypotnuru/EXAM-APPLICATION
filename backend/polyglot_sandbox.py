@@ -145,8 +145,8 @@ def _gpu_sem() -> asyncio.Semaphore:
 
 
 _GPU_ML_IMPORT_RE = re.compile(
-    r"(?m)^\s*(?:import|from)\s+(?:torch|tensorflow|keras|jax|cupy|pycuda|numba\.cuda|transformers|diffusers|accelerate|ultralytics|onnxruntime)\b"
-    r"|(?:\btorch\.cuda\b|\btf\.config\.list_physical_devices\b|\bcuda\b)",
+    r"(?m)^\s*(?:import|from)\s+(?:torch|torchvision|torchaudio|tensorflow|keras|jax|cupy|pycuda|numba\.cuda|transformers|diffusers|accelerate|ultralytics|onnxruntime|timm|lightning|pytorch_lightning|xgboost|catboost|cv2|sentence_transformers|peft|bitsandbytes)\b"
+    r"|(?:\btorch\.cuda\b|\btf\.config\.list_physical_devices\b|\bcupy\.cuda\b|\bnumba\.cuda\b|\bpycuda\b)",
 )
 
 
@@ -1167,12 +1167,17 @@ def _sandbox_env(
         "NO_PROXY": "",
         "NODE_OPTIONS": f"--max-old-space-size={min(256, max(64, MEMORY_LIMIT_MB // 2))}",
     }
+    if IS_POSIX:
+        env.setdefault("MALLOC_ARENA_MAX", "2")
     if use_gpu:
         env["NVIDIA_VISIBLE_DEVICES"] = os.environ.get("NVIDIA_VISIBLE_DEVICES", "all") or "all"
         env["NVIDIA_DRIVER_CAPABILITIES"] = os.environ.get("NVIDIA_DRIVER_CAPABILITIES", "compute,utility") or "compute,utility"
         env["CUDA_MODULE_LOADING"] = "LAZY"
         env["TF_FORCE_GPU_ALLOW_GROWTH"] = "true"
-        env["PYTORCH_CUDA_ALLOC_CONF"] = os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        env["PYTORCH_CUDA_ALLOC_CONF"] = os.environ.get(
+            "PYTORCH_CUDA_ALLOC_CONF",
+            "expandable_segments:True" if IS_POSIX else "max_split_size_mb:128",
+        )
         env["UAI_GPU_MEMORY_LIMIT_MB"] = str(effective_gpu_memory_limit_mb())
         env["UAI_GPU_MEMORY_FRACTION"] = str(effective_gpu_memory_fraction())
         cuda_vis = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
@@ -1240,11 +1245,11 @@ LANGUAGES["rust"]["bin"] = _probe_rustc_bin()
 def _compute_rlimit_as_bytes(gpu_mode: bool = False) -> int:
     """Compute a safe RLIMIT_AS virtual address space cap respecting MEMORY_LIMIT_MB.
     Note: RLIMIT_AS limits virtual address space (mmap reservations for TensorFlow/Eigen/OpenBLAS);
-    CUDA/cuDNN UVM mappings reserve tens of GiB of virtual address space cleanly, so gpu_mode uses a 32 GiB ceiling."""
+    CUDA/cuDNN UVM + expandable_segments reserve tens of GiB of virtual address space, so gpu_mode uses >= 64 GiB."""
     limit_mb = max(int(MEMORY_LIMIT_MB or 512), 512)
     if gpu_mode:
-        return max(limit_mb * 8, 32768) * 1024 * 1024
-    return max(limit_mb * 4, 6144) * 1024 * 1024
+        return max(limit_mb * 16, 65536) * 1024 * 1024
+    return max(limit_mb * 4, 8192) * 1024 * 1024
 
 
 def _make_preexec(
@@ -1257,6 +1262,16 @@ def _make_preexec(
     if not IS_POSIX:
         return None
 
+    gpu_gids: List[int] = []
+    if gpu_mode and uid is not None:
+        for dev_path in ("/dev/nvidiactl", "/dev/nvidia0", "/dev/nvidia-uvm"):
+            try:
+                st = os.stat(dev_path)
+                if st.st_gid and st.st_gid not in gpu_gids:
+                    gpu_gids.append(int(st.st_gid))
+            except OSError:
+                continue
+
     def _pre():
         os.setsid()
         if controlling_tty:
@@ -1265,14 +1280,17 @@ def _make_preexec(
             except OSError:
                 pass
         nofile = 2048 if gpu_mode else 256
+        eff_cpu = (cpu_seconds * 4) if gpu_mode else cpu_seconds
+        fsize_cap = (256 if gpu_mode else 32) * 1024 * 1024
         limits = [
-            (resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1)),
-            (resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024)),
+            (resource.RLIMIT_CPU, (eff_cpu, eff_cpu + 2)),
+            (resource.RLIMIT_FSIZE, (fsize_cap, fsize_cap)),
             (resource.RLIMIT_NOFILE, (nofile, nofile)),
             (resource.RLIMIT_CORE, (0, 0)),
         ]
         if uid is not None:
-            limits.append((resource.RLIMIT_NPROC, (128, 128)))
+            nproc_cap = 512 if gpu_mode else 128
+            limits.append((resource.RLIMIT_NPROC, (nproc_cap, nproc_cap)))
         if limit_memory:
             as_limit = _compute_rlimit_as_bytes(gpu_mode=gpu_mode)
             limits.append((resource.RLIMIT_AS, (as_limit, as_limit)))
@@ -1288,7 +1306,7 @@ def _make_preexec(
                 pass
         os.umask(0o077)
         if uid is not None:
-            os.setgroups([])
+            os.setgroups(gpu_gids)
             os.setgid(uid)
             os.setuid(uid)
 

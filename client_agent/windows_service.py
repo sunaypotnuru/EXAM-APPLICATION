@@ -78,7 +78,7 @@ _PROTECTED_SYSTEM_EXES = frozenset({
     "lockapp.exe", "logonui.exe", "consent.exe", "smartscreen.exe",
     "credentialuibroker.exe", "securityhealthsystray.exe", "securityhealthservice.exe",
     "securityhealthhost.exe", "msmpeng.exe", "nissrv.exe", "searchindexer.exe",
-    "werfault.exe", "examproctor.exe", "examproctorservice.exe",
+    "werfault.exe", "nvcontainer.exe", "nvdisplay.container.exe", "examproctor.exe", "examproctorservice.exe",
     "examproctorfaculty.exe", "qtwebengineprocess.exe",
 })
 

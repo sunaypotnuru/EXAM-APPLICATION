@@ -30,12 +30,11 @@ body.theme-contrast .f-login {
 .f-login::before {
   content: '';
   position: absolute;
-  top: -10%;
-  bottom: -10%;
-  left: calc(52.38% - 140px);
-  width: 280px;
-  background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.36) 0%, rgba(191, 219, 254, 0.44) 46%, rgba(255, 255, 255, 0) 76%);
-  filter: blur(44px);
+  top: 0;
+  bottom: 0;
+  left: calc(52.38% - 160px);
+  width: 320px;
+  background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.24) 0%, rgba(191, 219, 254, 0.22) 48%, rgba(255, 255, 255, 0) 76%);
   pointer-events: none;
   z-index: 1;
 }
@@ -449,7 +448,7 @@ button:disabled, button[disabled], button.banned {
 .risk-done { background: #475569; color: #e2e8f0; }
 
 .focus-pill { font-size: .68rem; font-weight: 700; padding: 2px 6px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px; }
-.focus-pill.lost { background: #fee2e2; color: #b91c1c; border: 1px solid #f87171; animation: candFlash 1.5s infinite; }
+.focus-pill.lost { background: #fee2e2; color: #b91c1c; border: 1px solid #ef4444; box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18); }
 .focus-pill.ok { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
 
 .f-proctor-card-actions { display: flex; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px solid #f1f5f9; }

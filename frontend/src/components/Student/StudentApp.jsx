@@ -159,6 +159,11 @@ export default function StudentApp() {
     return () => clearTimeout(timer);
   }, [broadcastToast]);
   useEffect(() => {
+    if (state?.is_locked || state?.is_paused || activeWarning) {
+      window.dispatchEvent(new CustomEvent('uai:close-fullscreen-preview'));
+    }
+  }, [state?.is_locked, state?.is_paused, activeWarning]);
+  useEffect(() => {
     if (!activeWarning) return;
     const timer = setTimeout(() => setActiveWarning(null), 15000);
     return () => clearTimeout(timer);

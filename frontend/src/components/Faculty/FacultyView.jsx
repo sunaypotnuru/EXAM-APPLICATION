@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AlertCircle, Lock, Mail, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
+import ErrorBoundary from '../Common/ErrorBoundary';
 import { useBranding } from '../../hooks/useBranding';
 import Sidebar from './Sidebar';
 import DashboardPage from './pages/DashboardPage';
@@ -280,7 +281,7 @@ function Shell({ user, setUser, onLogout }) {
       <LiveAlerts />
       <div className="f-shell">
         <Sidebar page={page} go={go} user={user} connected={live.connected} onLogout={onLogout} />
-        <main className="f-main">{content}</main>
+        <main className="f-main"><ErrorBoundary>{content}</ErrorBoundary></main>
       </div>
     </LiveContext.Provider>
   );

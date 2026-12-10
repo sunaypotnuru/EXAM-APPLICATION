@@ -1854,12 +1854,11 @@ body.theme-dark .stu-select {
 .stu-portal-split::before {
   content: '';
   position: absolute;
-  top: -10%;
-  bottom: -10%;
-  left: calc(52.38% - 140px);
-  width: 280px;
-  background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.36) 0%, rgba(191, 219, 254, 0.44) 46%, rgba(255, 255, 255, 0) 76%);
-  filter: blur(44px);
+  top: 0;
+  bottom: 0;
+  left: calc(52.38% - 160px);
+  width: 320px;
+  background: radial-gradient(ellipse at center, rgba(59, 130, 246, 0.24) 0%, rgba(191, 219, 254, 0.22) 48%, rgba(255, 255, 255, 0) 76%);
   pointer-events: none;
   z-index: 1;
 }

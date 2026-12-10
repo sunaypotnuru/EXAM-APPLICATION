@@ -1661,29 +1661,40 @@ function System() {
         </div>
 
         <div className="f-card" style={{ padding: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <span style={{ fontSize: '.8rem', color: 'var(--muted, #9ca3af)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Zap size={15} color={m.gpu?.available ? '#10b981' : '#6b7280'} /> Hardware GPU
-            </span>
-            <span style={{ fontWeight: 700, fontSize: '.9rem', color: m.gpu?.available ? '#10b981' : 'var(--muted, #9ca3af)' }}>
-              {m.gpu?.available ? 'ACTIVE' : 'CPU ONLY'}
-            </span>
-          </div>
-          <div style={{ background: '#e2e8f0', borderRadius: 4, height: 8, overflow: 'hidden' }}>
-            <div
-              style={{
-                width: m.gpu?.available ? '100%' : '15%',
-                height: '100%',
-                background: m.gpu?.available ? '#10b981' : '#6b7280',
-                transition: 'width 0.3s ease',
-              }}
-            />
-          </div>
-          <div style={{ fontSize: '.75rem', color: 'var(--muted, #9ca3af)', marginTop: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.gpu?.name || m.gpu?.detail || 'Integrated / CPU host'}>
-            {m.gpu?.available
-              ? `${m.gpu.name || 'CUDA Acceleration Active'}${m.gpu.memory_total_mb ? ` · ${m.gpu.memory_used_mb || 0}/${m.gpu.memory_total_mb} MB VRAM` : ''}${m.gpu.gpu_config?.max_concurrent_jobs ? ` · ${m.gpu.gpu_config.effective_per_job_mb || 2048} MB×${m.gpu.gpu_config.max_concurrent_jobs}` : ''}`
-              : (m.gpu?.detail || 'No dedicated GPU / CPU execution')}
-          </div>
+          {(() => {
+            const gpuHw = Boolean(m.gpu?.available || m.gpu?.hardware_detected);
+            const gpuSandboxActive = m.gpu?.sandbox_active !== undefined ? Boolean(m.gpu.sandbox_active) : Boolean(m.gpu?.gpu_config?.active !== false);
+            const gpuActive = Boolean(m.gpu?.available && gpuSandboxActive);
+            return (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: '.8rem', color: 'var(--muted, #9ca3af)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Zap size={15} color={gpuActive ? '#10b981' : (gpuHw ? '#f59e0b' : '#6b7280')} /> Hardware GPU
+                  </span>
+                  <span style={{ fontWeight: 700, fontSize: '.9rem', color: gpuActive ? '#10b981' : (gpuHw ? '#d97706' : 'var(--muted, #9ca3af)') }}>
+                    {gpuActive ? 'ACTIVE' : gpuHw ? 'CPU SANDBOX' : 'CPU ONLY'}
+                  </span>
+                </div>
+                <div style={{ background: '#e2e8f0', borderRadius: 4, height: 8, overflow: 'hidden' }}>
+                  <div
+                    style={{
+                      width: gpuActive ? '100%' : gpuHw ? '45%' : '15%',
+                      height: '100%',
+                      background: gpuActive ? '#10b981' : (gpuHw ? '#f59e0b' : '#6b7280'),
+                      transition: 'width 0.3s ease',
+                    }}
+                  />
+                </div>
+                <div style={{ fontSize: '.75rem', color: 'var(--muted, #9ca3af)', marginTop: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={m.gpu?.name || m.gpu?.detail || 'Integrated / CPU host'}>
+                  {gpuActive
+                    ? `${m.gpu.name || 'CUDA Acceleration Active'}${m.gpu.memory_total_mb ? ` · ${m.gpu.memory_used_mb || 0}/${m.gpu.memory_total_mb} MB VRAM` : ''}${m.gpu.gpu_config?.max_concurrent_jobs ? ` · ${m.gpu.gpu_config.effective_per_job_mb || 2048} MB×${m.gpu.gpu_config.max_concurrent_jobs}` : ''}`
+                    : gpuHw
+                      ? `${m.gpu.name || 'GPU Detected'} · Sandbox CPU Mode (GPU_ENABLED=false)`
+                      : (m.gpu?.detail || 'No dedicated GPU / CPU execution')}
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 

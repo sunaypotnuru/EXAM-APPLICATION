@@ -101,8 +101,7 @@ export function setupErrorLens(editor, monaco) {
           className: `error-lens-line-${level}`,
           after: {
             content: `   ${icon} ${marker.message}`,
-            inlineClassName: `error-lens-msg-${level}`,
-            inlineClassNameAffectsLetterSpacing: true
+            inlineClassName: `error-lens-msg-${level}`
           }
         }
       };

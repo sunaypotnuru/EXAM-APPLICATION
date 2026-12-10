@@ -556,6 +556,31 @@ def _install_tf_gpu_hook():
                             tf_cfg.experimental.set_memory_growth(gpu, True)
                         except Exception:
                             pass
+                # Guard subsequent student calls to set_memory_growth / set_logical_device_configuration
+                # against RuntimeError("Physical/Virtual devices cannot be modified after being initialized").
+                exp = getattr(tf_cfg, "experimental", None)
+                if exp is not None and hasattr(exp, "set_memory_growth") and not getattr(exp.set_memory_growth, "_uai_safe_wrapped", False):
+                    _orig_mg = exp.set_memory_growth
+
+                    def _safe_set_memory_growth(*a, **kw):
+                        try:
+                            return _orig_mg(*a, **kw)
+                        except RuntimeError:
+                            return None
+
+                    _safe_set_memory_growth._uai_safe_wrapped = True
+                    exp.set_memory_growth = _safe_set_memory_growth
+                if hasattr(tf_cfg, "set_logical_device_configuration") and not getattr(tf_cfg.set_logical_device_configuration, "_uai_safe_wrapped", False):
+                    _orig_ldc = tf_cfg.set_logical_device_configuration
+
+                    def _safe_set_logical(*a, **kw):
+                        try:
+                            return _orig_ldc(*a, **kw)
+                        except RuntimeError:
+                            return None
+
+                    _safe_set_logical._uai_safe_wrapped = True
+                    tf_cfg.set_logical_device_configuration = _safe_set_logical
                 _TF_GPU_HOOKED = True
         except Exception:
             pass

@@ -684,7 +684,16 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   useEffect(() => {
     if (activeFile && activeFile !== PREVIEW_TAB) {
       lastCodeTabRef.current = activeFile;
+      if (!isBinary(activeFile)) {
+        const raf = requestAnimationFrame(() => {
+          try {
+            editorRef.current?.layout?.();
+          } catch { /* ignore */ }
+        });
+        return () => cancelAnimationFrame(raf);
+      }
     }
+    return undefined;
   }, [activeFile]);
   const openPreview = useCallback((p) => {
     const target = p || (isPreviewable(activeFile) ? activeFile : (files.find((f) => isPreviewable(f.file_path))?.file_path || 'index.html'));
@@ -1715,7 +1724,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
                   onChange={handleChange}
                   loading={<div className="side-empty"><div className="spinner" /></div>}
                   options={{
-                    fontSize, fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace", fontLigatures: true, minimap: { enabled: true },
+                    fontSize, fontFamily: "'JetBrains Mono', 'Fira Code', Consolas, monospace", fontLigatures: false, minimap: { enabled: false },
                     bracketPairColorization: { enabled: true }, guides: { indentation: true, bracketPairs: true }, tabSize: 4, automaticLayout: true,
                     scrollBeyondLastLine: false, wordWrap: wordWrap ? 'on' : 'off', scrollbar: { vertical: 'auto', horizontal: 'auto', verticalScrollbarSize: 10, horizontalScrollbarSize: 10 }, dragAndDrop: false, dropIntoEditor: { enabled: false }, contextmenu: false,
                     pasteAs: { enabled: false }, readOnly: !workable || readOnly.includes(activeFile), formatOnPaste: false, copyWithSyntaxHighlighting: false,

@@ -237,23 +237,30 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     termRef.current = term;
     fitRef.current = fit;
 
+    let roFrameId = null;
     const ro = new ResizeObserver(() => {
-      try {
-        if (!isMountedRef.current) return;
-        fit.fit();
-        const ws = wsRef.current;
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+      if (roFrameId) cancelAnimationFrame(roFrameId);
+      roFrameId = requestAnimationFrame(() => {
+        roFrameId = null;
+        try {
+          if (!isMountedRef.current || !hostRef.current) return;
+          if (hostRef.current.clientWidth <= 0 || hostRef.current.clientHeight <= 0) return;
+          fit.fit();
+          const ws = wsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          }
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
-      }
+      });
     });
     ro.observe(hostRef.current);
 
     return () => {
       isMountedRef.current = false;
       clearTimeout(fitTimer);
+      if (roFrameId) cancelAnimationFrame(roFrameId);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
       ro.disconnect();
       try {

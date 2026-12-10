@@ -14,6 +14,49 @@ import { facultyApi, tokens } from '../../services/api';
 import { useLiveEvent } from '../../hooks/useFacultySocket';
 import TerminalPanel from '../Student/TerminalPanel';
 
+function Base64PdfFrame({ dataUri, title }) {
+  const { blobUrl, err } = useMemo(() => {
+    try {
+      const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
+      if (!m) {
+        return { blobUrl: '', err: 'Preview blocked: PDF content is not a valid base64 PDF payload.' };
+      }
+      const raw = atob(m[1].replace(/\s+/g, ''));
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+      return { blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), err: '' };
+    } catch {
+      return { blobUrl: '', err: 'Unable to decode submitted PDF document.' };
+    }
+  }, [dataUri]);
+
+  useEffect(() => () => {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+  }, [blobUrl]);
+
+  if (err) {
+    return (
+      <div style={{ padding: 20, color: '#94a3b8', background: '#0f172a', height: '100%', overflow: 'auto', fontSize: '.85rem' }}>
+        {err}
+      </div>
+    );
+  }
+  if (!blobUrl) {
+    return (
+      <div style={{ padding: 20, color: '#94a3b8', background: '#0f172a', height: '100%', overflow: 'auto', fontSize: '.85rem' }}>
+        Loading PDF preview...
+      </div>
+    );
+  }
+  return (
+    <iframe
+      src={blobUrl}
+      style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }}
+      title={title}
+    />
+  );
+}
+
 const genTempPassword = () => {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const buf = new Uint8Array(6);
@@ -811,19 +854,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
             <div style={{ flex: 1, minHeight: 180, position: 'relative' }}>
               {file && file.toLowerCase().endsWith('.pdf') ? (() => {
                 const rawPdf = tab === 'timeline' ? (snap?.file_content ?? '') : (current?.file_content ?? '');
-                const isSafePdfData = /^data:application\/pdf(?:;[^;,]+)*;base64,[A-Za-z0-9+/=\s]+$/i.test(rawPdf.trim());
-                return isSafePdfData ? (
-                  <iframe
-                    src={rawPdf.trim()}
-                    sandbox=""
-                    style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }}
-                    title={file}
-                  />
-                ) : (
-                  <div style={{ padding: 20, color: '#94a3b8', background: '#0f172a', height: '100%', overflow: 'auto', fontSize: '.85rem' }}>
-                    Preview blocked: PDF content is not a valid base64 PDF payload.
-                  </div>
-                );
+                return <Base64PdfFrame dataUri={rawPdf} title={file} />;
               })() : file && /\.(png|jpe?g|gif|webp|ico|svg)$/i.test(file) ? (() => {
                 const rawImg = tab === 'timeline' ? (snap?.file_content ?? '') : (current?.file_content ?? '');
                 const safeDataImg = /^data:image\/(?:png|jpe?g|gif|webp|x-icon|vnd\.microsoft\.icon|svg\+xml)(?:;charset=[^;,]+)?(?:;base64,[A-Za-z0-9+/=\s]+|,[\w%.-]+)$/i.test(rawImg.trim());

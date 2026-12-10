@@ -46,6 +46,9 @@ export async function warmMediaStreams({ video = false, audio = false } = {}) {
     } catch {
       /* ignore */
     }
+    if (stream) {
+      await new Promise((r) => setTimeout(r, 220));
+    }
   }
 }
 
