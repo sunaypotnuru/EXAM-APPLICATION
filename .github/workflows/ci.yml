@@ -16,20 +16,8 @@ on:
   push:
     branches: [main, master, develop]
     tags: ['v*']
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.vscode/**'
-      - 'screenshots/**'
-      - 'release-assets/**'
   pull_request:
     branches: [main, master, develop]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.vscode/**'
-      - 'screenshots/**'
-      - 'release-assets/**'
   workflow_dispatch:
     inputs:
       run_docker_verification:
@@ -71,49 +59,17 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Determine minimal required matrix scope
+      - name: Determine full pipeline matrix scope
         id: scope
         run: |
-          RUN_CROSS_OS="false"
-          RUN_AGENTS="false"
-
-          if [ "${{ startsWith(github.ref, 'refs/tags/v') }}" = "true" ]; then
-            RUN_CROSS_OS="true"
-            RUN_AGENTS="true"
-          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_os_matrix }}" = "true" ]; then
-            RUN_CROSS_OS="true"
-            RUN_AGENTS="true"
-          elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            RUN_CROSS_OS="true"
-          fi
-
-          CHANGED_FILES=""
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            CHANGED_FILES=$(git diff --name-only "origin/${{ github.base_ref }}" "${{ github.sha }}" 2>/dev/null || true)
-          elif [ "${{ github.event.before }}" != "" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}" 2>/dev/null; then
-            CHANGED_FILES=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" 2>/dev/null || true)
-          else
-            CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || true)
-          fi
-          if [ -z "$CHANGED_FILES" ] && ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            CHANGED_FILES=$(git ls-files)
-          fi
-
-          if echo "$CHANGED_FILES" | grep -qE '^(client_agent/|installer/|scripts/build_(windows_nuitka\.ps1|macos_installer\.sh)|tests/test_(client_agent_and_scripts|comprehensive_coverage_and_v2_gates|cross_platform_agent|cross_platform_downloads|kiosk_restoration_guarantee|trackpad_gesture_blocking|v2_native_architecture|web_shell_and_logging)\.py|backend/requirements\.txt|\.github/workflows/ci\.yml)'; then
-            RUN_CROSS_OS="true"
-            RUN_AGENTS="true"
-          fi
-
-          if [ "$RUN_CROSS_OS" = "true" ]; then
-            MATRIX='["ubuntu-latest","windows-latest","macos-latest"]'
-          else
-            MATRIX='["ubuntu-latest"]'
-          fi
+          RUN_CROSS_OS="true"
+          RUN_AGENTS="true"
+          MATRIX='["ubuntu-latest","windows-latest","macos-latest"]'
 
           echo "run_cross_os=$RUN_CROSS_OS" >> "$GITHUB_OUTPUT"
           echo "run_agent_builds=$RUN_AGENTS" >> "$GITHUB_OUTPUT"
           echo "test_os_matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Detected scope: cross_os=$RUN_CROSS_OS, agent_builds=$RUN_AGENTS, matrix=$MATRIX"
+          echo "Full CI/CD scope active: cross_os=$RUN_CROSS_OS, agent_builds=$RUN_AGENTS, matrix=$MATRIX"
 
   # =============================================================================
   # 1. FRONTEND BUILD & TEST JOB
@@ -196,6 +152,7 @@ jobs:
       LOGIN_RATE_LIMIT: '1000'
       SUBMIT_GRACE_SECONDS: '1'
       STRESS_STUDENTS: '15'
+      COMPILE_TIMEOUT_SECONDS: '60'
 
     steps:
       - name: Checkout repository
@@ -249,6 +206,23 @@ jobs:
             --ignore=tests/test_docker_privilege_and_runtime.py \
             --ignore=tests/test_client_agent_and_scripts.py \
             -q --tb=short --junitxml=test-results-${{ runner.os }}.xml
+
+      - name: Pre-warm Go build cache (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command go -ErrorAction SilentlyContinue) {
+            $cacheDir = Join-Path $env:TEMP "uai_go_cache"
+            New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+            $tmpGo = Join-Path $env:TEMP "warmup_go.go"
+            $tmpExe = Join-Path $env:TEMP "warmup_go.exe"
+            'package main; import "fmt"; func main() { fmt.Println("ok") }' | Set-Content -Path $tmpGo -Encoding utf8
+            $env:GOCACHE = $cacheDir
+            $env:GO111MODULE = "off"
+            go build -o $tmpExe $tmpGo
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpGo, $tmpExe
+            Write-Host "Warmed Go GOCACHE at $cacheDir"
+          }
 
       - name: Run comprehensive pytest suite (Windows)
         if: runner.os == 'Windows'
@@ -452,6 +426,113 @@ jobs:
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.Util.wixext/5.0.2
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.BootstrapperApplications.wixext/5.0.2
           powershell -ExecutionPolicy Bypass -File scripts/build_windows_nuitka.ps1 -Version "$BuildVer"
+
+      - name: Verify & Run Windows Native Installers (MSI & Burn EXE)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($f in @("ExamProctor-x64.msi", "ExamProctorSetup-x64.exe", "ExamProctorFaculty-x64.msi", "ExamProctorFacultySetup-x64.exe", "SHA256SUMS.txt")) {
+            $p = Join-Path "build\windows\out" $f
+            if (-not (Test-Path $p) -or ((Get-Item $p).Length -eq 0)) {
+              throw "Missing or empty Windows release output: $p"
+            }
+          }
+
+          # 1. Install Student ExamProctorSetup-x64.exe silently and verify binaries, service, registry, --self-check, --restore, and portal smoke run
+          $stuSetup = (Resolve-Path "build\windows\out\ExamProctorSetup-x64.exe").Path
+          $stuLog = (Join-Path (Resolve-Path "build\windows").Path "student_install.log")
+          $pInst = Start-Process -FilePath $stuSetup -ArgumentList @("/install", "/quiet", "/norestart", "SERVER_URL=http://127.0.0.1:8473", "/log", $stuLog) -Wait -PassThru
+          if ($pInst.ExitCode -notin 0, 3010) {
+            if (Test-Path $stuLog) { Get-Content $stuLog -Tail 60 }
+            throw "Student installer failed with exit code $($pInst.ExitCode)"
+          }
+
+          $stuExe = "C:\Program Files\ExamProctor\ExamProctor.exe"
+          $svcExe = "C:\Program Files\ExamProctor\ExamProctorService.exe"
+          if (-not (Test-Path $stuExe)) { throw "Missing installed $stuExe" }
+          if (-not (Test-Path $svcExe)) { throw "Missing installed $svcExe" }
+
+          & $stuExe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "ExamProctor.exe --self-check failed ($LASTEXITCODE)" }
+          & $svcExe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "ExamProctorService.exe --self-check failed ($LASTEXITCODE)" }
+          & $stuExe --restore
+          if ($LASTEXITCODE -ne 0) { throw "ExamProctor.exe --restore failed ($LASTEXITCODE)" }
+
+          $svcStatus = (Get-Service -Name "ExamProctorService" -ErrorAction Stop).Status
+          Write-Host "ExamProctorService status: $svcStatus"
+          if ($svcStatus -ne "Running") { throw "Expected ExamProctorService Running, got $svcStatus" }
+
+          $srvUrl = (Get-ItemProperty -Path "HKLM:\SOFTWARE\ExamProctor" -ErrorAction Stop).ServerUrl
+          if ($srvUrl -ne "http://127.0.0.1:8473") { throw "Unexpected HKLM ServerUrl: $srvUrl" }
+          if (-not (Test-Path "HKLM:\SOFTWARE\Classes\examproctor") -and -not (Test-Path "Registry::HKEY_CLASSES_ROOT\examproctor")) {
+            throw "Missing examproctor:// protocol registration"
+          }
+
+          # Offscreen smoke launch against local HTTP server
+          python -c '
+          import http.server, os, subprocess, threading, time
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.end_headers()
+                  self.wfile.write(b"<html><body>OK</body></html>")
+              def log_message(self, *a): pass
+          srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          url = f"http://127.0.0.1:{srv.server_address[1]}"
+          try:
+              for label, exe, flag in [
+                  ("Student", r"C:\Program Files\ExamProctor\ExamProctor.exe", "--portal"),
+              ]:
+                  env = dict(os.environ)
+                  env["QT_QPA_PLATFORM"] = "offscreen"
+                  env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+                  p = subprocess.Popen([exe, flag, "--server", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                  time.sleep(5)
+                  rc = p.poll()
+                  if rc is not None:
+                      out, err = p.communicate(timeout=3)
+                      raise RuntimeError(f"{label} exited early rc={rc}\nOUT:{out[-1200:]}\nERR:{err[-1200:]}")
+                  p.terminate()
+                  p.wait(timeout=5)
+                  print(f"{label} Windows installed launch smoke test OK")
+          finally:
+              srv.shutdown()
+              srv.server_close()
+          '
+
+          $stuUnLog = (Join-Path (Resolve-Path "build\windows").Path "student_uninstall.log")
+          $pUninst = Start-Process -FilePath $stuSetup -ArgumentList @("/uninstall", "/quiet", "/norestart", "/log", $stuUnLog) -Wait -PassThru
+          if ($pUninst.ExitCode -notin 0, 3010) {
+            if (Test-Path $stuUnLog) { Get-Content $stuUnLog -Tail 60 }
+            throw "Student uninstaller failed with exit code $($pUninst.ExitCode)"
+          }
+          if (Test-Path $stuExe) { throw "$stuExe still present after silent uninstall" }
+
+          # 2. Install Faculty ExamProctorFacultySetup-x64.exe silently and verify --self-check + uninstall
+          $facSetup = (Resolve-Path "build\windows\out\ExamProctorFacultySetup-x64.exe").Path
+          $facLog = (Join-Path (Resolve-Path "build\windows").Path "faculty_install.log")
+          $pfInst = Start-Process -FilePath $facSetup -ArgumentList @("/install", "/quiet", "/norestart", "SERVER_URL=http://127.0.0.1:8473", "/log", $facLog) -Wait -PassThru
+          if ($pfInst.ExitCode -notin 0, 3010) {
+            if (Test-Path $facLog) { Get-Content $facLog -Tail 60 }
+            throw "Faculty installer failed with exit code $($pfInst.ExitCode)"
+          }
+          $facExe = "C:\Program Files\ExamProctorFaculty\ExamProctorFaculty.exe"
+          if (-not (Test-Path $facExe)) { throw "Missing installed $facExe" }
+          & $facExe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "ExamProctorFaculty.exe --self-check failed ($LASTEXITCODE)" }
+
+          $facUnLog = (Join-Path (Resolve-Path "build\windows").Path "faculty_uninstall.log")
+          $pfUninst = Start-Process -FilePath $facSetup -ArgumentList @("/uninstall", "/quiet", "/norestart", "/log", $facUnLog) -Wait -PassThru
+          if ($pfUninst.ExitCode -notin 0, 3010) {
+            if (Test-Path $facUnLog) { Get-Content $facUnLog -Tail 60 }
+            throw "Faculty uninstaller failed with exit code $($pfUninst.ExitCode)"
+          }
+          if (Test-Path $facExe) { throw "$facExe still present after silent uninstall" }
+          Write-Host "Student & Faculty Windows installers installed, verified, smoke-tested, and uninstalled cleanly!"
 
       - name: Build macOS Nuitka + PKG/DMG Installers (Student & Faculty)
         if: runner.os == 'macOS'

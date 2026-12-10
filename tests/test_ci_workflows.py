@@ -35,10 +35,15 @@ def test_github_workflows_compute_budget_and_integrity():
     assert "detect-changes" in ci_text
     assert "test_os_matrix" in ci_text
     assert "run_agent_builds" in ci_text
+    assert 'RUN_CROSS_OS="true"' in ci_text
+    assert 'RUN_AGENTS="true"' in ci_text
+    assert "Pre-warm Go build cache (Windows)" in ci_text
+    assert "Verify & Run Windows Native Installers (MSI & Burn EXE)" in ci_text
     assert "release-assets/unlock.ps1" not in ci_text
     assert "release-assets/pre_exam_check.bat" not in ci_text
 
     sec_text = (WF_DIR / "security-scan.yml").read_text(encoding="utf-8")
     assert "scan-scope" in sec_text
+    assert "run_heavy_deps=true" in sec_text
     assert "cache-from: type=gha" in sec_text
     assert 'echo "- Python security (`pip-audit`' not in sec_text
