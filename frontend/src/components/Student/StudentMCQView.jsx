@@ -140,12 +140,26 @@ export default function StudentMCQView({
     setTheme((t) => (t === 'light' ? 'dark' : 'light'));
   };
 
-  // Timer calculations anchored to server tick / serverNow+deadline offset
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
+  // Timer calculations isolated from parent re-renders so question grid stays responsive
+  const computeMcqRemaining = useCallback((t, isPaused, nowMs = Date.now()) => {
+    if (!t) return 0;
+    if (isPaused) return Math.max(0, t.remaining_seconds ?? 0);
+    const serverNowStr = t.serverNow || t.server_now;
+    const anchorMs = t.localAnchor || nowMs;
+    if (t.started && t.deadline && serverNowStr) {
+      const srvMs = Date.parse(serverNowStr);
+      const ddlMs = Date.parse(t.deadline);
+      if (!Number.isNaN(srvMs) && !Number.isNaN(ddlMs)) {
+        const estimatedServerNow = srvMs + Math.max(0, nowMs - anchorMs);
+        return Math.max(0, (ddlMs - estimatedServerNow) / 1000);
+      }
+    }
+    return Math.max(0, (t.remaining_seconds ?? 0) - (nowMs - anchorMs) / 1000);
   }, []);
+
+  const [timerUrgent, setTimerUrgent] = useState(() => computeMcqRemaining(state.timing, state.is_paused) < 300);
+  const [timeOver, setTimeOver] = useState(() => Boolean(state.timing?.started && !state.is_paused && computeMcqRemaining(state.timing, state.is_paused) <= 0));
+  const timerSpanRef = useRef(null);
 
   useEffect(() => {
     if (!connected) {
@@ -162,42 +176,35 @@ export default function StudentMCQView({
     responsesRef.current = responses;
   }, [responses]);
 
-  const remaining = useMemo(() => {
-    const t = state.timing;
-    if (!t) return 0;
-    if (state.is_paused) return Math.max(0, t.remaining_seconds ?? 0);
-    const serverNowStr = t.serverNow || t.server_now;
-    if (t.started && t.deadline && serverNowStr) {
-      const srvMs = Date.parse(serverNowStr);
-      const ddlMs = Date.parse(t.deadline);
-      const anchorMs = t.localAnchor || now;
-      if (!Number.isNaN(srvMs) && !Number.isNaN(ddlMs)) {
-        const estimatedServerNow = srvMs + Math.max(0, now - anchorMs);
-        return Math.max(0, (ddlMs - estimatedServerNow) / 1000);
-      }
-    }
-    const anchorMs = t.localAnchor || now;
-    return Math.max(0, (t.remaining_seconds ?? 0) - (now - anchorMs) / 1000);
-  }, [state.timing, state.is_paused, now]);
-  const timeOver = state.timing?.started && remaining <= 0 && !state.is_paused;
-
-  // Timer milestone warnings (30 / 10 / 5 / 1 min) and re-arm on faculty time extension
+  // Update DOM clock text + milestone warnings at 1Hz without re-rendering the whole MCQ component
   useEffect(() => {
-    if (!state.timing?.started || state.is_paused || timeOver) return;
-    if (prevRemToastRef.current !== null && remaining > prevRemToastRef.current + 15) {
-      for (const m of [30, 10, 5, 1]) {
-        if (remaining > m * 60 + 5) warnedMilestonesRef.current.delete(m);
+    const tick = () => {
+      const rem = computeMcqRemaining(state.timing, state.is_paused, Date.now());
+      if (timerSpanRef.current) timerSpanRef.current.textContent = fmtTimer(rem);
+      const nextUrgent = rem < 300;
+      setTimerUrgent((p) => (p === nextUrgent ? p : nextUrgent));
+      const nextOver = Boolean(state.timing?.started && rem <= 0 && !state.is_paused);
+      setTimeOver((p) => (p === nextOver ? p : nextOver));
+      if (!state.timing?.started || state.is_paused || nextOver) return;
+      if (prevRemToastRef.current !== null && rem > prevRemToastRef.current + 15) {
+        for (const m of [30, 10, 5, 1]) {
+          if (rem > m * 60 + 5) warnedMilestonesRef.current.delete(m);
+        }
       }
-    }
-    prevRemToastRef.current = remaining;
-    for (const mins of [30, 10, 5, 1]) {
-      const thresh = mins * 60;
-      if (remaining <= thresh && remaining > thresh - 5 && !warnedMilestonesRef.current.has(mins)) {
-        warnedMilestonesRef.current.add(mins);
-        showMcqAlert(`${mins} minute${mins === 1 ? '' : 's'} remaining in examination.`, mins <= 5 ? 'error' : 'warn', 5000);
+      prevRemToastRef.current = rem;
+      for (const mins of [30, 10, 5, 1]) {
+        const thresh = mins * 60;
+        if (rem <= thresh && rem > thresh - 5 && !warnedMilestonesRef.current.has(mins)) {
+          warnedMilestonesRef.current.add(mins);
+          showMcqAlert(`${mins} minute${mins === 1 ? '' : 's'} remaining in examination.`, mins <= 5 ? 'error' : 'warn', 5000);
+        }
       }
-    }
-  }, [remaining, state.timing?.started, state.is_paused, timeOver, showMcqAlert]);
+    };
+    tick();
+    if (!state.timing?.started || state.is_paused) return undefined;
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [state.timing, state.is_paused, computeMcqRemaining, showMcqAlert]);
 
   const [reloadSeq, setReloadSeq] = useState(0);
 
@@ -587,9 +594,9 @@ export default function StudentMCQView({
     inputBg: isDark ? '#16151b' : '#ffffff',
     inputBorder: isDark ? '#26252e' : '#cbd5e1',
     inputText: isDark ? '#f3f4f6' : '#0f172a',
-    timerBg: remaining < 300 ? 'rgba(239, 68, 68, 0.2)' : (isDark ? '#16151b' : '#f1f5f9'),
-    timerBorder: remaining < 300 ? '#ef4444' : (isDark ? '#26252e' : '#cbd5e1'),
-    timerColor: remaining < 300 ? '#ef4444' : (isDark ? '#60a5fa' : '#0284c7'),
+    timerBg: timerUrgent ? 'rgba(239, 68, 68, 0.2)' : (isDark ? '#16151b' : '#f1f5f9'),
+    timerBorder: timerUrgent ? '#ef4444' : (isDark ? '#26252e' : '#cbd5e1'),
+    timerColor: timerUrgent ? '#ef4444' : (isDark ? '#60a5fa' : '#0284c7'),
     accent: isDark ? '#3b82f6' : '#0284c7',
   };
 
@@ -664,7 +671,7 @@ export default function StudentMCQView({
           flexShrink: 0
         }}>
           <Clock size={16} />
-          <span>{fmtTimer(remaining)}</span>
+          <span ref={timerSpanRef}>{fmtTimer(computeMcqRemaining(state.timing, state.is_paused))}</span>
         </div>
 
         <div className="mcq-header-right" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>

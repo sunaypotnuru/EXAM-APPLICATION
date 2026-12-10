@@ -728,6 +728,23 @@ export default function StudentApp() {
     }
   }, [agentOnline]);
 
+  // Re-sync state & real agent status when WS is offline so status badges never freeze stale
+  useEffect(() => {
+    if (connected || !state?.roll_number || revoked) return undefined;
+    const syncWhenOffline = () => {
+      studentApi.state().then((res) => {
+        const fresh = res?.state || res;
+        if (fresh?.roll_number) {
+          setState(withAnchor(fresh));
+          setAgentOnline(!!fresh.agent_online);
+          if (fresh.agent_sanitized !== undefined) setAgentSanitized(fresh.agent_sanitized !== false);
+        }
+      }).catch(() => {});
+    };
+    const interval = setInterval(syncWhenOffline, 6000);
+    return () => clearInterval(interval);
+  }, [connected, state?.roll_number, revoked]);
+
   // Resilient lock reconciliation: if locked, poll state every 5s so dropped WS events never leave student trapped
   useEffect(() => {
     if (!state?.is_locked || !state?.roll_number) return undefined;

@@ -519,6 +519,7 @@ class ExamService:
         self._slots_overview_cache: Optional[Tuple[float, List[Dict[str, Any]]]] = None
         self._qsets_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
         self._cand_names_cache: Dict[str, Tuple[float, Dict[str, Tuple[str, str]]]] = {}
+        self._pic_cache: Dict[str, Tuple[float, str]] = {}
         self._branding_cache: Optional[Tuple[float, Dict[str, str]]] = None
         self._branding_lock = threading.Lock()
         self._lock_stripes: List[threading.RLock] = [threading.RLock() for _ in range(1024)]
@@ -537,6 +538,17 @@ class ExamService:
         self._ticket_lock = threading.Lock()
         self._launch_tickets: Dict[str, Dict[str, Any]] = {}
         self._bootstrap_tokens: Dict[str, Dict[str, Any]] = {}
+
+    def invalidate_student_pic_cache(self, rolls: Optional[Any] = None) -> None:
+        """Clear cached student avatars so profile photo edits propagate immediately."""
+        with self._cache_lock:
+            if rolls is None:
+                self._pic_cache.clear()
+                return
+            for r in rolls:
+                clean = str(r or "").strip().upper()
+                if clean:
+                    self._pic_cache.pop(clean, None)
 
     # ------------------------------------------------------------------ utils
     def trigger_slot_audio_grace(
@@ -2989,15 +3001,36 @@ class ExamService:
         pic_by_roll: Dict[str, str] = {}
         unique_rolls = list({str(r.get("roll_number") or "").strip().upper() for r in rows if r.get("roll_number")})
         if unique_rolls:
-            try:
-                for i in range(0, len(unique_rolls), 200):
-                    chunk = unique_rolls[i : i + 200]
-                    for s in repo.select("academic_students", {"roll_number": chunk}, columns="roll_number,profile_pic_b64"):
-                        sr = str(s.get("roll_number") or "").strip().upper()
-                        if sr and s.get("profile_pic_b64"):
-                            pic_by_roll[sr] = s["profile_pic_b64"]
-            except Exception as pic_err:
-                logger.warning(f"Failed to enrich candidate avatars for slot {clean_sid}: {pic_err}")
+            now_pic = time.time()
+            missing_rolls: List[str] = []
+            with self._cache_lock:
+                for ur in unique_rolls:
+                    hit = self._pic_cache.get(ur)
+                    if hit and (now_pic - hit[0]) < 60.0:
+                        if hit[1]:
+                            pic_by_roll[ur] = hit[1]
+                    else:
+                        missing_rolls.append(ur)
+            if missing_rolls:
+                try:
+                    fetched_pics: Dict[str, str] = {}
+                    for i in range(0, len(missing_rolls), 200):
+                        chunk = missing_rolls[i : i + 200]
+                        for s in repo.select("academic_students", {"roll_number": chunk}, columns="roll_number,profile_pic_b64"):
+                            sr = str(s.get("roll_number") or "").strip().upper()
+                            if sr:
+                                fetched_pics[sr] = s.get("profile_pic_b64") or ""
+                    stamp = time.time()
+                    with self._cache_lock:
+                        if len(self._pic_cache) >= 8192:
+                            self._pic_cache.clear()
+                        for ur in missing_rolls:
+                            val = fetched_pics.get(ur, "")
+                            self._pic_cache[ur] = (stamp, val)
+                            if val:
+                                pic_by_roll[ur] = val
+                except Exception as pic_err:
+                    logger.warning(f"Failed to enrich candidate avatars for slot {clean_sid}: {pic_err}")
 
         slot = self.get_slot(clean_sid, use_cache=True)
         now = _now()
@@ -4589,6 +4622,7 @@ th{{background:#f1f5f9;}}
         if profile_pic_b64 is not None:
             upd["profile_pic_b64"] = validate_profile_pic_b64(profile_pic_b64)
         repo.update("academic_students", upd, {"roll_number": clean_roll})
+        self.invalidate_student_pic_cache([clean_roll])
         try:
             cand_slots = repo.select("candidates", {"roll_number": clean_roll}, columns="slot_id")
             with self._cache_lock:

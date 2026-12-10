@@ -392,7 +392,7 @@ button:disabled, button[disabled], button.banned {
 
 /* ---------- live monitor ---------- */
 .f-cand-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 10px; }
-.f-cand { position: relative; background: #fff; border: 1px solid var(--l-border); border-radius: 12px; padding: 11px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; transition: box-shadow .15s, border-color .15s; }
+.f-cand { position: relative; background: #fff; border: 1px solid var(--l-border); border-radius: 12px; padding: 11px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; transition: box-shadow .15s, border-color .15s; content-visibility: auto; contain-intrinsic-size: auto 150px; }
 .f-cand:hover { border-color: #93c5fd; box-shadow: 0 8px 22px -14px rgba(37,99,235,.5); }
 .f-cand.locked { background: #fff5f5; border-color: #fca5a5; } .f-cand.offline { border-color: #fdba74; background: #fffaf3; } .f-cand.done { opacity: .78; }
 .f-cand.flash { animation: candFlash 1s ease 3; }

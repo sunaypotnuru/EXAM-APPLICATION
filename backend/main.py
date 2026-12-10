@@ -664,6 +664,7 @@ def student_auth(request: Request) -> StudentCtx:
 
 _faculty_cache: Dict[str, Any] = {}
 _faculty_cache_gen: Dict[str, int] = {}
+_faculty_avatar_cache: Dict[str, Tuple[float, str]] = {}
 _faculty_cache_lock = threading.Lock()
 
 
@@ -673,6 +674,7 @@ def _invalidate_faculty_cache(email: str) -> None:
         return
     with _faculty_cache_lock:
         _faculty_cache.pop(clean, None)
+        _faculty_avatar_cache.pop(clean, None)
         _faculty_cache_gen[clean] = _faculty_cache_gen.get(clean, 0) + 1
 
 
@@ -684,10 +686,19 @@ def _get_faculty_avatar(email: str, fallback: str = "") -> str:
     clean = str(email or "").strip().lower()
     if not clean:
         return fallback or ""
+    with _faculty_cache_lock:
+        cached = _faculty_avatar_cache.get(clean)
+        if cached and (time.time() - cached[0]) < 60.0:
+            return cached[1] or fallback or ""
     try:
         rows = repo.select("system_settings", {"key": _faculty_avatar_key(clean)}, limit=1)
         if rows:
-            return str(rows[0].get("value") or "")
+            val = str(rows[0].get("value") or "")
+            with _faculty_cache_lock:
+                if len(_faculty_avatar_cache) > 1000:
+                    _faculty_avatar_cache.clear()
+                _faculty_avatar_cache[clean] = (time.time(), val)
+            return val
     except Exception:
         pass
     return fallback or ""
@@ -719,6 +730,10 @@ def _set_faculty_avatar(email: str, raw_pic: Any) -> str:
         {"key": key, "value": clean_pic, "updated_at": utcnow()},
         "key",
     )
+    with _faculty_cache_lock:
+        if len(_faculty_avatar_cache) > 1000:
+            _faculty_avatar_cache.clear()
+        _faculty_avatar_cache[clean_email] = (time.time(), clean_pic)
     return clean_pic
 
 
@@ -3760,6 +3775,9 @@ def _is_ws_origin_allowed(websocket: WebSocket) -> bool:
 # =============================================================================
 # Student WebSockets
 # =============================================================================
+_active_student_ws: Dict[Tuple[str, str], List[WebSocket]] = {}
+
+
 @app.websocket("/ws/student")
 async def ws_student(websocket: WebSocket):
     if not _is_ws_origin_allowed(websocket):
@@ -3789,18 +3807,17 @@ async def ws_student(websocket: WebSocket):
             pass
         return
     slot_id, roll, sid = ctx.slot["id"], ctx.cand["roll_number"], ctx.sid
-    if presence.ws_conns_count(slot_id, roll) >= 2:
+    ws_key = (slot_id, roll.strip().upper())
+    live_list = _active_student_ws.setdefault(ws_key, [])
+    # If the client reconnected before its half-open prior WebSocket closed, evict the oldest socket
+    # instead of falsely rejecting the active exam session.
+    while len(live_list) >= 2:
+        stale_ws = live_list.pop(0)
         try:
-            await websocket.send_json(
-                {
-                    "type": "session_revoked",
-                    "message": "Too many concurrent browser connections for this session.",
-                }
-            )
+            await stale_ws.close(code=1000, reason="Superseded by newer connection")
         except Exception:
             pass
-        await websocket.close(code=1008)
-        return
+    live_list.append(websocket)
     sub = hub.subscribe_student(slot_id, roll)
     was_online = presence.get(slot_id, roll)["browser_online"]
     presence.browser_connected(slot_id, roll, +1)
@@ -3901,6 +3918,14 @@ async def ws_student(websocket: WebSocket):
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        ws_list = _active_student_ws.get(ws_key)
+        if ws_list is not None:
+            try:
+                ws_list.remove(websocket)
+            except ValueError:
+                pass
+            if not ws_list:
+                _active_student_ws.pop(ws_key, None)
         hub.unsubscribe_student(slot_id, roll, sub)
         presence.browser_connected(slot_id, roll, -1)
         if not presence.get(slot_id, roll)["browser_online"]:
@@ -6913,6 +6938,7 @@ def _upsert_students(rows: List[Dict[str, Any]]) -> int:
                 r["password_plain"] = ex["password_plain"]
     for i in range(0, len(rows), 200):
         repo.upsert("academic_students", rows[i : i + 200], "roll_number")
+    service.invalidate_student_pic_cache([r["roll_number"] for r in rows])
     _sync_directory_updates_to_candidates(rows)
     return len(rows)
 
@@ -7153,6 +7179,7 @@ def students_template(user=Depends(faculty_auth)):
 def delete_student(roll: str, user=Depends(super_admin)):
     clean_roll = roll.strip().upper()
     repo.delete("academic_students", {"roll_number": clean_roll})
+    service.invalidate_student_pic_cache([clean_roll])
     service.audit(user["email"], user["role"], "STUDENT_DELETED", target=clean_roll)
     hub.publish_faculty("directory_changed", roll_number=clean_roll)
     return {"success": True}
@@ -7715,6 +7742,7 @@ def _monitor_tick(scan_deadlines: bool) -> None:
         if cand.get("status") != "ACTIVE" or cand.get("is_paused"):
             continue  # Candidate is still REGISTERED or paused for viva/inspection; do not penalise
         p = presence.get(slot_id, roll)
+        fresh_cand_cached: Optional[Dict[str, Any]] = None
         prev_b = presence.get_reported_browser(slot_id, roll, default=True)
         started = parse_ts(cand.get("start_time"))
         just_started = (
@@ -7731,11 +7759,11 @@ def _monitor_tick(scan_deadlines: bool) -> None:
                 and (time.time() - p["browser_last_seen"]) < HEARTBEAT_TIMEOUT_SECONDS
             ):
                 continue
-            fresh_cand_now = service.get_candidate(slot_id, roll, fresh=True)
-            if not fresh_cand_now or fresh_cand_now.get("status") in _ended_statuses:
+            fresh_cand_cached = service.get_candidate(slot_id, roll, fresh=True)
+            if not fresh_cand_cached or fresh_cand_cached.get("status") in _ended_statuses:
                 presence.clear_candidate(slot_id, roll)
                 continue
-            if fresh_cand_now.get("status") != "ACTIVE" or fresh_cand_now.get("is_paused"):
+            if fresh_cand_cached.get("status") != "ACTIVE" or fresh_cand_cached.get("is_paused"):
                 continue
             presence.set_reported_browser(slot_id, roll, p["browser_online"])
             if not p["browser_online"]:
@@ -7772,7 +7800,11 @@ def _monitor_tick(scan_deadlines: bool) -> None:
                 rep_a = p["agent_online"] if seen_agent else True
                 presence.set_reported_agent(slot_id, roll, rep_a)
             if p["agent_online"] != rep_a:
-                fresh_cand_a = service.get_candidate(slot_id, roll, fresh=True)
+                fresh_cand_a = (
+                    fresh_cand_cached
+                    if fresh_cand_cached is not None
+                    else service.get_candidate(slot_id, roll, fresh=True)
+                )
                 if not fresh_cand_a or fresh_cand_a.get("status") in _ended_statuses:
                     presence.clear_candidate(slot_id, roll)
                     continue
@@ -7857,16 +7889,14 @@ def _monitor_tick(scan_deadlines: bool) -> None:
                                 f"Auto-submit warning for {rn}: {_sanitize_log_message(exc)}"
                             )
             for cand in active_cands:
-                fresh_c = service.get_candidate(sid, cand["roll_number"], fresh=True)
                 if (
-                    not fresh_c
-                    or fresh_c.get("status") != "ACTIVE"
-                    or fresh_c.get("is_paused")
+                    cand.get("status") != "ACTIVE"
+                    or cand.get("is_paused")
                     or presence.is_evacuated(sid, cand["roll_number"])
                 ):
                     continue
                 key = (sid, cand["roll_number"])
-                started = parse_ts(fresh_c.get("start_time"))
+                started = parse_ts(cand.get("start_time"))
                 just_started = (
                     bool(started)
                     and (datetime.now(timezone.utc) - started).total_seconds()

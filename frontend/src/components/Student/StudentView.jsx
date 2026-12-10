@@ -106,6 +106,35 @@ const fmt = (secs) => {
   const s = Math.max(0, Math.floor(secs));
   return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 };
+const computeIdeRemaining = (t, isPaused, nowMs = Date.now()) => {
+  if (!t) return 0;
+  if (isPaused) return Math.max(0, t.remaining_seconds ?? 0);
+  const anchor = t.localAnchor || nowMs;
+  const serverNowStr = t.serverNow || t.server_now;
+  if (t.started && t.deadline && serverNowStr) {
+    const srvMs = Date.parse(serverNowStr);
+    const ddlMs = Date.parse(t.deadline);
+    if (!Number.isNaN(srvMs) && !Number.isNaN(ddlMs)) {
+      const estimatedServerNow = srvMs + Math.max(0, nowMs - anchor);
+      return Math.max(0, (ddlMs - estimatedServerNow) / 1000);
+    }
+  }
+  return Math.max(0, (t.remaining_seconds ?? 0) - Math.max(0, nowMs - anchor) / 1000);
+};
+function StudentIdeTimer({ timing, isPaused }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!timing?.started || isPaused) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [timing?.started, isPaused]);
+  const rem = computeIdeRemaining(timing, isPaused, now);
+  return (
+    <div className={`ide-timer ${rem < 600 ? 'warn pulse' : ''} ${isPaused ? 'paused' : ''}`} title="Time remaining (kept by the server)">
+      <Clock size={16} /> {isPaused ? 'PAUSED ' : ''}{fmt(rem)}
+    </div>
+  );
+}
 const BULK_INSERT_CHARS = 160;
 
 export default function StudentView({ state, setState, connected, agentOnline, messages, setMessages, onSubmitted }) {
@@ -135,7 +164,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   const [collapsedFolders, setCollapsedFolders] = useState(() => new Set());
   const [renaming, setRenaming] = useState(null);
   const [disconnectedSecs, setDisconnectedSecs] = useState(0);
-  const [now, setNow] = useState(() => Date.now());
+  const [timeOver, setTimeOver] = useState(() => Boolean(state.timing?.started && !state.is_paused && computeIdeRemaining(state.timing, state.is_paused) <= 0));
   const [terminalHeight, setTerminalHeight] = useState(200);
   const [isDraggingH, setIsDraggingH] = useState(false);
   const [questionHeight, setQuestionHeight] = useState(150);
@@ -340,51 +369,33 @@ export default function StudentView({ state, setState, connected, agentOnline, m
 
   const workable = state.status === 'ACTIVE' && !state.is_locked && !state.is_paused && state.slot?.status === 'LAUNCHED';
 
-  // ---- server timer (local countdown anchored to server tick) --------------------
+  // ---- server timer (isolated 1s tick prevents re-rendering Monaco IDE every second) --------
+  const lastRemainingRef = useRef(computeIdeRemaining(state.timing, state.is_paused));
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const anchor = state.timing?.localAnchor || now;
-  const remaining = (() => {
-    const t = state.timing;
-    if (!t) return 0;
-    if (state.is_paused) return Math.max(0, t.remaining_seconds ?? 0);
-    const serverNowStr = t.serverNow || t.server_now;
-    if (t.started && t.deadline && serverNowStr) {
-      const srvMs = Date.parse(serverNowStr);
-      const ddlMs = Date.parse(t.deadline);
-      if (!Number.isNaN(srvMs) && !Number.isNaN(ddlMs)) {
-        const estimatedServerNow = srvMs + Math.max(0, now - anchor);
-        return Math.max(0, (ddlMs - estimatedServerNow) / 1000);
-      }
-    }
-    return Math.max(0, (t.remaining_seconds ?? 0) - Math.max(0, now - anchor) / 1000);
-  })();
-  const timeOver = state.timing?.started && remaining <= 0 && !state.is_paused;
-
-  const lastRemainingRef = useRef(remaining);
-  useEffect(() => {
-    if (state.is_paused) return;
-    // If extra time was added by invigilator, re-arm countdown thresholds above current remaining
-    if (remaining > lastRemainingRef.current + 30) {
-      for (const m of [30, 10, 5, 1]) {
-        if (remaining > m * 60) {
-          delete announcedRef.current[m];
+    const check = () => {
+      const rem = computeIdeRemaining(state.timing, state.is_paused, Date.now());
+      const nextOver = Boolean(state.timing?.started && rem <= 0 && !state.is_paused);
+      setTimeOver((prev) => (prev === nextOver ? prev : nextOver));
+      if (state.is_paused) return;
+      if (rem > lastRemainingRef.current + 30) {
+        for (const m of [30, 10, 5, 1]) {
+          if (rem > m * 60) delete announcedRef.current[m];
         }
       }
-    }
-    lastRemainingRef.current = remaining;
-
-    const mins = Math.ceil(remaining / 60);
-    for (const m of [30, 10, 5, 1]) {
-      if (mins === m && !announcedRef.current[m] && remaining > 0 && remaining <= m * 60) {
-        announcedRef.current[m] = true;
-        toast(`${m} minute${m > 1 ? 's' : ''} remaining`, 'info');
+      lastRemainingRef.current = rem;
+      const mins = Math.ceil(rem / 60);
+      for (const m of [30, 10, 5, 1]) {
+        if (mins === m && !announcedRef.current[m] && rem > 0 && rem <= m * 60) {
+          announcedRef.current[m] = true;
+          toast(`${m} minute${m > 1 ? 's' : ''} remaining`, 'info');
+        }
       }
-    }
-  }, [remaining, state.is_paused, toast]);
+    };
+    check();
+    if (!state.timing?.started || state.is_paused) return undefined;
+    const t = setInterval(check, 1000);
+    return () => clearInterval(t);
+  }, [state.timing, state.is_paused, toast]);
 
   useEffect(() => {
     if (!connected) {
@@ -1327,9 +1338,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
           </div>
           <span className={`set-badge set-badge-${(state.assigned_set || 'SET_A').split('_')[1]?.toLowerCase()}`}>{state.assigned_set?.replace('_', ' ')}</span>
         </div>
-        <div className={`ide-timer ${remaining < 600 ? 'warn pulse' : ''} ${state.is_paused ? 'paused' : ''}`} title="Time remaining (kept by the server)">
-          <Clock size={16} /> {state.is_paused ? 'PAUSED ' : ''}{fmt(remaining)}
-        </div>
+        <StudentIdeTimer timing={state.timing} isPaused={state.is_paused} />
         <div className="ide-top-right">
           <select
             className="stu-select sm"

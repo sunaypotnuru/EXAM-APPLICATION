@@ -76,6 +76,30 @@ const lang = (p) => ({
   r: 'r', json: 'json', md: 'markdown', xml: 'xml', yaml: 'yaml', yml: 'yaml',
 }[(p || '').split('.').pop().toLowerCase()] || 'plaintext');
 
+function DrawerClock({ timing, isExamConcluded, isCandidateConcluded, isPaused, fetchedAt }) {
+  const [now, setNow] = useState(() => Date.now());
+  const clockStopped = isExamConcluded || !!timing?.stopped;
+  useEffect(() => {
+    if (!timing?.started || clockStopped || isPaused) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [timing?.started, clockStopped, isPaused]);
+  if (!timing?.started) {
+    return <span className="f-muted">{isExamConcluded ? 'Exam ended' : 'not started'}</span>;
+  }
+  const stopped = isExamConcluded || !!timing.stopped;
+  if (stopped) {
+    return (
+      <span style={{ fontWeight: 700, color: '#64748b' }}>
+        {isCandidateConcluded ? 'Submitted' : 'Concluded'} · {fmtClock(timing.elapsed_seconds || 0)} used
+      </span>
+    );
+  }
+  const drawerElapsed = Math.max(0, (now - fetchedAt) / 1000);
+  const drawerRemaining = Math.max(0, (timing.remaining_seconds || 0) - (isPaused ? 0 : drawerElapsed));
+  return <span style={{ fontWeight: 700, color: '#1d4ed8' }}>{fmtClock(drawerRemaining)} left</span>;
+}
+
 export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor, user, initialTab }) {
   const isEditor = editor ?? (user?.role !== 'INVIGILATOR');
   const isOwner = user ? (
@@ -105,7 +129,6 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
   const marksLoadedRef = React.useRef(false);
   const [runningCode, setRunningCode] = useState(false);
   const [execResult, setExecResult] = useState(null);
-  const [now, setNow] = useState(() => Date.now());
   const [fetchedAt, setFetchedAt] = useState(() => Date.now());
   const [customStdin, setCustomStdin] = useState('');
   const [showStdinBox, setShowStdinBox] = useState(false);
@@ -311,6 +334,20 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
     const evRoll = m.roll_number || m.telemetry?.roll_number;
     if (m.slot_id === slot.id && evRoll === roll) {
       if (['draft_saved', 'candidate_changed', 'submission', 'submission_removed', 'evaluation'].includes(m.event)) load();
+      if (m.event === 'presence') {
+        setInfo((prev) => {
+          if (!prev) return prev;
+          const prevPres = prev.presence || {};
+          return {
+            ...prev,
+            presence: {
+              ...prevPres,
+              ...(m.online !== undefined ? { browser_online: !!m.online } : {}),
+              ...(m.agent_online !== undefined ? { agent_online: !!m.agent_online } : {}),
+            },
+          };
+        });
+      }
       if (m.event === 'telemetry' && m.telemetry) {
         const t = m.telemetry;
         setTelemetry((prev) => {
@@ -368,12 +405,6 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
   const isCandidateConcluded = Boolean(info?.is_concluded) || Boolean(info?.submission) || ['SUBMITTED', 'COMPLETED', 'EVALUATED', 'GRADED', 'DISQUALIFIED', 'FORCE_SUBMITTED'].includes(c?.status);
   const isExamConcluded = isSlotConcluded || isCandidateConcluded;
   const live = slotStatus === 'LAUNCHED' && c?.status === 'ACTIVE' && !isExamConcluded;
-
-  useEffect(() => {
-    if (isExamConcluded || timing?.stopped) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [isExamConcluded, timing?.stopped]);
 
   const run = async (action, body, msg) => {
     if (isExamConcluded) {
@@ -488,21 +519,13 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                 Question/File: {current.file_path}
               </span>
             )}
-            {timing?.started ? (() => {
-              const stopped = isExamConcluded || !!timing.stopped;
-              if (stopped) {
-                return (
-                  <span style={{ fontWeight: 700, color: '#64748b' }}>
-                    {isCandidateConcluded ? 'Submitted' : 'Concluded'} · {fmtClock(timing.elapsed_seconds || 0)} used
-                  </span>
-                );
-              }
-              const drawerElapsed = (now - fetchedAt) / 1000;
-              const drawerRemaining = Math.max(0, (timing.remaining_seconds || 0) - (c?.is_paused ? 0 : drawerElapsed));
-              return <span style={{ fontWeight: 700, color: '#1d4ed8' }}>{fmtClock(drawerRemaining)} left</span>;
-            })() : (
-              <span className="f-muted">{isExamConcluded ? 'Exam ended' : 'not started'}</span>
-            )}
+            <DrawerClock
+              timing={timing}
+              isExamConcluded={isExamConcluded}
+              isCandidateConcluded={isCandidateConcluded}
+              isPaused={c?.is_paused}
+              fetchedAt={fetchedAt}
+            />
             {(() => {
               const totalAnom = Number(c.total_violations ?? telemetry.filter(isAnomalyEvent).length ?? 0);
               const activePts = Number(c.violation_points ?? 0);

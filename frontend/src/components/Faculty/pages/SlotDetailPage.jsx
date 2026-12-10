@@ -112,8 +112,8 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
           }
           return { ...prev, total_violations: Number(prev.total_violations || 0) + 1 };
         });
+        bgRefresh();
       }
-      bgRefresh();
       return;
     }
     if (['slot_changed', 'submission', 'submission_removed', 'candidate_changed', 'evaluation'].includes(m.event)) refresh();

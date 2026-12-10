@@ -47,7 +47,7 @@ export function AuthImage({ path, alt = '', onLoad, onError, loading, ...rest })
   }, [path, visible]); // eslint-disable-line react-hooks/exhaustive-deps
   const activeSrc = path ? src : '';
   if (!activeSrc) return <div ref={holderRef} className="f-muted" style={{ fontSize: '.78rem' }}>Loading image…</div>;
-  return <img src={activeSrc} alt={alt} onLoad={onLoad} onError={onError} {...rest} />;
+  return <img src={activeSrc} alt={alt} decoding="async" onLoad={onLoad} onError={onError} {...rest} />;
 }
 
 // ---------------------------------------------------------------- badges
