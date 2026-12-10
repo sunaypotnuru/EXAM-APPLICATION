@@ -248,6 +248,10 @@ jobs:
               break
             }
           }
+          if (Get-Command node -ErrorAction SilentlyContinue) {
+            & node --input-type=module -e "import fs from 'node:fs'; process.exit(0)" 2>$null
+            Write-Host "Warmed Node.js runtime"
+          }
           if (Get-Command rustc -ErrorAction SilentlyContinue) {
             $tmpRs = Join-Path $env:TEMP "warmup_rs.rs"
             $tmpRsExe = Join-Path $env:TEMP "warmup_rs.exe"

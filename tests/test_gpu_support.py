@@ -197,7 +197,7 @@ def test_sitecustomize_lazy_torch_and_tf_vram_hooks(tmp_path):
     env["PYTHONPATH"] = hooks_dir
     env["UAI_GPU_MEMORY_FRACTION"] = "0.25"
     env["UAI_GPU_MEMORY_LIMIT_MB"] = "2048"
-    res = subprocess.run([sys.executable, str(runner)], env=env, capture_output=True, text=True, timeout=15)
+    res = subprocess.run([sys.executable, str(runner)], env=env, capture_output=True, text=True, timeout=45)
     assert res.returncode == 0, res.stderr + res.stdout
     assert "HOOKS_OK" in res.stdout
 

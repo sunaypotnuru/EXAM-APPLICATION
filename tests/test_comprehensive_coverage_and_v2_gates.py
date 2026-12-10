@@ -631,7 +631,7 @@ if (!stu.rt.isStudentNative || stu.rt.isFacultyNative || !stu.br.allowed) proces
 if (!fac.rt.isFacultyNative || fac.rt.isStudentNative || fac.br.allowed) process.exit(2);
 if (chr.rt.isStudentNative || chr.rt.isFacultyNative || chr.br.allowed) process.exit(3);
 """
-    r = subprocess.run([node, "--input-type=module", "-e", js, str(api_js)], capture_output=True, text=True, timeout=10)
+    r = subprocess.run([node, "--input-type=module", "-e", js, str(api_js)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, f"JS runtime detection failed ({r.returncode}): {r.stderr}"
 
     # Verify bootstrapLogin object bug fix, zero pre-login student download prompt, and Faculty Browser Portal
