@@ -23,6 +23,13 @@ export default function SimilarityTab({ slot }) {
   }, [threshold]);
   const { data, loading, reload } = useAsync(() => facultyApi.similarity(slot.id, queryThreshold), [slot.id, queryThreshold]);
   const [compare, setCompare] = useState(null);
+  const [wideDiff, setWideDiff] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 820));
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onResize = () => setWideDiff(window.innerWidth >= 820);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const open = async (p, file) => {
     try {
@@ -72,7 +79,7 @@ export default function SimilarityTab({ slot }) {
             <DiffEditor height="100%"
               theme="vs"
               language={lang(compare.file)}
-              original={compare.a} modified={compare.b} options={{ readOnly: true, renderSideBySide: true, automaticLayout: true, minimap: { enabled: false } }} />
+              original={compare.a} modified={compare.b} options={{ readOnly: true, renderSideBySide: wideDiff, automaticLayout: true, minimap: { enabled: false } }} />
           </div>
         </Modal>
       )}

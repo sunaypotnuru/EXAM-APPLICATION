@@ -739,6 +739,13 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
         os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
     clean_argv = filter_chromium_argv(sys.argv)
     if os.name == "nt":
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                # Enable Per-Monitor DPI Awareness v2 before any HWND/DWM calls so dragging between
+                # 150% laptop displays and 100% external monitors stays crisp and properly scaled.
+                ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+            except Exception:
+                pass
         try:
             aumid = (
                 "UniversalAiUniversity.ExamProctorFaculty"
@@ -786,7 +793,58 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
     app = QApplication.instance() or _ExamQApplication(clean_argv)
     app.setOrganizationName("Universal Ai University")
     app.setApplicationName(app_title)
+    if hasattr(app, "setApplicationDisplayName"):
+        try:
+            app.setApplicationDisplayName(app_title)
+        except Exception:
+            pass
     return app, clean_argv
+
+
+def clamp_window_rect(
+    rect: Tuple[int, int, int, int],
+    screens_avails: Sequence[Tuple[int, int, int, int]],
+    *,
+    min_w: int = 480,
+    min_h: int = 420,
+) -> Tuple[int, int, int, int]:
+    """Clamp saved (x, y, w, h) window geometry onto the best connected screen's available work area."""
+    rx, ry, rw, rh = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+    valid_screens = [
+        (int(sx), int(sy), int(sw), int(sh))
+        for (sx, sy, sw, sh) in (screens_avails or [])
+        if int(sw) > 0 and int(sh) > 0
+    ]
+    if not valid_screens:
+        return (max(0, rx), max(0, ry), max(int(min_w), rw), max(int(min_h), rh))
+
+    rx2, ry2 = rx + max(1, rw), ry + max(1, rh)
+    best_screen = valid_screens[0]
+    best_area = -1
+    for scr in valid_screens:
+        sx, sy, sw, sh = scr
+        ix1, iy1 = max(rx, sx), max(ry, sy)
+        ix2, iy2 = min(rx2, sx + sw), min(ry2, sy + sh)
+        area = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+        if area > best_area:
+            best_area = area
+            best_screen = scr
+
+    if best_area <= 0:
+        cx, cy = rx + rw // 2, ry + rh // 2
+        best_screen = min(
+            valid_screens,
+            key=lambda s: ((s[0] + s[2] // 2 - cx) ** 2 + (s[1] + s[3] // 2 - cy) ** 2),
+        )
+
+    sx, sy, sw, sh = best_screen
+    eff_min_w = min(sw, max(320, int(min_w)))
+    eff_min_h = min(sh, max(240, int(min_h)))
+    cw = min(sw, max(eff_min_w, rw))
+    ch = min(sh, max(eff_min_h, rh))
+    cx_out = max(sx, min(sx + sw - cw, rx))
+    cy_out = max(sy, min(sy + sh - ch, ry))
+    return (int(cx_out), int(cy_out), int(cw), int(ch))
 
 
 def _role_webengine_storage_dirs(app_name: str) -> Tuple[Path, Path]:
@@ -985,7 +1043,7 @@ def launch_kiosk_shell(
 
     import json as _json
     import tempfile as _tempfile
-    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QPointF, QRect, QStandardPaths, QTimer, Qt, QUrl, Signal, Slot
+    from PySide6.QtCore import QEvent, QFile, QIODevice, QObject, QPoint, QPointF, QRect, QSettings, QStandardPaths, QTimer, Qt, QUrl, Signal, Slot
     from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication, QIcon, QKeySequence, QPainter, QPen, QPixmap, QShortcut
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWebChannel import QWebChannel
@@ -1014,9 +1072,52 @@ def launch_kiosk_shell(
         QWidget,
     )
 
-    if icon_path and os.path.isfile(icon_path):
+    try:
+        app.setQuitOnLastWindowClosed(True)
+    except Exception:
+        pass
+
+    def _resolve_app_icon(primary_icon_path: str) -> QIcon:
+        ico = QIcon()
+        cands: List[Path] = []
+        if primary_icon_path:
+            p0 = Path(primary_icon_path)
+            cands.extend([p0, p0.with_suffix(".png"), p0.with_suffix(".icns")])
+        exe_dir = Path(sys.executable).resolve().parent
+        res_dir = exe_dir.parent / "Resources"
+        root_dir = Path(__file__).resolve().parent.parent
+        cands.extend([
+            exe_dir / "installer" / "assets" / "ExamProctor.png",
+            exe_dir / "installer" / "assets" / "ExamProctor.ico",
+            exe_dir / "ExamProctor.png",
+            exe_dir / "ExamProctor.ico",
+            res_dir / "ExamProctor.icns",
+            res_dir / "ExamProctor.png",
+            res_dir / "ExamProctor.ico",
+            root_dir / "installer" / "assets" / "ExamProctor.png",
+            root_dir / "installer" / "assets" / "ExamProctor.ico",
+        ])
+        seen: set[str] = set()
+        for cand in cands:
+            try:
+                key = str(cand)
+                if key in seen or not cand.is_file():
+                    continue
+                seen.add(key)
+                if cand.suffix.lower() == ".png":
+                    pm = QPixmap(key)
+                    if not pm.isNull():
+                        ico.addPixmap(pm)
+                else:
+                    ico.addFile(key)
+            except Exception:
+                pass
+        return ico
+
+    resolved_app_icon = _resolve_app_icon(icon_path)
+    if not resolved_app_icon.isNull():
         try:
-            app.setWindowIcon(QIcon(icon_path))
+            app.setWindowIcon(resolved_app_icon)
         except Exception:
             pass
 
@@ -1460,6 +1561,7 @@ def launch_kiosk_shell(
                     _json.dumps({"ok": False, "error": "In-app exam controller unavailable"}),
                 )
                 return
+            self._owner._save_unlocked_geometry()
             self._transition_busy = True
             self._owner.set_window_controls_locked(True)
 
@@ -1535,6 +1637,7 @@ def launch_kiosk_shell(
                     )
                     return
 
+            self._owner._save_unlocked_geometry()
             self._transition_busy = True
             self._owner.set_window_controls_locked(True)
 
@@ -1855,12 +1958,13 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._kiosk_locked = bool(kiosk_locked)
             self._controls_locked = bool(kiosk_locked) and not is_faculty_role
             self._allow_exit = False
+            self._app_icon = resolved_app_icon
+            self._restoring_geometry = False
+            self._enable_geometry_persistence = False
+            self._geom_save_timer: Any = None
+            self._connected_window_handle: Any = None
             self.setWindowTitle(app_display_name)
-            if icon_path and os.path.isfile(icon_path):
-                try:
-                    self.setWindowIcon(QIcon(icon_path))
-                except Exception:
-                    pass
+            self._apply_resolved_icon()
 
             # Persistent isolated WebEngine profiles for Desktop Portal + Faculty so first login stays signed in
             # until explicit logout. Legacy CLI `--launch-uri` standalone runs remain ephemeral.
@@ -1923,7 +2027,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
 
             self._container = QWidget(self)
             self._container.setObjectName("ExamWindowContainer")
-            self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {default_bg}; border: 1px solid {default_border}; }}")
+            self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {default_bg}; border: none; }}")
             self._vbox = QVBoxLayout(self._container)
             vbox = self._vbox
             vbox.setContentsMargins(0, 0, 0, 0)
@@ -1935,6 +2039,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 role_badge="Faculty Portal" if is_faculty_role else "Student Portal",
                 ico_path=icon_path,
             )
+            self._titlebar.setVisible(False)
             vbox.addWidget(self._titlebar)
 
             self._view = _HardenedWebView(self, self._container)
@@ -1944,28 +2049,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             vbox.addWidget(self._view, 1)
 
             self._mac_edit_menu: Any = None
-            if sys.platform == "darwin" and not kiosk_locked:
-                try:
-                    mb = self.menuBar()
-                    edit_menu = mb.addMenu("Edit")
-                    edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
-                    edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
-                    edit_menu.addSeparator()
-                    edit_menu.addAction("Cut", QKeySequence.StandardKey.Cut, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Cut))
-                    edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
-                    edit_menu.addAction("Paste", QKeySequence.StandardKey.Paste, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Paste))
-                    edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
-                    self._mac_edit_menu = edit_menu
-                except Exception:
-                    pass
-                try:
-                    self._size_grip = QSizeGrip(self._container)
-                    self._size_grip.setFixedSize(14, 14)
-                    self._size_grip.setStyleSheet("background: transparent;")
-                except Exception:
-                    self._size_grip = None
-            else:
-                self._size_grip = None
+            self._size_grip = None
+            self._pending_mac_space_kiosk = False
 
             self.setCentralWidget(self._container)
 
@@ -1974,8 +2059,17 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._bridge.finish_signal.connect(self._handle_exam_finished)
             self._configure_shortcut_guards()
             self._sync_shortcut_guards()
+            self._sync_mac_menubar()
             self._apply_window_mode()
             self._view.load(QUrl(start_url))
+
+        def _apply_resolved_icon(self) -> None:
+            try:
+                if getattr(self, "_app_icon", None) is not None and not self._app_icon.isNull():
+                    self.setWindowIcon(self._app_icon)
+                    app.setWindowIcon(self._app_icon)
+            except Exception:
+                pass
 
         def _handle_macos_file_open(self, event: QEvent) -> bool:
             """Dispatch macOS Finder/LaunchServices QEvent.Type.FileOpen directly from QApplication.event."""
@@ -2474,7 +2568,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._apply_win11_dwm_frame()
 
         def _sync_container_border(self) -> None:
-            if self._kiosk_locked or self.isMaximized():
+            has_frameless = bool(self.windowFlags() & Qt.WindowType.FramelessWindowHint)
+            if self._kiosk_locked or self.isMaximized() or not has_frameless:
                 self._container.setStyleSheet(f"#ExamWindowContainer {{ background-color: {self._chrome_bg}; border: none; }}")
             else:
                 self._container.setStyleSheet(
@@ -2496,8 +2591,22 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
 
         def changeEvent(self, event: Any) -> None:
             if event.type() == QEvent.Type.WindowStateChange and hasattr(self, "_titlebar"):
+                if (
+                    getattr(self, "_pending_mac_space_kiosk", False)
+                    and sys.platform == "darwin"
+                    and self._kiosk_locked
+                    and not self._is_macos_in_fullscreen_space()
+                ):
+                    QTimer.singleShot(0, lambda: self._finish_macos_kiosk_lock_after_space_exit(0))
+                    super().changeEvent(event)
+                    return
                 if self._kiosk_locked or self._controls_locked:
-                    if self.isMinimized() or (sys.platform == "darwin" and self._kiosk_locked and self.isFullScreen()):
+                    if self.isMinimized() or (
+                        sys.platform == "darwin"
+                        and self._kiosk_locked
+                        and not getattr(self, "_pending_mac_space_kiosk", False)
+                        and self.isFullScreen()
+                    ):
                         def _snap_back() -> None:
                             if sys.platform == "darwin" and self._kiosk_locked:
                                 if self.isFullScreen():
@@ -2527,7 +2636,11 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             super().changeEvent(event)
 
         def nativeEvent(self, eventType: Any, message: Any) -> Tuple[bool, int]:
-            if os.name == "nt" and not self._kiosk_locked:
+            if (
+                os.name == "nt"
+                and not self._kiosk_locked
+                and bool(self.windowFlags() & Qt.WindowType.FramelessWindowHint)
+            ):
                 try:
                     import ctypes
                     from ctypes import wintypes
@@ -2619,7 +2732,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             return fallback
 
         def _apply_win11_dwm_frame(self) -> None:
-            """Apply native Windows 11 DWM rounded corners & adaptive border on unlocked frameless window."""
+            """Apply native Windows 11 DWM dark/light titlebar attribute on unlocked native windows."""
             if os.name != "nt" or self._kiosk_locked:
                 return
             try:
@@ -2630,10 +2743,11 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 dwm = ctypes.windll.dwmapi
                 dark_val = ctypes.c_int(1 if self._chrome_dark else 0)
                 dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val))
-                corner_round = ctypes.c_int(2)  # DWMWCP_ROUND
-                dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_round), ctypes.sizeof(corner_round))
-                border_col = wintypes.DWORD(self._hex_to_colorref(self._chrome_border))
-                dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+                if bool(self.windowFlags() & Qt.WindowType.FramelessWindowHint):
+                    corner_round = ctypes.c_int(2)  # DWMWCP_ROUND
+                    dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner_round), ctypes.sizeof(corner_round))
+                    border_col = wintypes.DWORD(self._hex_to_colorref(self._chrome_border))
+                    dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
             except Exception:
                 pass
 
@@ -2771,6 +2885,9 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 else:
                     if getattr(self, "_mac_edit_menu", None) is None:
                         mb.clear()
+                        mb.setVisible(True)
+                        file_menu = mb.addMenu("File")
+                        file_menu.addAction("Close Window", QKeySequence.StandardKey.Close, self.close)
                         edit_menu = mb.addMenu("Edit")
                         edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
                         edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
@@ -2779,18 +2896,32 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
                         edit_menu.addAction("Paste", QKeySequence.StandardKey.Paste, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Paste))
                         edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+                        view_menu = mb.addMenu("View")
+                        view_menu.addAction("Reload", QKeySequence.StandardKey.Refresh, self.reload_view)
+                        win_menu = mb.addMenu("Window")
+                        win_menu.addAction("Minimize", QKeySequence("Ctrl+M"), self.request_minimize)
+                        win_menu.addAction("Zoom", self.toggle_maximize)
                         self._mac_edit_menu = edit_menu
                     else:
-                        self._mac_edit_menu.menuAction().setVisible(True)
-                        for act in self._mac_edit_menu.actions():
-                            act.setEnabled(True)
+                        mb.setVisible(True)
+                        for m_act in mb.actions():
+                            sub = m_act.menu()
+                            if sub is not None:
+                                m_act.setVisible(True)
+                                for act in sub.actions():
+                                    act.setEnabled(True)
             except Exception:
                 pass
 
         def set_kiosk_locked(self, locked: bool) -> None:
-            self._kiosk_locked = bool(locked)
+            want_lock = bool(locked)
+            if want_lock and not self._kiosk_locked:
+                self._save_unlocked_geometry()
+            self._kiosk_locked = want_lock
+            if not self._kiosk_locked:
+                self._controls_locked = False
             self._sync_shortcut_guards()
-            self._titlebar.setVisible(not self._kiosk_locked)
+            self._titlebar.setVisible(False)
             self._sync_mac_menubar()
             self._apply_window_mode()
             try:
@@ -2871,22 +3002,22 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 else:
                     msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
+                    saved_coll = int(getattr(self, "_mac_saved_collection_behavior", 0) or 0)
                     msg_set_ul(
                         ns_win,
                         objc.sel_registerName(b"setCollectionBehavior:"),
-                        int(getattr(self, "_mac_saved_collection_behavior", 0) or 0),
+                        (saved_coll | (1 << 7)) & ~(1 << 9),
                     )
-                    saved_mask = int(getattr(self, "_mac_saved_style_mask", 0) or 0)
+                    saved_mask = int(getattr(self, "_mac_saved_style_mask", 0) or 0) | 0xF
                     msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), saved_mask)
-                    if saved_mask & 0x1:
-                        sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
-                        sel_hidden = objc.sel_registerName(b"setHidden:")
-                        sel_enabled = objc.sel_registerName(b"setEnabled:")
-                        for btn_idx in (0, 1, 2):
-                            btn = msg_ptr_ul(ns_win, sel_std_btn, btn_idx)
-                            if btn:
-                                msg_set_bool(btn, sel_hidden, False)
-                                msg_set_bool(btn, sel_enabled, True)
+                    sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
+                    sel_hidden = objc.sel_registerName(b"setHidden:")
+                    sel_enabled = objc.sel_registerName(b"setEnabled:")
+                    for btn_idx in (0, 1, 2):
+                        btn = msg_ptr_ul(ns_win, sel_std_btn, btn_idx)
+                        if btn:
+                            msg_set_bool(btn, sel_hidden, False)
+                            msg_set_bool(btn, sel_enabled, True)
             except Exception as exc:
                 _LOG.warning("macOS AppKit kiosk setup warning: %s", exc)
 
@@ -2913,10 +3044,119 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             except Exception:
                 pass
 
+        def _is_macos_in_fullscreen_space(self) -> bool:
+            if sys.platform != "darwin":
+                return False
+            try:
+                if self.isFullScreen() or bool(self.windowState() & Qt.WindowState.WindowFullScreen):
+                    return True
+            except Exception:
+                pass
+            if (app.platformName() or "").lower() != "cocoa":
+                return False
+            try:
+                ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+                objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                objc.sel_registerName.restype = ctypes.c_void_p
+                msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                ns_view = ctypes.c_void_p(int(self.winId()))
+                if not ns_view.value:
+                    return False
+                ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
+                if not ns_win:
+                    return False
+                mask = int(msg_get_ul(ns_win, objc.sel_registerName(b"styleMask")))
+                return bool(mask & (1 << 14))  # NSWindowStyleMaskFullScreen
+            except Exception:
+                return False
+
+        def _exit_macos_native_fullscreen(self) -> None:
+            if sys.platform != "darwin":
+                return
+            try:
+                if self.isFullScreen():
+                    self.showNormal()
+            except Exception:
+                pass
+            if (app.platformName() or "").lower() != "cocoa":
+                return
+            try:
+                ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+                objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                objc.sel_registerName.restype = ctypes.c_void_p
+                msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_call_ptr = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                ns_view = ctypes.c_void_p(int(self.winId()))
+                if not ns_view.value:
+                    return
+                ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
+                if not ns_win:
+                    return
+                mask = int(msg_get_ul(ns_win, objc.sel_registerName(b"styleMask")))
+                if mask & (1 << 14):
+                    msg_call_ptr(ns_win, objc.sel_registerName(b"toggleFullScreen:"), None)
+            except Exception:
+                pass
+
+        def _finish_macos_kiosk_lock_after_space_exit(self, attempt: int = 0) -> None:
+            if sys.platform != "darwin" or not self._kiosk_locked:
+                self._pending_mac_space_kiosk = False
+                return
+            if self._is_macos_in_fullscreen_space() and attempt < 35:
+                QTimer.singleShot(80, lambda a=attempt + 1: self._finish_macos_kiosk_lock_after_space_exit(a))
+                return
+            self._pending_mac_space_kiosk = False
+            self._apply_window_mode()
+
+        def _refresh_webengine_surface_and_focus(self) -> None:
+            try:
+                if hasattr(self, "_container") and self._container is not None:
+                    self._container.show()
+                if hasattr(self, "_view") and self._view is not None:
+                    self._view.show()
+                    self._view.update()
+                self.raise_()
+                self.activateWindow()
+                if hasattr(self, "_view") and self._view is not None:
+                    target = self._view.focusProxy() or self._view
+                    target.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+            except Exception:
+                pass
+
+            def _settle() -> None:
+                try:
+                    if not self.isVisible():
+                        return
+                    if hasattr(self, "_view") and self._view is not None:
+                        self._view.show()
+                        self._view.update()
+                    if self._kiosk_locked or self.isActiveWindow():
+                        self.raise_()
+                        self.activateWindow()
+                        if hasattr(self, "_view") and self._view is not None:
+                            target = self._view.focusProxy() or self._view
+                            target.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+                except Exception:
+                    pass
+
+            try:
+                QTimer.singleShot(80, _settle)
+            except Exception:
+                pass
+
         def _reassert_mac_kiosk_now(self) -> None:
             if sys.platform != "darwin" or not self._kiosk_locked:
                 return
-            if self.isMinimized() or self.isFullScreen():
+            if getattr(self, "_pending_mac_space_kiosk", False):
+                return
+            if self._is_macos_in_fullscreen_space():
+                self._exit_macos_native_fullscreen()
+                return
+            if self.isMinimized():
                 self.showNormal()
             self._apply_macos_kiosk_appkit()
             self._sync_mac_notch_margin()
@@ -2958,82 +3198,122 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._size_grip.raise_()
                 except Exception:
                     pass
+            if not self._kiosk_locked:
+                self._schedule_save_unlocked_geometry()
 
         def _apply_window_mode(self) -> None:
-            if sys.platform == "darwin" and self.isFullScreen():
-                self.showNormal()
-            if self._kiosk_locked:
-                if getattr(self, "_size_grip", None) is not None:
-                    self._size_grip.setVisible(False)
-                self._titlebar.setVisible(False)
-                self._sync_container_border()
-                if sys.platform != "darwin" or not getattr(self, "_mac_win_flags_set", False):
-                    self.setWindowFlags(
+            self._restoring_geometry = True
+            try:
+                if self._kiosk_locked:
+                    if sys.platform == "darwin" and self._is_macos_in_fullscreen_space():
+                        self._pending_mac_space_kiosk = True
+                        self._exit_macos_native_fullscreen()
+                        QTimer.singleShot(80, lambda: self._finish_macos_kiosk_lock_after_space_exit(1))
+                        return
+                    self._pending_mac_space_kiosk = False
+                    if getattr(self, "_size_grip", None) is not None:
+                        self._size_grip.setVisible(False)
+                    self._titlebar.setVisible(False)
+                    self._sync_container_border()
+                    target_locked_flags = (
                         Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                     )
-                    self._mac_win_flags_set = True
-                primary = app.primaryScreen()
-                if sys.platform == "darwin":
-                    # On macOS, use an AppKit Kiosk presentation borderless window spanning the full screen
-                    # instead of showFullScreen() Spaces mode (which reveals menu bar + Minimize on top hover).
-                    self.showNormal()
-                    self.show()
-                    self._apply_macos_kiosk_appkit()
-                    self._sync_mac_notch_margin()
-                    if primary is not None:
-                        geom = primary.geometry()
-                        self.setMinimumSize(geom.size())
-                        self.setMaximumSize(geom.size())
-                        self.setGeometry(geom)
-                        self.move(geom.topLeft())
-                    QTimer.singleShot(150, self._reassert_mac_kiosk_now)
-                    self._ensure_mac_kiosk_timer()
+                    if sys.platform != "darwin":
+                        if self.windowFlags() != target_locked_flags:
+                            if self.isMinimized() or self.isMaximized():
+                                self.showNormal()
+                            self.setMinimumSize(0, 0)
+                            self.setMaximumSize(16777215, 16777215)
+                            self.setWindowFlags(target_locked_flags)
+                    elif not getattr(self, "_mac_win_flags_set", False):
+                        self.setWindowFlags(target_locked_flags)
+                        self._mac_win_flags_set = True
+                    primary = app.primaryScreen()
+                    if sys.platform == "darwin":
+                        # On macOS, use an AppKit Kiosk presentation borderless window spanning the full screen
+                        # instead of showFullScreen() Spaces mode (which reveals menu bar + Minimize on top hover).
+                        self.showNormal()
+                        self.show()
+                        self._apply_macos_kiosk_appkit()
+                        self._sync_mac_notch_margin()
+                        if primary is not None:
+                            geom = primary.geometry()
+                            self.setMinimumSize(geom.size())
+                            self.setMaximumSize(geom.size())
+                            self.setGeometry(geom)
+                            self.move(geom.topLeft())
+                        QTimer.singleShot(150, self._reassert_mac_kiosk_now)
+                        self._ensure_mac_kiosk_timer()
+                    else:
+                        if primary is not None:
+                            self.setGeometry(primary.geometry())
+                        self.showFullScreen()
+                        self.show()
+                    self._apply_resolved_icon()
+                    self._refresh_webengine_surface_and_focus()
+                    self._curtains.set_active(True)
+                    _set_windows_awake_state(True)
                 else:
-                    if primary is not None:
-                        self.setGeometry(primary.geometry())
-                    self.showFullScreen()
-                self.activateWindow()
-                self.raise_()
-                self._view.setFocus()
-                self._curtains.set_active(True)
-                _set_windows_awake_state(True)
-            else:
-                _set_windows_awake_state(False)
-                self._ensure_mac_kiosk_timer()
-                if getattr(self, "_size_grip", None) is not None:
-                    self._size_grip.setVisible(True)
-                self._titlebar.setVisible(True)
-                self._sync_container_border()
-                self._sync_mac_notch_margin()
-                self._curtains.set_active(False)
-                if sys.platform != "darwin" or not getattr(self, "_mac_win_flags_set", False):
-                    self.setWindowFlags(
-                        Qt.WindowType.FramelessWindowHint
+                    _set_windows_awake_state(False)
+                    self._pending_mac_space_kiosk = False
+                    self._ensure_mac_kiosk_timer()
+                    if getattr(self, "_size_grip", None) is not None:
+                        self._size_grip.setVisible(False)
+                    self._titlebar.setVisible(False)
+                    self._sync_mac_notch_margin()
+                    self._curtains.set_active(False)
+                    target_unlocked_flags = (
+                        Qt.WindowType.Window
+                        | Qt.WindowType.WindowTitleHint
                         | Qt.WindowType.WindowSystemMenuHint
                         | Qt.WindowType.WindowMinMaxButtonsHint
+                        | Qt.WindowType.WindowCloseButtonHint
                     )
-                    self._mac_win_flags_set = True
-                self.setMaximumSize(16777215, 16777215)
-                primary = app.primaryScreen()
-                if primary is not None:
-                    avail = primary.availableGeometry()
-                    w = min(avail.width(), min(1320, max(760, int(avail.width() * 0.92))))
-                    h = min(avail.height(), min(840, max(500, int(avail.height() * 0.90))))
-                    min_w = min(avail.width(), min(820, max(560, avail.width() - 40)))
-                    min_h = min(avail.height(), min(500, max(400, avail.height() - 40)))
-                    self.setMinimumSize(min_w, min_h)
-                    self.resize(w, h)
-                    self.move(
-                        avail.left() + max(0, (avail.width() - w) // 2),
-                        avail.top() + max(0, (avail.height() - h) // 2),
-                    )
-                else:
-                    self.resize(1320, 840)
-                self.showNormal()
-                self.show()
-                self._apply_win11_dwm_frame()
-                self._apply_macos_kiosk_appkit()
-                self.activateWindow()
+                    if sys.platform != "darwin":
+                        if self.windowFlags() != target_unlocked_flags:
+                            if self.isFullScreen() or self.isMinimized() or self.isMaximized():
+                                self.showNormal()
+                            self.setMinimumSize(0, 0)
+                            self.setMaximumSize(16777215, 16777215)
+                            self.setWindowFlags(target_unlocked_flags)
+                    elif not getattr(self, "_mac_win_flags_set", False):
+                        self.setWindowFlags(target_unlocked_flags)
+                        self._mac_win_flags_set = True
+                    self.setMaximumSize(16777215, 16777215)
+                    primary = app.primaryScreen()
+                    if primary is not None:
+                        avail = primary.availableGeometry()
+                        w = min(avail.width(), min(1320, max(760, int(avail.width() * 0.92))))
+                        h = min(avail.height(), min(840, max(500, int(avail.height() * 0.90))))
+                        min_w = min(avail.width(), max(400, min(480, avail.width() - 40)))
+                        min_h = min(avail.height(), max(340, min(420, avail.height() - 40)))
+                        self.setMinimumSize(min_w, min_h)
+                        self.resize(w, h)
+                        self.move(
+                            avail.left() + max(0, (avail.width() - w) // 2),
+                            avail.top() + max(0, (avail.height() - h) // 2),
+                        )
+                    else:
+                        min_w, min_h = 480, 420
+                        self.setMinimumSize(min_w, min_h)
+                        self.resize(1320, 840)
+                    restored_max = self._restore_unlocked_geometry(min_w, min_h)
+                    want_maximized = True if restored_max is None else bool(restored_max)
+                    if sys.platform != "darwin" or not self.isFullScreen():
+                        self.showNormal()
+                    self.show()
+                    self._apply_resolved_icon()
+                    self._connect_screen_changed_signal()
+                    self._apply_win11_dwm_frame()
+                    self._apply_macos_kiosk_appkit()
+                    if want_maximized:
+                        self.showMaximized()
+                    if hasattr(self, "_titlebar"):
+                        self._titlebar.set_maximized(self.isMaximized())
+                    self._sync_container_border()
+                    self._refresh_webengine_surface_and_focus()
+            finally:
+                self._restoring_geometry = False
 
         def _handle_exam_finished(self, reason: str) -> None:
             if not self._kiosk_locked:
@@ -3047,6 +3327,92 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             self._curtains.set_active(False)
             self.close()
 
+        def _save_unlocked_geometry(self) -> None:
+            if self._kiosk_locked or getattr(self, "_restoring_geometry", False):
+                return
+            if os.environ.get("PYTEST_CURRENT_TEST") and not getattr(self, "_enable_geometry_persistence", False):
+                return
+            try:
+                if not self.isVisible():
+                    return
+                settings = QSettings("Universal Ai University", log_app_name)
+                is_max = bool(self.isMaximized())
+                settings.setValue("unlocked/maximized", is_max)
+                rect_src = self.normalGeometry() if is_max and self.normalGeometry().isValid() else self.geometry()
+                if rect_src.isValid() and rect_src.width() >= 200 and rect_src.height() >= 200:
+                    settings.setValue(
+                        "unlocked/normal_rect",
+                        [int(rect_src.x()), int(rect_src.y()), int(rect_src.width()), int(rect_src.height())],
+                    )
+                settings.sync()
+            except Exception:
+                pass
+
+        def _schedule_save_unlocked_geometry(self) -> None:
+            if self._kiosk_locked or getattr(self, "_restoring_geometry", False):
+                return
+            if os.environ.get("PYTEST_CURRENT_TEST") and not getattr(self, "_enable_geometry_persistence", False):
+                return
+            try:
+                t = getattr(self, "_geom_save_timer", None)
+                if t is None:
+                    t = QTimer(self)
+                    t.setSingleShot(True)
+                    t.setInterval(250)
+                    t.timeout.connect(self._save_unlocked_geometry)
+                    self._geom_save_timer = t
+                t.start()
+            except Exception:
+                pass
+
+        def _restore_unlocked_geometry(self, min_w: int, min_h: int) -> Optional[bool]:
+            if os.environ.get("PYTEST_CURRENT_TEST") and not getattr(self, "_enable_geometry_persistence", False):
+                return None
+            try:
+                settings = QSettings("Universal Ai University", log_app_name)
+                raw_rect = settings.value("unlocked/normal_rect", None)
+                raw_max = settings.value("unlocked/maximized", True)
+                want_max = str(raw_max).strip().lower() not in ("0", "false", "no") if raw_max is not None else True
+                if isinstance(raw_rect, (list, tuple)) and len(raw_rect) == 4:
+                    rx, ry, rw, rh = (int(raw_rect[0]), int(raw_rect[1]), int(raw_rect[2]), int(raw_rect[3]))
+                    screens_avails: List[Tuple[int, int, int, int]] = []
+                    for scr in list(app.screens() or []):
+                        ag = scr.availableGeometry()
+                        screens_avails.append((int(ag.left()), int(ag.top()), int(ag.width()), int(ag.height())))
+                    cx, cy, cw, ch = clamp_window_rect((rx, ry, rw, rh), screens_avails, min_w=min_w, min_h=min_h)
+                    self.resize(cw, ch)
+                    self.move(cx, cy)
+                    return want_max
+            except Exception:
+                pass
+            return None
+
+        def _connect_screen_changed_signal(self) -> None:
+            try:
+                wh = self.windowHandle()
+                if wh is None or getattr(self, "_connected_window_handle", None) is wh:
+                    return
+                self._connected_window_handle = wh
+
+                def _on_screen_changed(_scr: Any) -> None:
+                    try:
+                        if not self._kiosk_locked:
+                            self._apply_win11_dwm_frame()
+                            self._apply_resolved_icon()
+                        if hasattr(self, "_view") and self._view is not None:
+                            self._view.update()
+                    except Exception:
+                        pass
+
+                wh.screenChanged.connect(_on_screen_changed)
+            except Exception:
+                pass
+
+        def moveEvent(self, event: Any) -> None:
+            super().moveEvent(event)
+            if not self._kiosk_locked:
+                self._schedule_save_unlocked_geometry()
+
         def closeEvent(self, event: Any) -> None:
             if (
                 self._kiosk_locked
@@ -3055,8 +3421,23 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             ) and not self._allow_exit:
                 event.ignore()
                 return
+            self._save_unlocked_geometry()
             _set_windows_awake_state(False)
+            for timer_attr in ("_mac_kiosk_timer", "_geom_save_timer"):
+                t = getattr(self, timer_attr, None)
+                if t is not None:
+                    try:
+                        t.stop()
+                    except Exception:
+                        pass
             self._curtains.set_active(False)
+            for pv in list(getattr(self, "_faculty_popups", []) or []):
+                try:
+                    pv.setPage(None)
+                    pv.close()
+                    pv.deleteLater()
+                except Exception:
+                    pass
             try:
                 self._view.loadFinished.disconnect(self._on_portal_load_finished)
             except Exception:
@@ -3065,12 +3446,50 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 self._view.titleChanged.disconnect(self._on_page_title_changed)
             except Exception:
                 pass
+            old_pages: List[Any] = []
+            for p_attr in ("_page", "_portal_page"):
+                p_obj = getattr(self, p_attr, None)
+                if p_obj is not None and p_obj not in old_pages:
+                    old_pages.append(p_obj)
             try:
                 self._view.setPage(None)
-                self._page.setParent(None)
-                self._page.deleteLater()
             except Exception:
                 pass
+            for chan_attr in ("_exam_channel", "_channel"):
+                ch_obj = getattr(self, chan_attr, None)
+                if ch_obj is not None:
+                    try:
+                        ch_obj.deregisterObject(self._native_bridge)
+                    except Exception:
+                        pass
+                    try:
+                        ch_obj.deleteLater()
+                    except Exception:
+                        pass
+            for p_obj in old_pages:
+                try:
+                    p_obj.setParent(None)
+                    p_obj.deleteLater()
+                except Exception:
+                    pass
+            try:
+                self._view.setParent(None)
+                self._view.deleteLater()
+            except Exception:
+                pass
+            try:
+                app.processEvents()
+            except Exception:
+                pass
+            for prof_attr in ("_exam_ephemeral_profile", "_portal_profile", "_profile"):
+                pr_obj = getattr(self, prof_attr, None)
+                if pr_obj is not None:
+                    try:
+                        pr_obj.setParent(None)
+                        pr_obj.deleteLater()
+                    except Exception:
+                        pass
+                    setattr(self, prof_attr, None)
             super().closeEvent(event)
 
     hook_bridge = AgentHookBridge()
@@ -3164,5 +3583,16 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 app.set_quit_guard(None)
             except Exception:
                 pass
+        if ipc_server is not None:
+            try:
+                ipc_server.close()
+                QLocalServer.removeServer(ipc_name)
+            except Exception:
+                pass
+        try:
+            curtains.set_active(False)
+            app.processEvents()
+        except Exception:
+            pass
         if bridge is not None:
             bridge.stop()

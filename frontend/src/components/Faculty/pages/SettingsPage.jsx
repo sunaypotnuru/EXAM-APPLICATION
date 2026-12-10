@@ -156,7 +156,7 @@ function Profile({ user, setUser, onLogout }) {
       </div>
       {editing ? (
         <form onSubmit={handleUpdate}>
-          <div style={{ display: 'grid', gridTemplateColumns: '130px 1fr', gap: 10 }}>
+          <div className="f-prefix-name-grid">
             <Field label="Title / Prefix">
               <select value={prefix} onChange={(e) => setPrefix(e.target.value)}>
                 {PREFIX_OPTIONS.map((p) => <option key={p || 'none'} value={p}>{p || 'None'}</option>)}
@@ -211,6 +211,7 @@ function Profile({ user, setUser, onLogout }) {
 function Security({ onLogout }) {
   const toast = useToast();
   const [f, setF] = useState({ current: '', next: '', confirm: '' });
+  const [pwVis, setPwVis] = useState({ current: false, next: false, confirm: false });
   const timerRef = useRef(null);
   useEffect(() => () => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -229,9 +230,37 @@ function Security({ onLogout }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <form className="f-card" onSubmit={submit} style={{ maxWidth: 520 }}>
         <div className="f-card-head"><h3>Change password</h3></div>
-        <Field label="Current password"><input type="password" autoComplete="current-password" required value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} /></Field>
-        <Field label="New password" hint="At least 8 characters. All your other sessions are signed out."><input type="password" autoComplete="new-password" required minLength={8} value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} /></Field>
-        <Field label="Confirm new password"><input type="password" autoComplete="new-password" required value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} /></Field>
+        {[
+          { key: 'current', label: 'Current password', autoComplete: 'current-password' },
+          { key: 'next', label: 'New password', autoComplete: 'new-password', minLength: 8, hint: 'At least 8 characters. All your other sessions are signed out.' },
+          { key: 'confirm', label: 'Confirm new password', autoComplete: 'new-password' },
+        ].map(({ key, label, autoComplete, minLength, hint }) => {
+          const shown = !!pwVis[key];
+          return (
+            <Field key={key} label={label} hint={hint}>
+              <div className="f-input-icon">
+                <KeyRound size={15} />
+                <input
+                  type={shown ? 'text' : 'password'}
+                  autoComplete={autoComplete}
+                  required
+                  minLength={minLength}
+                  value={f[key]}
+                  onChange={(e) => setF((prev) => ({ ...prev, [key]: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  onClick={() => setPwVis((v) => ({ ...v, [key]: !v[key] }))}
+                  className="f-pw-toggle"
+                  title={shown ? 'Hide password' : 'Show password'}
+                  aria-label={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+                >
+                  {shown ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </Field>
+          );
+        })}
         <button className="f-btn f-btn-primary">Update password</button>
       </form>
 
@@ -573,7 +602,7 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
           </Field>
 
           {/* Prefix + Name */}
-          <div style={{ display: 'grid', gridTemplateColumns: '130px 1fr', gap: 10 }}>
+          <div className="f-prefix-name-grid">
             <Field label="Prefix">
               <select value={prefix} onChange={(e) => setPrefix(e.target.value)}>
                 {PREFIX_OPTIONS.map((p) => <option key={p || 'none'} value={p}>{p || 'None'}</option>)}
@@ -867,7 +896,8 @@ function Access({ user, setUser }) {
           </div>
         </div>
         {(data?.users || []).length === 0 ? <Empty /> : (
-          <table className="f-table">
+          <div className="f-table-wrap">
+            <table className="f-table">
             <thead>
               <tr>
                 <th>Name</th>
@@ -926,14 +956,15 @@ function Access({ user, setUser }) {
                 </tr>
               );
             })}</tbody>
-          </table>
+            </table>
+          </div>
         )}
       </section>
       {admin ? (
         <form className="f-card" onSubmit={add}>
           <div className="f-card-head"><h3><Plus size={16} /> Grant access</h3></div>
           <Field label="Email address"><input type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="faculty@institution.edu" /></Field>
-          <div style={{ display: 'grid', gridTemplateColumns: '130px 1fr', gap: 10 }}>
+          <div className="f-prefix-name-grid">
             <Field label="Prefix">
               <select value={prefix} onChange={(e) => setPrefix(e.target.value)}>
                 {PREFIX_OPTIONS.map((p) => <option key={p || 'none'} value={p}>{p || 'None'}</option>)}
@@ -1310,7 +1341,7 @@ function AcademicStructureSection({ user, initialTab = 'cohorts' }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Sub-tabs */}
-      <div style={{ display: 'flex', gap: 8, borderBottom: '1px solid var(--border, #374151)', paddingBottom: 10 }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--border, #374151)', paddingBottom: 10 }}>
         <button
           className={`f-btn sm ${subTab === 'cohorts' ? 'f-btn-primary' : 'f-btn-ghost'}`}
           onClick={() => setSubTab('cohorts')}

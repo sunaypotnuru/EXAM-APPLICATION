@@ -12,7 +12,7 @@ const NAV = [
   ['audit', ScrollText, 'Audit Log'],
 ];
 
-export default function Sidebar({ page, go, user, connected, onLogout }) {
+export default function Sidebar({ page, go, user, connected, onLogout, mobileOpen = false, onCloseMobile }) {
   const { branding } = useBranding() || {};
   const { feed } = useLive();
   const [now, setNow] = useState(() => Date.now());
@@ -70,9 +70,15 @@ export default function Sidebar({ page, go, user, connected, onLogout }) {
   const fullName = user?.full_name || user?.email || 'Faculty';
   const initials = fullName.replace(/^(prof|dr|mr|ms|mrs)\.?\s+/i, '').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 
+  const navGo = (key) => {
+    if (key === 'anomalies') markAnomaliesSeen();
+    go(key);
+    if (typeof onCloseMobile === 'function') onCloseMobile();
+  };
+
   return (
-    <aside className="f-sidebar">
-      <div className="f-brand" onClick={() => go('slots')}>
+    <aside className={`f-sidebar${mobileOpen ? ' open' : ''}`}>
+      <div className="f-brand" onClick={() => navGo('slots')}>
         <ExamLogo size={38} showText={false} isLight={false} />
         <div>
           <b>{branding?.portal_title || "Online Examination System"}</b>
@@ -84,10 +90,7 @@ export default function Sidebar({ page, go, user, connected, onLogout }) {
           <button
             key={key}
             className={page === key || (!page && key === 'slots') ? 'on' : ''}
-            onClick={() => {
-              if (key === 'anomalies') markAnomaliesSeen();
-              go(key);
-            }}
+            onClick={() => navGo(key)}
           >
             <Icon size={18} /><span>{label}</span>
             {key === 'anomalies' && critical > 0 && <i className="f-nav-badge">{critical}</i>}
@@ -96,7 +99,7 @@ export default function Sidebar({ page, go, user, connected, onLogout }) {
       </nav>
       <div className="f-side-bottom">
         <div className={`f-live ${connected ? 'on' : ''}`}>{connected ? <Wifi size={13} /> : <WifiOff size={13} />} {connected ? 'Live feed connected' : 'Live feed reconnecting…'}</div>
-        <button className={`f-nav-settings ${page === 'settings' ? 'on' : ''}`} onClick={() => go('settings')}>
+        <button className={`f-nav-settings ${page === 'settings' ? 'on' : ''}`} onClick={() => navGo('settings')}>
           <Settings size={18} /><span>{user?.role === 'INVIGILATOR' ? 'Profile & Password' : 'Settings'}</span>
         </button>
         <div className="f-user">

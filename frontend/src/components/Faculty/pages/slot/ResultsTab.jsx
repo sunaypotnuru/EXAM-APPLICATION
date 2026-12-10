@@ -273,7 +273,7 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
                         </div>
                       ) : '—')}
                     </td>
-                    <td>{s ? <input className="f-input sm" value={m.remarks ?? (s.faculty_remarks || '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, remarks: e.target.value } })} /> : (s?.faculty_remarks || '—')}</td>
+                    <td>{s ? <input className="f-input sm" style={{ minWidth: 150 }} value={m.remarks ?? (s.faculty_remarks || '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, remarks: e.target.value } })} /> : (s?.faculty_remarks || '—')}</td>
                     <td className="mono f-sub" title={s?.hmac_signature}>{s?.hmac_signature ? `${s.hmac_signature.slice(0, 10)}…` : '—'}</td>
                     <td className="nowrap">
                       {s && (m.marks !== undefined || m.remarks !== undefined) && <button className="f-btn sm f-btn-primary" disabled={savingRoll === c.roll_number} onClick={() => saveMarks(c)}>{savingRoll === c.roll_number ? 'Saving…' : 'Save'}</button>}

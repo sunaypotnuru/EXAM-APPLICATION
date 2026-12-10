@@ -152,7 +152,7 @@ export default function DeleteSlotModal({ slot, onClose, onConfirmDelete, busy }
               We strongly recommend saving the complete archive for institutional audit trails, grade verification, and NAAC/ABET accreditation records.
             </p>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="f-grid2" style={{ gap: 12 }}>
               <div
                 style={{
                   border: downloadedZip ? '2px solid #10b981' : '1px solid #cbd5e1',

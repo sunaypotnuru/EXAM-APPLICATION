@@ -626,7 +626,7 @@ export default function StudentMCQView({
   return (
     <div className="mcq-view-container" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', background: mcqColors.bg, color: mcqColors.text, overflow: 'hidden' }}>
       {/* Top Navigation Bar */}
-      <header style={{
+      <header className="mcq-header" style={{
         height: 60,
         background: mcqColors.headerBg,
         borderBottom: `1px solid ${mcqColors.headerBorder}`,
@@ -636,13 +636,13 @@ export default function StudentMCQView({
         padding: '0 20px',
         flexShrink: 0
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+        <div className="mcq-header-left" style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0 }}>
           <ExamLogo size={32} showText={false} />
-          <div>
-            <div style={{ fontWeight: 700, fontSize: '.95rem', color: mcqColors.text }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: '.95rem', color: mcqColors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {state.slot?.exam_title || 'Objective MCQ Examination'}
             </div>
-            <div style={{ fontSize: '.75rem', color: mcqColors.muted }}>
+            <div style={{ fontSize: '.75rem', color: mcqColors.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {branding?.institution_name ? `${branding.institution_name} · ` : ''}Set {state.assigned_set?.replace('SET_', '')} · {state.slot?.exam_lab_id}
             </div>
           </div>
@@ -660,13 +660,14 @@ export default function StudentMCQView({
           color: mcqColors.timerColor,
           fontWeight: 700,
           fontSize: '1rem',
-          letterSpacing: '0.04em'
+          letterSpacing: '0.04em',
+          flexShrink: 0
         }}>
           <Clock size={16} />
           <span>{fmtTimer(remaining)}</span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div className="mcq-header-right" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span
             title={connected ? 'Live exam connection active' : 'Connection lost — attempting reconnect'}
             style={{
@@ -754,9 +755,9 @@ export default function StudentMCQView({
       </header>
 
       {/* Main Body: Optional Messages Drawer + Question Box + Right Question Palette */}
-      <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
+      <div className="mcq-body" style={{ display: 'flex', flex: 1, overflow: 'hidden', minWidth: 0 }}>
         {showMessages && (
-          <aside style={{
+          <aside className="mcq-messages" style={{
             width: 320,
             flexShrink: 0,
             borderRight: `1px solid ${mcqColors.border}`,
@@ -792,7 +793,7 @@ export default function StudentMCQView({
           </aside>
         )}
         {/* Left Side: Question Area */}
-        <main style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '24px 32px', overflowY: 'auto' }}>
+        <main className="mcq-main" style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '24px 32px', overflowY: 'auto', minWidth: 0 }}>
           {currentQ ? (
             <div style={{ maxWidth: 840, width: '100%', margin: '0 auto', display: 'flex', flexDirection: 'column', flex: 1 }}>
               {/* Section Navigation Tabs */}
@@ -964,7 +965,7 @@ export default function StudentMCQView({
               </div>
 
               {/* Question Bottom Action Bar */}
-              <div style={{
+              <div className="mcq-actions" style={{
                 marginTop: 'auto',
                 paddingTop: 16,
                 borderTop: `1px solid ${mcqColors.border}`,
@@ -1061,14 +1062,15 @@ export default function StudentMCQView({
         </main>
 
         {/* Right Side: TCS iON Style Question Palette */}
-        <aside style={{
+        <aside className="mcq-palette" style={{
           width: 320,
           background: mcqColors.paletteBg,
           borderLeft: `1px solid ${mcqColors.border}`,
           display: 'flex',
           flexDirection: 'column',
           padding: 18,
-          flexShrink: 0
+          flexShrink: 0,
+          overflowY: 'auto'
         }}>
           <div style={{ fontWeight: 700, fontSize: '.9rem', marginBottom: 10, color: mcqColors.text }}>
             Question Palette
@@ -1439,7 +1441,8 @@ export default function StudentMCQView({
           style={{
             position: 'fixed',
             bottom: 20,
-            right: 344,
+            right: 24,
+            maxWidth: 'calc(100vw - 48px)',
             zIndex: 8800,
             padding: '10px 14px',
             borderRadius: 8,

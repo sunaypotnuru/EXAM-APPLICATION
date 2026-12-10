@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Lock, Mail, ArrowRight, Eye, EyeOff } from 'lucide-react';
+import { AlertCircle, Lock, Mail, ArrowRight, Eye, EyeOff, Menu, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import ErrorBoundary from '../Common/ErrorBoundary';
 import { useBranding } from '../../hooks/useBranding';
@@ -218,7 +218,19 @@ function LiveAlerts() {
 function Shell({ user, setUser, onLogout }) {
   const [route, go] = useHashRoute();
   const live = useFacultySocket(true);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [page, ...rest] = route;
+
+  useEffect(() => {
+    if (!sidebarOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !document.querySelector('.f-modal-bg, .f-drawer-bg')) {
+        setSidebarOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidebarOpen]);
 
   // Faculty command center is permanently in Daylight White mode
   useEffect(() => {
@@ -280,8 +292,61 @@ function Shell({ user, setUser, onLogout }) {
     <LiveContext.Provider value={live}>
       <LiveAlerts />
       <div className="f-shell">
-        <Sidebar page={page} go={go} user={user} connected={live.connected} onLogout={onLogout} />
-        <main className="f-main"><ErrorBoundary>{content}</ErrorBoundary></main>
+        <div
+          className={`f-sidebar-backdrop${sidebarOpen ? ' open' : ''}`}
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+        <Sidebar
+          page={page}
+          go={go}
+          user={user}
+          connected={live.connected}
+          onLogout={onLogout}
+          mobileOpen={sidebarOpen}
+          onCloseMobile={() => setSidebarOpen(false)}
+        />
+        <main className="f-main">
+          <div className="f-topbar">
+            <div className="f-topbar-left">
+              <button
+                type="button"
+                className="f-menu-btn"
+                onClick={() => setSidebarOpen((v) => !v)}
+                aria-label="Toggle navigation menu"
+              >
+                <Menu size={16} /> Menu
+              </button>
+              <span className="f-sub" style={{ fontWeight: 700, color: '#475569' }}>
+                {user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : 'Faculty Command Center'}
+              </span>
+            </div>
+            <div className="f-topbar-right">
+              <span className={`f-conn-pill ${live.connected ? 'on' : ''}`}>
+                {live.connected ? <Wifi size={13} /> : <WifiOff size={13} />}
+                {live.connected ? 'Connected' : 'Reconnecting'}
+              </span>
+              <button
+                type="button"
+                className="f-btn sm f-btn-ghost"
+                onClick={() => {
+                  try {
+                    if (window.ExamProctorShell?.reload) window.ExamProctorShell.reload();
+                    else window.location.reload();
+                  } catch {
+                    window.location.reload();
+                  }
+                }}
+                title="Refresh view"
+              >
+                <RefreshCw size={13} /> Refresh
+              </button>
+            </div>
+          </div>
+          <div className="f-main-scroll">
+            <ErrorBoundary>{content}</ErrorBoundary>
+          </div>
+        </main>
       </div>
     </LiveContext.Provider>
   );

@@ -741,7 +741,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                   </span>
                 )}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="f-btn sm"
@@ -911,7 +911,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                       </span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className="f-btn sm"
@@ -989,7 +989,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               </div>
             )}
             {isOwner && (
-              <div className="f-grading-bar" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 12px', background: 'var(--d-panel-2, #f1f5f9)', borderTop: '1px solid var(--d-border, #e2e8f0)', color: 'var(--d-text, #0f172a)', fontSize: '.8rem', flexShrink: 0 }}>
+              <div className="f-grading-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, padding: '7px 12px', background: 'var(--d-panel-2, #f1f5f9)', borderTop: '1px solid var(--d-border, #e2e8f0)', color: 'var(--d-text, #0f172a)', fontSize: '.8rem', flexShrink: 0 }}>
                 <Award size={15} color="#0284c7" />
                 <span>Auto: <b style={{ color: '#0284c7' }}>{info?.submission?.score ?? (evalRes?.score ?? '—')}</b> / {info?.submission?.max_score ?? (evalRes?.max_score ?? '—')}</span>
                 <span style={{ color: '#64748b' }}>|</span>
@@ -1007,7 +1007,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                 <input
                   type="text"
                   className="f-input sm"
-                  style={{ flex: 1, background: '#ffffff', color: '#0f172a', borderColor: '#cbd5e1' }}
+                  style={{ flex: 1, minWidth: 160, background: '#ffffff', color: '#0f172a', borderColor: '#cbd5e1' }}
                   placeholder={info?.submission ? 'Viva / evaluation remarks...' : 'Candidate not submitted yet (use Force Submit or wait for completion)'}
                   value={remarks}
                   onChange={(e) => setRemarks(e.target.value)}
@@ -1133,7 +1133,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 14, alignItems: 'flex-start', marginTop: 10 }}>
+            <div className="f-grading-two-col" style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 14, alignItems: 'flex-start', marginTop: 10 }}>
               <label className="f-field">
                 <span>Faculty Marks</span>
                 <input

@@ -420,7 +420,7 @@ body.theme-contrast .ide-breadcrumbs .breadcrumb-item.active { color: #ffffff; }
 .ide-status-btn.viva:hover:not(:disabled) { background: rgba(245, 158, 11, 0.25); color: #fbbf24; }
 .term { display: flex; flex-direction: column; height: 100%; background: #f8fafc; border-top: 1px solid var(--d-border); }
 .term-head { height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; background: #f1f5f9; border-bottom: 1px solid var(--d-border); font-size: .72rem; font-weight: 700; color: #475569; letter-spacing: .04em; }
-.term-head > span { display: inline-flex; align-items: center; gap: 6px; } .term-head em { font-style: normal; color: #64748b; font-family: var(--font-mono); font-weight: 500; }
+.term-head > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .term-head em { font-style: normal; color: #64748b; font-family: var(--font-mono); font-weight: 500; }
 .term-body { flex: 1; padding: 6px 8px; min-height: 0; }
 .preview { display: flex; flex-direction: column; height: 100%; background: #fff; border-left: 1px solid var(--d-border); }
 .preview-head { height: 34px; display: flex; justify-content: space-between; align-items: center; padding: 0 10px; background: #f1f5f9; color: #0f172a; font-size: .74rem; font-weight: 700; }
@@ -2087,7 +2087,37 @@ body.theme-dark .stu-select {
   max-height: calc(100vh - 32px);
   overflow-y: auto;
 }
-@media (max-width: 720px) {
+.stu-conn-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  font-size: .74rem; font-weight: 700; border: 1px solid #fecaca; background: #fef2f2; color: #b91c1c;
+}
+.stu-conn-pill.on { border-color: #a7f3d0; background: #ecfdf5; color: #047857; }
+.stu-shell.dark .stu-conn-pill { background: rgba(127, 29, 29, 0.35); border-color: #7f1d1d; color: #fca5a5; }
+.stu-shell.dark .stu-conn-pill.on { background: rgba(6, 78, 59, 0.35); border-color: #065f46; color: #6ee7b7; }
+
+.stu-btn:focus-visible, .stu-pbtn:focus-visible, .stu-tabs button:focus-visible, .stu-snav button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+
+@media (max-width: 1180px) {
+  .ide-top { height: auto; min-height: 44px; flex-wrap: wrap; padding: 5px 10px; gap: 6px 10px; overflow-x: visible; }
+  .ide-top-right { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  .ide-status { height: auto; min-height: 32px; flex-wrap: wrap; padding: 4px 10px; gap: 6px 10px; }
+  .ide-status-left, .ide-status-center, .ide-status-right { flex-wrap: wrap; gap: 6px; }
+  .ide-status-right { margin-left: auto; }
+  .ide-side { max-width: min(550px, 38vw); }
+  .mcq-header { height: auto !important; min-height: 54px; padding: 8px 14px !important; flex-wrap: wrap; gap: 8px 12px; }
+  .mcq-header-right { flex-wrap: wrap; justify-content: flex-end; gap: 8px !important; }
+  .mcq-palette { width: 265px !important; padding: 14px !important; }
+  .mcq-messages { width: 260px !important; }
+  .mcq-main { padding: 18px 20px !important; }
+  .mcq-actions { flex-wrap: wrap; gap: 10px; }
+}
+
+@media (max-width: 920px) {
+  .mcq-palette { width: 235px !important; padding: 12px !important; }
+  .mcq-messages { position: fixed; left: 0; top: 0; bottom: 0; z-index: 650; width: min(300px, 85vw) !important; box-shadow: 12px 0 32px rgba(0, 0, 0, 0.35); }
+}
+
+@media (max-width: 900px) {
   .stu-shell { flex-direction: column; height: auto; min-height: 100%; overflow-y: auto; }
   .stu-sidebar { width: 100%; border-right: none; border-bottom: 1px solid #0f1f45; }
   .stu-snav { flex-direction: row; flex-wrap: wrap; }
@@ -2095,6 +2125,19 @@ body.theme-dark .stu-select {
   .stu-page { padding: 16px; }
   .stu-search-box { min-width: 0; width: 100%; }
   .stu-profile-grid { grid-template-columns: 1fr; }
+  .stu-pexam-grid { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .stu-grid4 { grid-template-columns: repeat(2, 1fr); }
+  .stu-rules { grid-template-columns: 1fr; }
+  .stu-agent { flex-wrap: wrap; }
+  .stu-btn { white-space: normal; text-align: center; }
+}
+
+@media (max-width: 480px) {
+  .stu-grid4 { grid-template-columns: 1fr; }
+  .stu-pexam-grid { grid-template-columns: 1fr; }
 }
 
 

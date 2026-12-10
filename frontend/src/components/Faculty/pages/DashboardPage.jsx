@@ -74,21 +74,23 @@ export default function DashboardPage({ go, user }) {
         <section className="f-card">
           <div className="f-card-head"><h3><CalendarClock size={17} /> Live exam slots</h3><button className="f-link" onClick={() => go('slots')}>All slots <ArrowRight size={14} /></button></div>
           {(d.live_slots || []).length === 0 ? <Empty text="No exam is live right now." /> : (
-            <table className="f-table">
-              <thead><tr><th>Subject / Exam</th><th>Faculty in charge</th><th>Writing</th><th>Submitted</th><th>Anomalies</th><th /></tr></thead>
-              <tbody>
-                {d.live_slots.map((s) => (
-                  <tr key={s.id} className="clickable" onClick={() => go('slots', s.id, 'monitor')}>
-                    <td><b>{s.subject_name}</b><div className="f-sub mono">{s.exam_lab_id}</div></td>
-                    <td>{s.faculty_in_charge}</td>
-                    <td>{s.active_candidates}/{s.total_candidates}</td>
-                    <td>{s.submitted_candidates}</td>
-                    <td className={Number(s.total_violations) ? 'warn' : ''}>{s.total_violations}</td>
-                    <td><StatusBadge status={s.status} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="f-table-wrap">
+              <table className="f-table">
+                <thead><tr><th>Subject / Exam</th><th>Faculty in charge</th><th>Writing</th><th>Submitted</th><th>Anomalies</th><th /></tr></thead>
+                <tbody>
+                  {d.live_slots.map((s) => (
+                    <tr key={s.id} className="clickable" onClick={() => go('slots', s.id, 'monitor')}>
+                      <td><b>{s.subject_name}</b><div className="f-sub mono">{s.exam_lab_id}</div></td>
+                      <td>{s.faculty_in_charge}</td>
+                      <td>{s.active_candidates}/{s.total_candidates}</td>
+                      <td>{s.submitted_candidates}</td>
+                      <td className={Number(s.total_violations) ? 'warn' : ''}>{s.total_violations}</td>
+                      <td><StatusBadge status={s.status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
         <section className="f-card">

@@ -176,9 +176,14 @@ try:
             return
         step["n"] += 1
         if step["n"] == 1:
+            results["initial_native_unlocked"] = not bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
+            results["initial_titlebar_hidden"] = not win._titlebar.isVisible()
+            results["initial_min_w_halfscreen"] = win.minimumWidth() <= 480
+            results["initial_view_visible"] = win._view.isVisible()
             win.set_kiosk_locked(True)
             results["locked"] = win.is_kiosk_locked()
             results["titlebar_hidden_when_locked"] = not win._titlebar.isVisible()
+            results["view_visible_when_locked"] = win._view.isVisible()
             win.request_minimize()
             results["not_minimized_when_locked"] = not win.isMinimized()
             win.close()
@@ -188,7 +193,10 @@ try:
             results["quit_blocked"] = not qev.isAccepted()
             win.set_kiosk_locked(False)
             results["unlocked"] = not win.is_kiosk_locked()
-            results["titlebar_restored"] = win._titlebar.isVisible()
+            results["native_chrome_restored"] = not bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
+            results["titlebar_stays_hidden_native"] = not win._titlebar.isVisible()
+            results["unlocked_min_w_halfscreen"] = win.minimumWidth() <= 480
+            results["view_visible_after_unlock"] = win._view.isVisible()
         elif step["n"] >= 2:
             t.stop()
             win._allow_exit = True
@@ -205,13 +213,21 @@ try:
         app_role="student",
     )
     assert rc == 0, f"rc={{rc}}"
+    assert results.get("initial_native_unlocked") is True
+    assert results.get("initial_titlebar_hidden") is True
+    assert results.get("initial_min_w_halfscreen") is True
+    assert results.get("initial_view_visible") is True
     assert results.get("locked") is True
     assert results.get("titlebar_hidden_when_locked") is True
+    assert results.get("view_visible_when_locked") is True
     assert results.get("not_minimized_when_locked") is True
     assert results.get("still_alive_after_close_when_locked") is True
     assert results.get("quit_blocked") is True
     assert results.get("unlocked") is True
-    assert results.get("titlebar_restored") is True
+    assert results.get("native_chrome_restored") is True
+    assert results.get("titlebar_stays_hidden_native") is True
+    assert results.get("unlocked_min_w_halfscreen") is True
+    assert results.get("view_visible_after_unlock") is True
 finally:
     wd.cancel()
     try:
@@ -256,7 +272,7 @@ def test_macos_style_mask_borderless_and_no_spaces_fullscreen():
     assert "self._mac_saved_style_mask & ~0xE" not in appkit_fn
 
     win_mode_fn = ws_src.split("def _apply_window_mode")[1].split("def _handle_exam_finished")[0]
-    else_part = win_mode_fn.split("\n            else:\n")[1]
+    else_part = win_mode_fn.split("\n                else:\n")[1]
     assert else_part.index("self.setWindowFlags(") < else_part.index("self._apply_macos_kiosk_appkit()")
 
     fs_req_fn = ws_src.split("def _on_fullscreen_requested")[1].split("def _on_page_title_changed")[0]

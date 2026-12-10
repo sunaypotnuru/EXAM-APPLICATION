@@ -373,7 +373,7 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
 
         {error && <div className="stu-alert"><ShieldAlert size={18} /><span>{error}</span></div>}
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 14 }}>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 14, flexWrap: 'wrap' }}>
           <button className="stu-btn stu-btn-ghost" onClick={onLogout} title="Sign out"><LogOut size={15} /></button>
           <span className="stu-muted" style={{ fontSize: '.75rem', display: 'flex', alignItems: 'center', gap: 6 }}>
             {connected ? <><Wifi size={14} color="#10b981" /> Connected to exam server</> : <><WifiOff size={14} color="#f87171" /> Connecting…</>}

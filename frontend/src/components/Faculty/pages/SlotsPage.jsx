@@ -180,7 +180,7 @@ export default function SlotsPage({ go, user }) {
                 <div className="f-slot-date">{s.status === 'LAUNCHED' ? `Launched ${fmtDateTime(s.launched_at)}` : s.status === 'COMPLETED' ? `Completed ${fmtDateTime(s.completed_at)}` : `Created ${fmtDateTime(s.created_at)}`}</div>
 
                 {/* Card Action Row */}
-                <div style={{ display: 'flex', gap: '8px', marginTop: '12px', borderTop: '1px solid var(--f-border)', paddingTop: '10px' }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px', borderTop: '1px solid var(--f-border)', paddingTop: '10px' }} onClick={(e) => e.stopPropagation()}>
                   <button
                     className="f-btn sm f-btn-primary"
                     style={{ flex: 1 }}

@@ -392,4 +392,270 @@ def test_nvidia_gpu_hardening_and_portal_safety(tmp_path, monkeypatch):
         assert "WEBGL_lose_context" in api_js
 
 
+def test_default_maximized_startup_and_password_eye_toggles():
+    """Verify unlocked desktop portals open maximized by default and all password change fields have Eye/EyeOff toggles."""
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    win_mode_fn = ws_src.split("def _apply_window_mode")[1].split("def _handle_exam_finished")[0]
+    else_part = win_mode_fn.split("\n                else:\n")[1]
+    assert "self.showMaximized()" in else_part
+    assert "self._titlebar.set_maximized(self.isMaximized())" in else_part
+    assert else_part.index("self._apply_macos_kiosk_appkit()") < else_part.index("self.showMaximized()")
+
+    fe = ROOT / "frontend" / "src"
+    if fe.is_dir():
+        stu_portal = (fe / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
+        assert "setPwVis" in stu_portal
+        assert "stu-portal-pw-toggle" in stu_portal
+        pw_change_block = stu_portal.split("Change Account Password")[1].split("Update Password")[0]
+        assert "pwVis[key]" in pw_change_block
+        assert "<EyeOff" in pw_change_block and "<Eye " in pw_change_block
+
+        fac_portal = (fe / "components" / "Faculty" / "FacultyBrowserPortal.jsx").read_text(encoding="utf-8")
+        assert "setPwVis" in fac_portal
+        fac_pw_block = fac_portal.split("onSubmit={handlePasswordChange}")[1].split("Update Faculty Password")[0]
+        assert "pwVis[key]" in fac_pw_block
+        assert "<EyeOff" in fac_pw_block and "<Eye " in fac_pw_block
+
+        settings_src = (fe / "components" / "Faculty" / "pages" / "SettingsPage.jsx").read_text(encoding="utf-8")
+        sec_block = settings_src.split("function Security")[1].split("function Preferences")[0]
+        assert "pwVis[key]" in sec_block
+        assert "f-pw-toggle" in sec_block
+        assert "<EyeOff" in sec_block and "<Eye " in sec_block
+
+
+def test_native_os_windowing_bounds_macos_space_guard_and_responsive_ui():
+    """Verify Option A native OS window frame, 480px min bounds, macOS Space exit guard, and half-screen CSS/JSX."""
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    win_mode_fn = ws_src.split("def _apply_window_mode")[1].split("def _handle_exam_finished")[0]
+    locked_part = win_mode_fn.split("\n                else:\n")[0]
+    else_part = win_mode_fn.split("\n                else:\n")[1]
+
+    # Option A: unlocked portals use native OS window chrome (no FramelessWindowHint) & half-screen-friendly min width <= 480
+    assert "FramelessWindowHint" not in else_part
+    assert "Qt.WindowType.WindowTitleHint" in else_part
+    assert "min(480, avail.width() - 40)" in else_part
+    assert "min_w, min_h = 480, 420" in else_part and "self.setMinimumSize(min_w, min_h)" in else_part
+    assert "self._titlebar.setVisible(False)" in else_part
+    assert "self._refresh_webengine_surface_and_focus()" in locked_part
+    assert "self._refresh_webengine_surface_and_focus()" in else_part
+
+    # macOS Space exit guard defers AppKit lock until Space exit completes & enables FullScreenPrimary in unlocked mode
+    assert "self._is_macos_in_fullscreen_space()" in locked_part
+    assert "self._pending_mac_space_kiosk = True" in locked_part
+    assert "self._finish_macos_kiosk_lock_after_space_exit" in ws_src
+    appkit_fn = ws_src.split("def _apply_macos_kiosk_appkit")[1].split("def _ensure_mac_kiosk_timer")[0]
+    assert "(saved_coll | (1 << 7)) & ~(1 << 9)" in appkit_fn
+    assert "| 0xF" in appkit_fn
+
+    # nativeEvent yields to native Windows Aero Snap when window is not frameless
+    native_fn = ws_src.split("def nativeEvent")[1].split("def _hex_to_colorref")[0]
+    assert "Qt.WindowType.FramelessWindowHint" in native_fn
+
+    # Stage 2 responsive half-screen UI + moved React status badges
+    fe = ROOT / "frontend" / "src"
+    if fe.is_dir():
+        fac_css = (fe / "styles" / "faculty.css").read_text(encoding="utf-8")
+        assert "@media (max-width: 900px)" in fac_css
+        assert "@media (max-width: 780px)" in fac_css
+        assert "@media (max-width: 660px)" in fac_css
+        assert ".f-topbar" in fac_css
+        assert ".f-menu-btn" in fac_css
+
+        stu_css = (fe / "styles" / "student.css").read_text(encoding="utf-8")
+        assert "@media (max-width: 900px)" in stu_css
+        assert "@media (max-width: 760px)" in stu_css
+        assert ".stu-conn-pill" in stu_css
+
+        fac_view = (fe / "components" / "Faculty" / "FacultyView.jsx").read_text(encoding="utf-8")
+        assert "f-topbar" in fac_view and "f-conn-pill" in fac_view
+        sim_src = (fe / "components" / "Faculty" / "pages" / "slot" / "SimilarityTab.jsx").read_text(encoding="utf-8")
+        assert "renderSideBySide: wideDiff" in sim_src
+        stu_portal = (fe / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
+        assert "stu-conn-pill" in stu_portal
+        fac_portal = (fe / "components" / "Faculty" / "FacultyBrowserPortal.jsx").read_text(encoding="utf-8")
+        assert "stu-conn-pill" in fac_portal
+
+
+def test_macos_space_guard_defers_kiosk_until_fullscreen_exits(tmp_path):
+    """Verify the async macOS Space-transition guard both via logic contract and optional live Qt runtime."""
+    import pytest
+    import subprocess
+
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    space_guard_fn = ws_src.split("def _finish_macos_kiosk_lock_after_space_exit")[1].split("def _refresh_webengine_surface_and_focus")[0]
+    assert "if sys.platform != \"darwin\" or not self._kiosk_locked:" in space_guard_fn
+    assert "self._pending_mac_space_kiosk = False" in space_guard_fn
+    assert "if self._is_macos_in_fullscreen_space() and attempt < 35:" in space_guard_fn
+    assert "QTimer.singleShot(80," in space_guard_fn
+    assert "self._apply_window_mode()" in space_guard_fn
+
+    change_fn = ws_src.split("def changeEvent")[1].split("def nativeEvent")[0]
+    assert 'getattr(self, "_pending_mac_space_kiosk", False)' in change_fn
+    assert "self._finish_macos_kiosk_lock_after_space_exit(0)" in change_fn
+
+    reassert_fn = ws_src.split("def _reassert_mac_kiosk_now")[1].split("def _ensure_mac_kiosk_timer")[0]
+    assert 'if getattr(self, "_pending_mac_space_kiosk", False):' in reassert_fn
+
+    try:
+        import PySide6.QtWebEngineWidgets  # noqa: F401
+    except Exception:
+        return
+
+    script = f"""
+import os, sys, threading, http.server, socketserver
+sys.path.insert(0, {repr(str(CLIENT_AGENT_DIR))})
+os.environ["EXAMPROCTOR_DEV_NO_DAEMON"] = "1"
+from PySide6.QtCore import QTimer
+import web_shell
+
+class _Ok(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<html><body>Portal</body></html>")
+    def log_message(self, *a):
+        pass
+
+class _Srv(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+srv = _Srv(("127.0.0.1", 0), _Ok)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+app, _ = web_shell._ensure_qapp("ExamProctor")
+
+# Simulate darwin runtime behavior on Windows/Linux CI so _apply_window_mode exercises the guard path
+orig_platform = sys.platform
+results = {{}}
+t = QTimer()
+state = {{"step": 0, "in_space": True, "exit_calls": 0}}
+
+def _tick():
+    wins = app.topLevelWidgets()
+    win = next((w for w in wins if hasattr(w, "set_kiosk_locked")), None)
+    if not win:
+        return
+    state["step"] += 1
+    if state["step"] == 1:
+        results["faculty_like_min_w"] = win.minimumWidth()
+        sys.platform = "darwin"
+        win._is_macos_in_fullscreen_space = lambda: state["in_space"]
+        def _fake_exit():
+            state["exit_calls"] += 1
+        win._exit_macos_native_fullscreen = _fake_exit
+        win._apply_macos_kiosk_appkit = lambda: None
+        win._sync_mac_notch_margin = lambda: None
+        win.set_kiosk_locked(True)
+        results["deferred_pending"] = bool(getattr(win, "_pending_mac_space_kiosk", False))
+        results["exit_called"] = state["exit_calls"]
+        results["not_frameless_while_animating"] = not bool(win.windowFlags() & win.windowFlags().FramelessWindowHint)
+        # Clear simulated macOS fullscreen Space on next cycle
+        state["in_space"] = False
+        win._finish_macos_kiosk_lock_after_space_exit(1)
+        results["cleared_after_exit"] = not bool(getattr(win, "_pending_mac_space_kiosk", False))
+        results["locked_after_exit"] = win.is_kiosk_locked()
+    elif state["step"] >= 2:
+        t.stop()
+        sys.platform = orig_platform
+        win._kiosk_locked = False
+        win._controls_locked = False
+        win._allow_exit = True
+        win.close()
+        app.quit()
+        QTimer.singleShot(100, lambda: app.exit(0))
+
+t.timeout.connect(_tick)
+t.start(150)
+QTimer.singleShot(8000, lambda: app.exit(0))
+web_shell.launch_kiosk_shell(f"http://127.0.0.1:{{srv.server_address[1]}}/", kiosk_locked=False, app_role="student")
+sys.platform = orig_platform
+try:
+    srv.shutdown()
+    srv.server_close()
+except Exception:
+    pass
+assert results.get("faculty_like_min_w", 9999) <= 480, results
+assert results.get("deferred_pending") is True, results
+assert results.get("exit_called") == 1, results
+assert results.get("not_frameless_while_animating") is True, results
+assert results.get("cleared_after_exit") is True, results
+assert results.get("locked_after_exit") is True, results
+sys.stdout.flush()
+os._exit(0)
+"""
+    env = dict(os.environ)
+    for var in ("QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH"):
+        env.pop(var, None)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, f"rc={proc.returncode}\nSTDOUT:{proc.stdout[-800:]}\nSTDERR:{proc.stderr[-800:]}"
+
+
+def test_window_geometry_clamping_persistence_shortcuts_and_clean_teardown():
+    """Verify QSettings geometry persistence, off-screen monitor clamping, shortcut pass-through, and clean teardown."""
+    # 1. Pure off-screen clamping when an external monitor is unplugged
+    clamped = web_shell.clamp_window_rect((2560, 140, 1100, 720), [(0, 0, 1920, 1040)], min_w=480, min_h=420)
+    assert clamped == (820, 140, 1100, 720)
+
+    # Oversized saved geometry clamps cleanly onto smaller laptop screen
+    clamped_small = web_shell.clamp_window_rect((100, 50, 1800, 1000), [(0, 0, 1280, 720)], min_w=480, min_h=420)
+    assert clamped_small == (0, 0, 1280, 720)
+
+    # Multi-monitor negative-origin left display preserves position on that connected screen
+    clamped_left = web_shell.clamp_window_rect((-1600, 40, 800, 600), [(-1920, 0, 1920, 1040), (0, 0, 1920, 1040)])
+    assert clamped_left == (-1600, 40, 800, 600)
+
+    # 2. Verify web_shell source contracts for persistence, shortcuts, icon/DPI, round-trip & teardown
+    ws_src = (CLIENT_AGENT_DIR / "web_shell.py").read_text(encoding="utf-8")
+    assert "SetProcessDpiAwarenessContext" in ws_src
+    assert "_resolve_app_icon" in ws_src
+    assert "_connect_screen_changed_signal" in ws_src
+    assert "QSettings(\"Universal Ai University\", log_app_name)" in ws_src
+    assert "_restore_unlocked_geometry" in ws_src and "_save_unlocked_geometry" in ws_src
+
+    # Unlocked -> Locked -> Unlocked clears both FramelessWindowHint & WindowStaysOnTopHint + resets _controls_locked
+    set_kiosk_fn = ws_src.split("def set_kiosk_locked")[1].split("def _apply_macos_kiosk_appkit")[0]
+    assert "self._controls_locked = False" in set_kiosk_fn
+    assert "self._save_unlocked_geometry()" in set_kiosk_fn
+
+    # Shortcuts stay disabled in unlocked mode and enabled only when locked / transitioning
+    sync_sc_fn = ws_src.split("def _sync_shortcut_guards")[1].split("def keyPressEvent")[0]
+    assert "trans_on = bool(self._kiosk_locked or self._controls_locked)" in sync_sc_fn
+    assert "exam_on = bool(self._kiosk_locked)" in sync_sc_fn
+
+    # macOS File/View/Window menu actions exist cleanly in unlocked mode and clear on lock
+    mb_fn = ws_src.split("def _sync_mac_menubar")[1].split("def set_kiosk_locked")[0]
+    assert "Close Window" in mb_fn and "Reload" in mb_fn and "Minimize" in mb_fn
+
+    # Clean teardown detaches pages BEFORE deleting profiles and shuts down popups, IPC, curtains & bridge
+    close_fn = ws_src.split("def closeEvent")[1].split("hook_bridge = AgentHookBridge")[0]
+    assert close_fn.index("self._view.setPage(None)") < close_fn.index("for prof_attr in")
+    assert "_faculty_popups" in close_fn
+    assert "self._curtains.set_active(False)" in close_fn
+    assert "ipc_server.close()" in ws_src
+
+    # High-DPI exam IDE & MCQ responsive rules present in student.css / StudentMCQView.jsx
+    fe = ROOT / "frontend" / "src"
+    if fe.is_dir():
+        stu_css = (fe / "styles" / "student.css").read_text(encoding="utf-8")
+        assert "@media (max-width: 1180px)" in stu_css
+        assert ".mcq-header" in stu_css and ".mcq-palette" in stu_css
+        fac_view = (fe / "components" / "Faculty" / "FacultyView.jsx").read_text(encoding="utf-8")
+        assert "Escape" in fac_view
+
+
+
+
+
 

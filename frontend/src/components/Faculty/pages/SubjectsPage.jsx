@@ -92,37 +92,39 @@ export default function SubjectsPage({ user, embedded = false }) {
           {rows.length === 0 ? (
             <Empty icon={BookMarked} text={q ? 'No matching subjects.' : 'No subjects yet.'} />
           ) : (
-            <table className="f-table">
-              <thead>
-                <tr>
-                  <th>Code</th>
-                  <th>Subject</th>
-                  <th>Department</th>
-                  <th style={{ textAlign: 'right' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((s) => (
-                  <tr key={s.id}>
-                    <td className="mono"><b>{s.subject_code}</b></td>
-                    <td>{s.subject_name}</td>
-                    <td>{s.department}</td>
-                    <td style={{ textAlign: 'right' }}>
-                      {editor && (
-                        <div style={{ display: 'inline-flex', gap: 4 }}>
-                          <button className="f-icon-btn" title="Edit subject" onClick={() => handleEdit(s)}>
-                            <Edit2 size={14} />
-                          </button>
-                          <button className="f-icon-btn danger" title="Delete subject" onClick={() => del(s)}>
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      )}
-                    </td>
+            <div className="f-table-wrap">
+              <table className="f-table">
+                <thead>
+                  <tr>
+                    <th>Code</th>
+                    <th>Subject</th>
+                    <th>Department</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {rows.map((s) => (
+                    <tr key={s.id}>
+                      <td className="mono"><b>{s.subject_code}</b></td>
+                      <td>{s.subject_name}</td>
+                      <td>{s.department}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        {editor && (
+                          <div style={{ display: 'inline-flex', gap: 4 }}>
+                            <button className="f-icon-btn" title="Edit subject" onClick={() => handleEdit(s)}>
+                              <Edit2 size={14} />
+                            </button>
+                            <button className="f-icon-btn danger" title="Delete subject" onClick={() => del(s)}>
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </section>
         {editor && (

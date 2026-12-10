@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle, ArrowRight, Calendar, CheckCircle, CheckCircle2, Clock,
   Download, Eye, EyeOff, FileText, KeyRound, LayoutDashboard, LogOut, MapPin,
-  Monitor, Moon, Radio, RefreshCw, Search, ShieldCheck, Sun, User, Users, X,
+  Monitor, Moon, Radio, RefreshCw, Search, ShieldCheck, Sun, User, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import { detectPlatform, facultyApi, syncDesktopChrome } from '../../services/api';
@@ -104,9 +104,21 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
   const [profileFeedback, setProfileFeedback] = useState({ type: '', text: '' });
 
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
-  const [showPw, setShowPw] = useState(false);
+  const [pwVis, setPwVis] = useState({ current: false, next: false, confirm: false });
   const [pwBusy, setPwBusy] = useState(false);
   const [pwFeedback, setPwFeedback] = useState({ type: '', text: '' });
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncOnline = () => setIsOnline(navigator.onLine !== false);
+    window.addEventListener('online', syncOnline);
+    window.addEventListener('offline', syncOnline);
+    return () => {
+      window.removeEventListener('online', syncOnline);
+      window.removeEventListener('offline', syncOnline);
+    };
+  }, []);
 
   const togglePortalTheme = () => {
     setPortalDark((prev) => {
@@ -403,7 +415,11 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                 {user?.designation || 'Faculty'} · {user?.department || 'Academic Department'} · {user?.email}
               </p>
             </div>
-            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className={`stu-conn-pill ${isOnline ? 'on' : ''}`}>
+                {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
+                {isOnline ? 'Connected' : 'Offline'}
+              </span>
               <button type="button" className="stu-pbtn ghost" onClick={loadData} disabled={loading}>
                 <RefreshCw size={15} /> Refresh
               </button>
@@ -616,7 +632,7 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                   </div>
                 )}
                 <form onSubmit={handleSaveProfile}>
-                  <div style={{ display: 'grid', gridTemplateColumns: '130px 1fr', gap: 10 }}>
+                  <div className="f-prefix-name-grid">
                     <label className="stu-portal-field">
                       <span>Prefix</span>
                       <select
@@ -693,55 +709,38 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                   </div>
                 )}
                 <form onSubmit={handlePasswordChange}>
-                  <label className="stu-portal-field">
-                    <span>Current Password</span>
-                    <div className="stu-portal-input-icon">
-                      <KeyRound size={15} />
-                      <input
-                        type={showPw ? 'text' : 'password'}
-                        value={pwForm.current}
-                        onChange={(e) => setPwForm((f) => ({ ...f, current: e.target.value }))}
-                        required
-                        autoComplete="current-password"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPw((v) => !v)}
-                        className="stu-portal-pw-toggle"
-                        aria-label={showPw ? 'Hide password' : 'Show password'}
-                      >
-                        {showPw ? <EyeOff size={15} /> : <Eye size={15} />}
-                      </button>
-                    </div>
-                  </label>
-                  <label className="stu-portal-field">
-                    <span>New Password</span>
-                    <div className="stu-portal-input-icon">
-                      <KeyRound size={15} />
-                      <input
-                        type={showPw ? 'text' : 'password'}
-                        value={pwForm.next}
-                        onChange={(e) => setPwForm((f) => ({ ...f, next: e.target.value }))}
-                        required
-                        minLength={8}
-                        autoComplete="new-password"
-                      />
-                    </div>
-                  </label>
-                  <label className="stu-portal-field">
-                    <span>Confirm New Password</span>
-                    <div className="stu-portal-input-icon">
-                      <KeyRound size={15} />
-                      <input
-                        type={showPw ? 'text' : 'password'}
-                        value={pwForm.confirm}
-                        onChange={(e) => setPwForm((f) => ({ ...f, confirm: e.target.value }))}
-                        required
-                        minLength={8}
-                        autoComplete="new-password"
-                      />
-                    </div>
-                  </label>
+                  {[
+                    { key: 'current', label: 'Current Password', autoComplete: 'current-password' },
+                    { key: 'next', label: 'New Password', autoComplete: 'new-password', minLength: 8 },
+                    { key: 'confirm', label: 'Confirm New Password', autoComplete: 'new-password', minLength: 8 },
+                  ].map(({ key, label, autoComplete, minLength }) => {
+                    const shown = !!pwVis[key];
+                    return (
+                      <label key={key} className="stu-portal-field">
+                        <span>{label}</span>
+                        <div className="stu-portal-input-icon">
+                          <KeyRound size={15} />
+                          <input
+                            type={shown ? 'text' : 'password'}
+                            value={pwForm[key]}
+                            onChange={(e) => setPwForm((f) => ({ ...f, [key]: e.target.value }))}
+                            required
+                            minLength={minLength}
+                            autoComplete={autoComplete}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPwVis((v) => ({ ...v, [key]: !v[key] }))}
+                            className="stu-portal-pw-toggle"
+                            title={shown ? 'Hide password' : 'Show password'}
+                            aria-label={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+                          >
+                            {shown ? <EyeOff size={15} /> : <Eye size={15} />}
+                          </button>
+                        </div>
+                      </label>
+                    );
+                  })}
                   <button type="submit" className="stu-pbtn primary" disabled={pwBusy}>
                     {pwBusy ? 'Updating Password…' : 'Update Faculty Password'}
                   </button>

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle, ArrowRight, Award, Calendar, Camera, CheckCircle, Clock,
   Download, Eye, EyeOff, FileText, Key, LayoutDashboard, Lock, LogOut,
-  Moon, Play, RefreshCw, Search, Shield, ShieldCheck, Sun, User, X,
+  Moon, Play, RefreshCw, Search, Shield, ShieldCheck, Sun, User, Wifi, WifiOff, X,
 } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
@@ -136,11 +136,24 @@ export default function StudentPortalDashboard() {
   const [permBusy, setPermBusy] = useState(false);
   const [launchPerms, setLaunchPerms] = useState(null);
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
+  const [pwVis, setPwVis] = useState({ current: false, next: false, confirm: false });
   const [pwBusy, setPwBusy] = useState(false);
   const [pwFeedback, setPwFeedback] = useState({ type: '', text: '' });
   const [picBusy, setPicBusy] = useState(false);
   const [picFeedback, setPicFeedback] = useState({ type: '', text: '' });
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
   const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncOnline = () => setIsOnline(navigator.onLine !== false);
+    window.addEventListener('online', syncOnline);
+    window.addEventListener('offline', syncOnline);
+    return () => {
+      window.removeEventListener('online', syncOnline);
+      window.removeEventListener('offline', syncOnline);
+    };
+  }, []);
 
   const togglePortalTheme = () => {
     setPortalDark((prev) => {
@@ -872,6 +885,10 @@ export default function StudentPortalDashboard() {
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className={`stu-conn-pill ${isOnline ? 'on' : ''}`}>
+                {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
+                {isOnline ? 'Connected' : 'Offline'}
+              </span>
               <button type="button" className="stu-pbtn ghost" onClick={loadExams} disabled={loading}>
                 <RefreshCw size={15} /> Refresh
               </button>
@@ -1282,27 +1299,39 @@ export default function StudentPortalDashboard() {
                     <AlertCircle size={16} /><span>{pwFeedback.text}</span>
                   </div>
                 )}
-                <label className="stu-portal-field">
-                  <span>Current Password</span>
-                  <div className="stu-portal-input-icon">
-                    <Key size={15} />
-                    <input type="password" required value={pwForm.current} onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })} placeholder="Enter current password" />
-                  </div>
-                </label>
-                <label className="stu-portal-field">
-                  <span>New Password (min 6 characters)</span>
-                  <div className="stu-portal-input-icon">
-                    <Lock size={15} />
-                    <input type="password" required minLength={6} value={pwForm.next} onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })} placeholder="Enter new password" />
-                  </div>
-                </label>
-                <label className="stu-portal-field">
-                  <span>Confirm New Password</span>
-                  <div className="stu-portal-input-icon">
-                    <Lock size={15} />
-                    <input type="password" required minLength={6} value={pwForm.confirm} onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })} placeholder="Re-enter new password" />
-                  </div>
-                </label>
+                {[
+                  { key: 'current', label: 'Current Password', icon: Key, placeholder: 'Enter current password', autoComplete: 'current-password' },
+                  { key: 'next', label: 'New Password (min 6 characters)', icon: Lock, placeholder: 'Enter new password', autoComplete: 'new-password', minLength: 6 },
+                  { key: 'confirm', label: 'Confirm New Password', icon: Lock, placeholder: 'Re-enter new password', autoComplete: 'new-password', minLength: 6 },
+                ].map(({ key, label, icon: IconComp, placeholder, autoComplete, minLength }) => {
+                  const shown = !!pwVis[key];
+                  return (
+                    <label key={key} className="stu-portal-field">
+                      <span>{label}</span>
+                      <div className="stu-portal-input-icon">
+                        <IconComp size={15} />
+                        <input
+                          type={shown ? 'text' : 'password'}
+                          required
+                          minLength={minLength}
+                          autoComplete={autoComplete}
+                          value={pwForm[key]}
+                          onChange={(e) => setPwForm((prev) => ({ ...prev, [key]: e.target.value }))}
+                          placeholder={placeholder}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPwVis((v) => ({ ...v, [key]: !v[key] }))}
+                          className="stu-portal-pw-toggle"
+                          title={shown ? 'Hide password' : 'Show password'}
+                          aria-label={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+                        >
+                          {shown ? <EyeOff size={16} /> : <Eye size={16} />}
+                        </button>
+                      </div>
+                    </label>
+                  );
+                })}
                 <button type="submit" className="stu-pbtn primary" disabled={pwBusy}>
                   {pwBusy ? 'Updating…' : 'Update Password'}
                 </button>
