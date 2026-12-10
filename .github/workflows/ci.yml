@@ -432,11 +432,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          foreach ($f in @("ExamProctor-x64.msi", "ExamProctorSetup-x64.exe", "ExamProctorFaculty-x64.msi", "ExamProctorFacultySetup-x64.exe", "SHA256SUMS.txt")) {
+          foreach ($f in @("ExamProctor-x64.msi", "ExamProctorSetup-x64.exe", "ExamProctorFaculty-x64.msi", "ExamProctorFacultySetup-x64.exe")) {
             $p = Join-Path "build\windows\out" $f
             if (-not (Test-Path $p) -or ((Get-Item $p).Length -eq 0)) {
               throw "Missing or empty Windows release output: $p"
             }
+          }
+          if (-not (Test-Path "release-assets\SHA256SUMS.txt") -or ((Get-Item "release-assets\SHA256SUMS.txt").Length -eq 0)) {
+            throw "Missing or empty Windows checksum manifest: release-assets\SHA256SUMS.txt"
           }
 
           # 1. Install Student ExamProctorSetup-x64.exe silently and verify binaries, service, registry, --self-check, --restore, and portal smoke run
@@ -453,12 +456,12 @@ jobs:
           if (-not (Test-Path $stuExe)) { throw "Missing installed $stuExe" }
           if (-not (Test-Path $svcExe)) { throw "Missing installed $svcExe" }
 
-          & $stuExe --self-check
-          if ($LASTEXITCODE -ne 0) { throw "ExamProctor.exe --self-check failed ($LASTEXITCODE)" }
-          & $svcExe --self-check
-          if ($LASTEXITCODE -ne 0) { throw "ExamProctorService.exe --self-check failed ($LASTEXITCODE)" }
-          & $stuExe --restore
-          if ($LASTEXITCODE -ne 0) { throw "ExamProctor.exe --restore failed ($LASTEXITCODE)" }
+          $rStuChk = Start-Process -FilePath $stuExe -ArgumentList @("--self-check") -Wait -PassThru
+          if ($rStuChk.ExitCode -ne 0) { throw "ExamProctor.exe --self-check failed ($($rStuChk.ExitCode))" }
+          $rSvcChk = Start-Process -FilePath $svcExe -ArgumentList @("--self-check") -Wait -PassThru
+          if ($rSvcChk.ExitCode -ne 0) { throw "ExamProctorService.exe --self-check failed ($($rSvcChk.ExitCode))" }
+          $rStuRest = Start-Process -FilePath $stuExe -ArgumentList @("--restore") -Wait -PassThru
+          if ($rStuRest.ExitCode -ne 0) { throw "ExamProctor.exe --restore failed ($($rStuRest.ExitCode))" }
 
           $svcStatus = (Get-Service -Name "ExamProctorService" -ErrorAction Stop).Status
           Write-Host "ExamProctorService status: $svcStatus"
@@ -466,11 +469,11 @@ jobs:
 
           $srvUrl = (Get-ItemProperty -Path "HKLM:\SOFTWARE\ExamProctor" -ErrorAction Stop).ServerUrl
           if ($srvUrl -ne "http://127.0.0.1:8473") { throw "Unexpected HKLM ServerUrl: $srvUrl" }
-          if (-not (Test-Path "HKLM:\SOFTWARE\Classes\examproctor") -and -not (Test-Path "Registry::HKEY_CLASSES_ROOT\examproctor")) {
+          if (-not (Test-Path "HKLM:\SOFTWARE\Classes\examproctor")) {
             throw "Missing examproctor:// protocol registration"
           }
 
-          # Offscreen smoke launch against local HTTP server
+          # Offscreen smoke launch against local HTTP server (Student)
           python -c '
           import http.server, os, subprocess, threading, time
           class H(http.server.BaseHTTPRequestHandler):
@@ -484,21 +487,18 @@ jobs:
           threading.Thread(target=srv.serve_forever, daemon=True).start()
           url = f"http://127.0.0.1:{srv.server_address[1]}"
           try:
-              for label, exe, flag in [
-                  ("Student", r"C:\Program Files\ExamProctor\ExamProctor.exe", "--portal"),
-              ]:
-                  env = dict(os.environ)
-                  env["QT_QPA_PLATFORM"] = "offscreen"
-                  env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
-                  p = subprocess.Popen([exe, flag, "--server", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                  time.sleep(5)
-                  rc = p.poll()
-                  if rc is not None:
-                      out, err = p.communicate(timeout=3)
-                      raise RuntimeError(f"{label} exited early rc={rc}\nOUT:{out[-1200:]}\nERR:{err[-1200:]}")
-                  p.terminate()
-                  p.wait(timeout=5)
-                  print(f"{label} Windows installed launch smoke test OK")
+              env = dict(os.environ)
+              env["QT_QPA_PLATFORM"] = "offscreen"
+              env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+              p = subprocess.Popen([r"C:\Program Files\ExamProctor\ExamProctor.exe", "--portal", "--server", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              time.sleep(5)
+              rc = p.poll()
+              if rc is not None:
+                  out, err = p.communicate(timeout=3)
+                  raise RuntimeError(f"Student exited early rc={rc}\nOUT:{out[-1200:]}\nERR:{err[-1200:]}")
+              p.terminate()
+              p.wait(timeout=5)
+              print("Student Windows installed launch smoke test OK")
           finally:
               srv.shutdown()
               srv.server_close()
@@ -512,7 +512,7 @@ jobs:
           }
           if (Test-Path $stuExe) { throw "$stuExe still present after silent uninstall" }
 
-          # 2. Install Faculty ExamProctorFacultySetup-x64.exe silently and verify --self-check + uninstall
+          # 2. Install Faculty ExamProctorFacultySetup-x64.exe silently and verify --self-check, launch smoke test, + uninstall
           $facSetup = (Resolve-Path "build\windows\out\ExamProctorFacultySetup-x64.exe").Path
           $facLog = (Join-Path (Resolve-Path "build\windows").Path "faculty_install.log")
           $pfInst = Start-Process -FilePath $facSetup -ArgumentList @("/install", "/quiet", "/norestart", "SERVER_URL=http://127.0.0.1:8473", "/log", $facLog) -Wait -PassThru
@@ -522,8 +522,39 @@ jobs:
           }
           $facExe = "C:\Program Files\ExamProctorFaculty\ExamProctorFaculty.exe"
           if (-not (Test-Path $facExe)) { throw "Missing installed $facExe" }
-          & $facExe --self-check
-          if ($LASTEXITCODE -ne 0) { throw "ExamProctorFaculty.exe --self-check failed ($LASTEXITCODE)" }
+          $rFacChk = Start-Process -FilePath $facExe -ArgumentList @("--self-check") -Wait -PassThru
+          if ($rFacChk.ExitCode -ne 0) { throw "ExamProctorFaculty.exe --self-check failed ($($rFacChk.ExitCode))" }
+
+          # Offscreen smoke launch against local HTTP server (Faculty)
+          python -c '
+          import http.server, os, subprocess, threading, time
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.end_headers()
+                  self.wfile.write(b"<html><body>OK</body></html>")
+              def log_message(self, *a): pass
+          srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+          url = f"http://127.0.0.1:{srv.server_address[1]}"
+          try:
+              env = dict(os.environ)
+              env["QT_QPA_PLATFORM"] = "offscreen"
+              env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+              p = subprocess.Popen([r"C:\Program Files\ExamProctorFaculty\ExamProctorFaculty.exe", "--faculty", "--server", url], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+              time.sleep(5)
+              rc = p.poll()
+              if rc is not None:
+                  out, err = p.communicate(timeout=3)
+                  raise RuntimeError(f"Faculty exited early rc={rc}\nOUT:{out[-1200:]}\nERR:{err[-1200:]}")
+              p.terminate()
+              p.wait(timeout=5)
+              print("Faculty Windows installed launch smoke test OK")
+          finally:
+              srv.shutdown()
+              srv.server_close()
+          '
 
           $facUnLog = (Join-Path (Resolve-Path "build\windows").Path "faculty_uninstall.log")
           $pfUninst = Start-Process -FilePath $facSetup -ArgumentList @("/uninstall", "/quiet", "/norestart", "/log", $facUnLog) -Wait -PassThru
@@ -532,6 +563,10 @@ jobs:
             throw "Faculty uninstaller failed with exit code $($pfUninst.ExitCode)"
           }
           if (Test-Path $facExe) { throw "$facExe still present after silent uninstall" }
+
+          # 3. Smoke-test standalone emergency Windows restore batch script
+          cmd.exe /c "scripts\ExamProctor_Restore_Windows.bat --no-elevate --nopause"
+          if ($LASTEXITCODE -ne 0) { throw "ExamProctor_Restore_Windows.bat failed ($LASTEXITCODE)" }
           Write-Host "Student & Faculty Windows installers installed, verified, smoke-tested, and uninstalled cleanly!"
 
       - name: Build macOS Nuitka + PKG/DMG Installers (Student & Faculty)
