@@ -1256,7 +1256,7 @@ def _probe_rustc_bin() -> Optional[str]:
                 cwd=str(td_path),
                 env=_sandbox_env(td_path),
                 capture_output=True,
-                timeout=15,
+                timeout=30,
             )
             return rustc if res.returncode == 0 and out.is_file() else None
     except Exception:

@@ -152,7 +152,7 @@ jobs:
       LOGIN_RATE_LIMIT: '1000'
       SUBMIT_GRACE_SECONDS: '1'
       STRESS_STUDENTS: '15'
-      COMPILE_TIMEOUT_SECONDS: '60'
+      COMPILE_TIMEOUT_SECONDS: '120'
 
     steps:
       - name: Checkout repository
@@ -207,7 +207,7 @@ jobs:
             --ignore=tests/test_client_agent_and_scripts.py \
             -q --tb=short --junitxml=test-results-${{ runner.os }}.xml
 
-      - name: Pre-warm Go build cache (Windows)
+      - name: Pre-warm compiler toolchains & Go build cache (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -222,6 +222,39 @@ jobs:
             go build -o $tmpExe $tmpGo
             Remove-Item -Force -ErrorAction SilentlyContinue $tmpGo, $tmpExe
             Write-Host "Warmed Go GOCACHE at $cacheDir"
+          }
+          if (Get-Command g++ -ErrorAction SilentlyContinue) {
+            $tmpCpp = Join-Path $env:TEMP "warmup_cpp.cpp"
+            $tmpCppExe = Join-Path $env:TEMP "warmup_cpp.exe"
+            "#include <iostream>`nint main(){ std::cout << 42 << std::endl; return 0; }" | Set-Content -Path $tmpCpp -Encoding utf8
+            & g++ -std=gnu++20 -D_GNU_SOURCE -D_USE_MATH_DEFINES -O1 -Wall -pipe -o $tmpCppExe $tmpCpp
+            if (Test-Path $tmpCppExe) { & $tmpCppExe | Out-Null }
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpCpp, $tmpCppExe
+            Write-Host "Warmed g++ C++20 toolchain"
+          }
+          if (Get-Command gcc -ErrorAction SilentlyContinue) {
+            $tmpC = Join-Path $env:TEMP "warmup_c.c"
+            $tmpCExe = Join-Path $env:TEMP "warmup_c.exe"
+            "#include <stdio.h>`nint main(){ printf(`"ok\n`"); return 0; }" | Set-Content -Path $tmpC -Encoding utf8
+            & gcc -O1 -Wall -pipe -o $tmpCExe $tmpC
+            if (Test-Path $tmpCExe) { & $tmpCExe | Out-Null }
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpC, $tmpCExe
+            Write-Host "Warmed gcc C toolchain"
+          }
+          foreach ($gitBash in @("C:\Program Files\Git\bin\bash.exe", "C:\Program Files\Git\usr\bin\bash.exe")) {
+            if (Test-Path $gitBash) {
+              & $gitBash -c "n=14; echo `$((n*3))" | Out-Null
+              Write-Host "Warmed $gitBash"
+              break
+            }
+          }
+          if (Get-Command rustc -ErrorAction SilentlyContinue) {
+            $tmpRs = Join-Path $env:TEMP "warmup_rs.rs"
+            $tmpRsExe = Join-Path $env:TEMP "warmup_rs.exe"
+            "fn main(){}" | Set-Content -Path $tmpRs -Encoding utf8
+            & rustc -C opt-level=0 -C debuginfo=0 --edition 2021 -o $tmpRsExe $tmpRs 2>$null
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpRs, $tmpRsExe
+            Write-Host "Warmed rustc toolchain"
           }
 
       - name: Run comprehensive pytest suite (Windows)
