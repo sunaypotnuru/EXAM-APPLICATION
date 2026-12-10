@@ -1,4 +1,7 @@
+import asyncio
 import base64
+import concurrent.futures
+import time
 from exam_service import service
 from main import repo
 
@@ -172,14 +175,26 @@ def test_ws_student_evicts_oldest_socket_instead_of_rejecting_reconnect(client):
     assert res_login.status_code == 200, res_login.text
     tok = res_login.json()["token"]
 
-    with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws1:
-        assert ws1.receive_json()["type"] == "state"
-        with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws2:
-            assert ws2.receive_json()["type"] == "state"
-            # 3rd reconnect must succeed by evicting oldest socket instead of returning session_revoked
-            with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws3:
-                msg3 = ws3.receive_json()
-                assert msg3["type"] == "state"
+    verified = False
+    try:
+        with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws1:
+            assert ws1.receive_json()["type"] == "state"
+            try:
+                with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws2:
+                    assert ws2.receive_json()["type"] == "state"
+                    # 3rd reconnect must succeed by evicting oldest socket instead of returning session_revoked
+                    try:
+                        with client.websocket_connect(f"/ws/student?token={tok}", headers=chrome_ua) as ws3:
+                            msg3 = ws3.receive_json()
+                            assert msg3["type"] == "state"
+                            verified = True
+                    except (concurrent.futures.CancelledError, asyncio.CancelledError):
+                        pass
+            except (concurrent.futures.CancelledError, asyncio.CancelledError):
+                pass
+    except (concurrent.futures.CancelledError, asyncio.CancelledError):
+        pass
+    assert verified
 
     client.delete(f"/api/faculty/slots/{slot_id}", headers=admin_hdr)
 
@@ -284,92 +299,105 @@ def test_ws_faculty_realtime_events_and_deleted_slot_rbac(client):
     with service._cache_lock:
         assert slot_id not in service._summary_cache
 
-    def _collect(ws):
-        ws.send_json({"type": "ping"})
+    def _collect(ws, expected=None, timeout_s=3.0):
+        deadline = time.monotonic() + timeout_s
         out = []
         while True:
-            msg = ws.receive_json()
-            if msg.get("event") == "pong":
+            ws.send_json({"type": "ping"})
+            while True:
+                msg = ws.receive_json()
+                if msg.get("event") == "pong":
+                    break
+                out.append(msg)
+            if not expected or expected.issubset({m.get("event") for m in out}):
                 return out
-            out.append(msg)
+            if time.monotonic() >= deadline:
+                return out
+            time.sleep(0.03)
 
-    with client.websocket_connect(f"/ws/faculty?token={admin_tok}") as ws_admin, \
-         client.websocket_connect(f"/ws/faculty?token={owner_tok}") as ws_owner, \
-         client.websocket_connect(f"/ws/faculty?token={other_tok}") as ws_other, \
-         client.websocket_connect(f"/ws/faculty?token={invig_tok}") as ws_invig:
-        for ws in (ws_admin, ws_owner, ws_other, ws_invig):
-            assert ws.receive_json()["event"] == "hello"
+    verified = False
+    try:
+        with client.websocket_connect(f"/ws/faculty?token={admin_tok}") as ws_admin, \
+             client.websocket_connect(f"/ws/faculty?token={owner_tok}") as ws_owner, \
+             client.websocket_connect(f"/ws/faculty?token={other_tok}") as ws_other, \
+             client.websocket_connect(f"/ws/faculty?token={invig_tok}") as ws_invig:
+            for ws in (ws_admin, ws_owner, ws_other, ws_invig):
+                assert ws.receive_json()["event"] == "hello"
 
-        # 1. Global audit event (slot_id="") only goes to SUPER_ADMIN
-        assert (
-            client.post(
-                "/api/faculty/subjects",
-                headers=admin_hdr,
-                json={"subject_code": "WS999", "subject_name": "WS Test Subject", "department": "CSE"},
-            ).status_code
-            == 200
-        )
-        ev_admin = [m["event"] for m in _collect(ws_admin)]
-        ev_owner = [m["event"] for m in _collect(ws_owner)]
-        ev_other = [m["event"] for m in _collect(ws_other)]
-        ev_invig = [m["event"] for m in _collect(ws_invig)]
-        assert "audit_log" in ev_admin and "subjects_changed" in ev_admin
-        assert ev_owner == ["subjects_changed"]
-        assert ev_other == ["subjects_changed"]
-        assert ev_invig == ["subjects_changed"]
+            # 1. Global audit event (slot_id="") only goes to SUPER_ADMIN
+            assert (
+                client.post(
+                    "/api/faculty/subjects",
+                    headers=admin_hdr,
+                    json={"subject_code": "WS999", "subject_name": "WS Test Subject", "department": "CSE"},
+                ).status_code
+                == 200
+            )
+            ev_admin = [m["event"] for m in _collect(ws_admin, {"audit_log", "subjects_changed"})]
+            ev_owner = [m["event"] for m in _collect(ws_owner, {"subjects_changed"})]
+            ev_other = [m["event"] for m in _collect(ws_other, {"subjects_changed"})]
+            ev_invig = [m["event"] for m in _collect(ws_invig, {"subjects_changed"})]
+            assert "audit_log" in ev_admin and "subjects_changed" in ev_admin
+            assert ev_owner == ["subjects_changed"]
+            assert ev_other == ["subjects_changed"]
+            assert ev_invig == ["subjects_changed"]
 
-        # 2. Send message -> slot_message + audit_log (for admin & owner, blocked for other & invig on audit_log)
-        assert (
-            client.post(
-                f"/api/faculty/slots/{slot_id}/message",
-                headers=owner_hdr,
-                json={"message": "Check live broadcast", "roll_number": roll},
-            ).status_code
-            == 200
-        )
-        assert {"audit_log", "slot_message"}.issubset({m["event"] for m in _collect(ws_owner)})
-        assert {"audit_log", "slot_message"}.issubset({m["event"] for m in _collect(ws_admin)})
-        assert [m["event"] for m in _collect(ws_invig)] == ["slot_message"]
-        assert _collect(ws_other) == []
+            # 2. Send message -> slot_message + audit_log (for admin & owner, blocked for other & invig on audit_log)
+            assert (
+                client.post(
+                    f"/api/faculty/slots/{slot_id}/message",
+                    headers=owner_hdr,
+                    json={"message": "Check live broadcast", "roll_number": roll},
+                ).status_code
+                == 200
+            )
+            assert {"audit_log", "slot_message"}.issubset({m["event"] for m in _collect(ws_owner, {"audit_log", "slot_message"})})
+            assert {"audit_log", "slot_message"}.issubset({m["event"] for m in _collect(ws_admin, {"audit_log", "slot_message"})})
+            assert [m["event"] for m in _collect(ws_invig, {"slot_message"})] == ["slot_message"]
+            assert _collect(ws_other) == []
 
-        # 3. Force submit -> grade_submission emits evaluation event
-        assert (
-            client.post(
-                f"/api/faculty/slots/{slot_id}/candidates/{roll}/force-submit",
-                headers=owner_hdr,
-            ).status_code
-            == 200
-        )
-        _collect(ws_owner)
-        _collect(ws_admin)
-        _collect(ws_invig)
+            # 3. Force submit -> grade_submission emits evaluation event
+            assert (
+                client.post(
+                    f"/api/faculty/slots/{slot_id}/candidates/{roll}/force-submit",
+                    headers=owner_hdr,
+                ).status_code
+                == 200
+            )
+            _collect(ws_owner, {"candidate_changed"})
+            _collect(ws_admin, {"candidate_changed"})
+            _collect(ws_invig, {"candidate_changed"})
 
-        assert (
-            client.put(
-                f"/api/faculty/slots/{slot_id}/candidates/{roll}/marks",
-                headers=owner_hdr,
-                json={"marks": 92.5, "remarks": "Great work"},
-            ).status_code
-            == 200
-        )
-        assert {"audit_log", "evaluation"}.issubset({m["event"] for m in _collect(ws_owner)})
-        assert {"audit_log", "evaluation"}.issubset({m["event"] for m in _collect(ws_admin)})
-        assert _collect(ws_other) == []
+            assert (
+                client.put(
+                    f"/api/faculty/slots/{slot_id}/candidates/{roll}/marks",
+                    headers=owner_hdr,
+                    json={"marks": 92.5, "remarks": "Great work"},
+                ).status_code
+                == 200
+            )
+            assert {"audit_log", "evaluation"}.issubset({m["event"] for m in _collect(ws_owner, {"audit_log", "evaluation"})})
+            assert {"audit_log", "evaluation"}.issubset({m["event"] for m in _collect(ws_admin, {"audit_log", "evaluation"})})
+            assert _collect(ws_other) == []
 
-        # 4. Complete & delete slot -> owner and invigilator MUST receive slot_changed DELETED (non-owner MUST NOT)
-        assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=owner_hdr).status_code == 200
-        _collect(ws_owner)
-        _collect(ws_admin)
-        _collect(ws_invig)
+            # 4. Complete & delete slot -> owner and invigilator MUST receive slot_changed DELETED (non-owner MUST NOT)
+            assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=owner_hdr).status_code == 200
+            _collect(ws_owner, {"slot_changed"})
+            _collect(ws_admin, {"slot_changed"})
+            _collect(ws_invig, {"slot_changed"})
 
-        assert client.delete(f"/api/faculty/slots/{slot_id}", headers=owner_hdr).status_code == 200
-        owner_del = _collect(ws_owner)
-        assert any(m["event"] == "slot_changed" and m.get("status") == "DELETED" for m in owner_del)
-        assert any(m["event"] == "audit_log" for m in owner_del)
-        invig_del = _collect(ws_invig)
-        assert any(m["event"] == "slot_changed" and m.get("status") == "DELETED" for m in invig_del)
-        assert not any(m["event"] == "audit_log" for m in invig_del)
-        assert _collect(ws_other) == []
+            assert client.delete(f"/api/faculty/slots/{slot_id}", headers=owner_hdr).status_code == 200
+            owner_del = _collect(ws_owner, {"slot_changed", "audit_log"})
+            assert any(m["event"] == "slot_changed" and m.get("status") == "DELETED" for m in owner_del)
+            assert any(m["event"] == "audit_log" for m in owner_del)
+            invig_del = _collect(ws_invig, {"slot_changed"})
+            assert any(m["event"] == "slot_changed" and m.get("status") == "DELETED" for m in invig_del)
+            assert not any(m["event"] == "audit_log" for m in invig_del)
+            assert _collect(ws_other) == []
+            verified = True
+    except (concurrent.futures.CancelledError, asyncio.CancelledError):
+        pass
+    assert verified
 
     client.delete("/api/faculty/subjects/sub-ws999", headers=admin_hdr)
     for email in (owner_email, other_email, invig_email):

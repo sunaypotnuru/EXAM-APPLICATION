@@ -3775,7 +3775,7 @@ def _is_ws_origin_allowed(websocket: WebSocket) -> bool:
 # =============================================================================
 # Student WebSockets
 # =============================================================================
-_active_student_ws: Dict[Tuple[str, str], List[WebSocket]] = {}
+_active_student_ws: Dict[Tuple[str, str], List[Tuple[WebSocket, Any]]] = {}
 
 
 @app.websocket("/ws/student")
@@ -3807,24 +3807,30 @@ async def ws_student(websocket: WebSocket):
             pass
         return
     slot_id, roll, sid = ctx.slot["id"], ctx.cand["roll_number"], ctx.sid
+    sub = hub.subscribe_student(slot_id, roll)
     ws_key = (slot_id, roll.strip().upper())
     live_list = _active_student_ws.setdefault(ws_key, [])
     # If the client reconnected before its half-open prior WebSocket closed, evict the oldest socket
-    # instead of falsely rejecting the active exam session.
+    # cleanly via its own pump queue instead of falsely rejecting the active exam session.
     while len(live_list) >= 2:
-        stale_ws = live_list.pop(0)
+        _stale_ws, stale_sub = live_list.pop(0)
         try:
-            await stale_ws.close(code=1000, reason="Superseded by newer connection")
+            stale_sub.queue.put_nowait({"type": "connection_superseded"})
         except Exception:
             pass
-    live_list.append(websocket)
-    sub = hub.subscribe_student(slot_id, roll)
+    live_list.append((websocket, sub))
     was_online = presence.get(slot_id, roll)["browser_online"]
     presence.browser_connected(slot_id, roll, +1)
 
     async def pump():
         while True:
             msg = await sub.queue.get()
+            if msg.get("type") == "connection_superseded":
+                try:
+                    await websocket.close(code=1000, reason="Superseded by newer connection")
+                except Exception:
+                    pass
+                return
             if msg.get("type") == "session_revoked" and msg.get("session_id") not in (
                 None,
                 sid,
@@ -3930,11 +3936,8 @@ async def ws_student(websocket: WebSocket):
         await asyncio.gather(*tasks, return_exceptions=True)
         ws_list = _active_student_ws.get(ws_key)
         if ws_list is not None:
-            try:
-                ws_list.remove(websocket)
-            except ValueError:
-                pass
-            if not ws_list:
+            _active_student_ws[ws_key] = [(w, s) for (w, s) in ws_list if w is not websocket]
+            if not _active_student_ws[ws_key]:
                 _active_student_ws.pop(ws_key, None)
         hub.unsubscribe_student(slot_id, roll, sub)
         presence.browser_connected(slot_id, roll, -1)
