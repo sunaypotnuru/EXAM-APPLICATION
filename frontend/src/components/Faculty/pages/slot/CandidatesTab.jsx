@@ -99,6 +99,10 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
   const refresh = useThrottled(reload, 600);
 
   useLiveEvent((m) => {
+    if (m.event === 'directory_changed') {
+      refresh();
+      return;
+    }
     if (m.event === 'slot_changed' && m.status === 'DELETED') return;
     if (m.slot_id !== slot.id) return;
     if (m.event === 'telemetry' && m.telemetry) {
@@ -450,9 +454,25 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
                 <div className="f-set-col-head"><SetBadge set={code} /> <b>{code.replace('_', ' ')}</b><span>{inSet.length}</span></div>
                 {inSet.map((c) => (
                   <div key={c.roll_number} className="f-set-item">
-                    <div>
-                      <b className="mono">{c.roll_number}</b>
-                      <div className="f-sub">{c.full_name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      {c.profile_pic_b64 ? (
+                        <img
+                          src={c.profile_pic_b64}
+                          alt={c.full_name}
+                          style={{ width: 24, height: 24, borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <span style={{
+                          width: 24, height: 24, borderRadius: '50%', background: '#e0f2fe', color: '#0369a1',
+                          fontWeight: 750, fontSize: '.68rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                        }}>
+                          {(c.full_name || c.roll_number || 'S').slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+                      <div style={{ minWidth: 0 }}>
+                        <b className="mono">{c.roll_number}</b>
+                        <div className="f-sub" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.full_name}</div>
+                      </div>
                     </div>
                     {isOwner && c.status === 'REGISTERED' && !locked ? (
                       <select value={c.assigned_set} onChange={(e) => reassign(c, e.target.value)}>
@@ -485,7 +505,25 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
               {cands.map((c) => (
                 <tr key={c.roll_number}>
                   <td className="mono"><b>{c.roll_number}</b></td>
-                  <td>{c.full_name}</td>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {c.profile_pic_b64 ? (
+                        <img
+                          src={c.profile_pic_b64}
+                          alt={c.full_name}
+                          style={{ width: 24, height: 24, borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <span style={{
+                          width: 24, height: 24, borderRadius: '50%', background: '#e0f2fe', color: '#0369a1',
+                          fontWeight: 750, fontSize: '.68rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                        }}>
+                          {(c.full_name || c.roll_number || 'S').slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+                      <span>{c.full_name}</span>
+                    </div>
+                  </td>
                   <td className="mono" style={{ fontSize: '.82rem', color: c.last_ip ? 'inherit' : 'var(--l-muted)' }}>{c.last_ip || '—'}</td>
                   <td>
                     {isOwner && c.status === 'REGISTERED' && !locked ? (

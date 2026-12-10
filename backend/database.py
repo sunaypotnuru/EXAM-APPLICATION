@@ -1509,6 +1509,7 @@ class SQLiteBackend:
                 ("last_login_at", "TEXT"),
                 ("designation", "TEXT DEFAULT 'Assistant Professor'"),
                 ("password_changed_at", "TEXT"),
+                ("profile_pic_b64", "TEXT DEFAULT ''"),
                 ("updated_at", "TEXT"),
             ])
 

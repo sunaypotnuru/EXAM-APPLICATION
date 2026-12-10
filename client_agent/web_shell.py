@@ -3298,8 +3298,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         self.setMinimumSize(min_w, min_h)
                         self.resize(1320, 840)
                     restored_max = self._restore_unlocked_geometry(min_w, min_h)
-                    want_maximized = True if restored_max is None else bool(restored_max)
-                    if sys.platform != "darwin" or not self.isFullScreen():
+                    is_startup = not getattr(self, "_initial_window_shown", False)
+                    self._initial_window_shown = True
+                    # Always open full-screen/maximized on launch instead of a stale snapped left/right rect
+                    want_maximized = True if (is_startup or restored_max is None) else bool(restored_max)
+                    if not want_maximized and (sys.platform != "darwin" or not self.isFullScreen()):
                         self.showNormal()
                     self.show()
                     self._apply_resolved_icon()
@@ -3308,6 +3311,22 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._apply_macos_kiosk_appkit()
                     if want_maximized:
                         self.showMaximized()
+                        if not os.environ.get("PYTEST_CURRENT_TEST"):
+                            def _assert_startup_max() -> None:
+                                try:
+                                    if not self._kiosk_locked and self.isVisible() and not self.isMinimized():
+                                        if not self.isMaximized():
+                                            self.showMaximized()
+                                        if sys.platform == "darwin":
+                                            cur_scr = self.screen() or app.primaryScreen()
+                                            if cur_scr is not None:
+                                                ag = cur_scr.availableGeometry()
+                                                if self.width() < ag.width() - 40 or self.height() < ag.height() - 40:
+                                                    self.setGeometry(ag)
+                                except Exception:
+                                    pass
+                            QTimer.singleShot(0, _assert_startup_max)
+                            QTimer.singleShot(150, _assert_startup_max)
                     if hasattr(self, "_titlebar"):
                         self._titlebar.set_maximized(self.isMaximized())
                     self._sync_container_border()

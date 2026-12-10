@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   User, KeyRound, ShieldCheck, ShieldX, Users, Server, Bell, FileCheck2, LogOut, Plus, Trash2, CheckCircle2,
   XCircle, Palette, Upload, RotateCcw, GraduationCap, Activity, Cpu, HardDrive, BookMarked, Zap, Briefcase, Building2,
-  Pencil, Eye, EyeOff
+  Pencil, Eye, EyeOff, Camera
 } from 'lucide-react';
 import { Empty, Field, Toggle, FacultyConfirmModal } from '../common';
 import { executeWithConfirm } from '../confirmHelper';
-import { useAsync, useToast } from '../facultyUtils';
+import { useAsync, useToast, useThrottled } from '../facultyUtils';
 import { facultyApi } from '../../../services/api';
+import { useLiveEvent } from '../../../hooks/useFacultySocket';
+import { compressImageToDataUrl } from '../../../utils/imageUpload';
 import { backdropDismissHandlers } from '../../../utils/backdropDismiss';
 import ExamLogo from '../../Common/ExamLogo';
 import { useBranding } from '../../../hooks/useBranding';
@@ -116,6 +118,66 @@ function Profile({ user, setUser, onLogout }) {
     department: user?.department || 'Computer Science & AI',
   });
   const [busy, setBusy] = useState(false);
+  const [picBusy, setPicBusy] = useState(false);
+  const avatarInputRef = useRef(null);
+
+  const initials = ((user?.full_name || user?.email || 'F')
+    .replace(/^(prof|dr|assoc\.?\s*prof|asst\.?\s*prof|mr|ms|mrs)\.?\s+/i, '')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((x) => x[0])
+    .join('') || 'F').toUpperCase();
+
+  const handleToggleEdit = () => {
+    if (!editing) {
+      const latestParsed = parseNamePrefix(user?.full_name || '');
+      setPrefix(user?.title_prefix ?? latestParsed.prefix);
+      setForm({
+        full_name: latestParsed.clean,
+        designation: user?.designation || 'Assistant Professor',
+        department: user?.department || 'Computer Science & AI',
+      });
+    }
+    setEditing((v) => !v);
+  };
+
+  const handlePhotoSelected = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setPicBusy(true);
+    try {
+      const b64 = await compressImageToDataUrl(f, 256);
+      const res = await facultyApi.updateProfile({ profile_pic_b64: b64 });
+      if (setUser && res?.user) {
+        setUser((prev) => ({ ...(prev || {}), ...res.user }));
+      } else if (setUser) {
+        setUser((prev) => (prev ? { ...prev, profile_pic_b64: b64 } : prev));
+      }
+      toast('Profile photo updated', 'success');
+    } catch (err) {
+      toast(err?.message || 'Could not upload profile photo', 'error');
+    } finally {
+      setPicBusy(false);
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
+    }
+  };
+
+  const handlePhotoRemoved = async () => {
+    setPicBusy(true);
+    try {
+      const res = await facultyApi.updateProfile({ profile_pic_b64: '' });
+      if (setUser && res?.user) {
+        setUser((prev) => ({ ...(prev || {}), ...res.user, profile_pic_b64: '' }));
+      } else if (setUser) {
+        setUser((prev) => (prev ? { ...prev, profile_pic_b64: '' } : prev));
+      }
+      toast('Profile photo removed', 'info');
+    } catch (err) {
+      toast(err?.message || 'Failed removing photo', 'error');
+    } finally {
+      setPicBusy(false);
+    }
+  };
 
   const handleUpdate = async (e) => {
     e.preventDefault();
@@ -128,12 +190,13 @@ function Profile({ user, setUser, onLogout }) {
       payload.department = form.department;
     }
     try {
-      await facultyApi.updateProfile(payload);
+      const res = await facultyApi.updateProfile(payload);
       toast('Profile updated successfully', 'success');
       setEditing(false);
       if (setUser) {
         setUser((prev) => (prev ? {
           ...prev,
+          ...(res?.user || {}),
           full_name: combinedName,
           title_prefix: prefix,
           ...(isSuperAdmin ? { designation: form.designation, department: form.department } : {}),
@@ -147,12 +210,44 @@ function Profile({ user, setUser, onLogout }) {
   };
 
   return (
-    <section className="f-card" style={{ maxWidth: 640 }}>
+    <section className="f-card" style={{ maxWidth: 640, marginInline: 'auto' }}>
       <div className="f-card-head">
         <h3>Your profile</h3>
-        <button className="f-btn sm f-btn-ghost" onClick={() => setEditing(!editing)}>
+        <button className="f-btn sm f-btn-ghost" onClick={handleToggleEdit}>
           {editing ? 'Cancel' : 'Edit Profile'}
         </button>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16, flexWrap: 'wrap', padding: '12px 14px', borderRadius: 12, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+        {user?.profile_pic_b64 ? (
+          <img
+            src={user.profile_pic_b64}
+            alt={user?.full_name || 'Faculty'}
+            style={{ width: 64, height: 64, borderRadius: '50%', objectFit: 'cover', border: '2px solid #cbd5e1', flexShrink: 0 }}
+          />
+        ) : (
+          <div style={{
+            width: 64, height: 64, borderRadius: '50%',
+            background: 'linear-gradient(135deg, #2563eb, #059669)', color: '#fff',
+            fontWeight: 800, fontSize: '1.2rem', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+          }}>
+            {initials}
+          </div>
+        )}
+        <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+          <div style={{ fontWeight: 750, fontSize: '1rem', color: '#0f172a' }}>{user?.full_name || 'Faculty'}</div>
+          <div style={{ fontSize: '.82rem', color: '#64748b', overflowWrap: 'anywhere' }}>{user?.email}</div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <input ref={avatarInputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handlePhotoSelected} />
+            <button type="button" className="f-btn sm" disabled={picBusy} onClick={() => avatarInputRef.current?.click()}>
+              <Camera size={13} /> {picBusy ? 'Saving…' : user?.profile_pic_b64 ? 'Change Photo' : 'Upload Photo'}
+            </button>
+            {user?.profile_pic_b64 && (
+              <button type="button" className="f-btn sm" disabled={picBusy} onClick={handlePhotoRemoved}>
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
       </div>
       {editing ? (
         <form onSubmit={handleUpdate}>
@@ -197,10 +292,11 @@ function Profile({ user, setUser, onLogout }) {
         </form>
       ) : (
         <div className="f-kv-grid">
-          <div><span>Name</span><b>{user?.full_name || '—'}</b></div><div><span>Email</span><b>{user?.email || '—'}</b></div>
+          <div><span>Name</span><b>{user?.full_name || '—'}</b></div>
           <div><span>Designation</span><b>{user?.designation || 'Faculty'}</b></div>
           <div><span>Department</span><b>{user?.department || '—'}</b></div>
           <div><span>Role</span><b>{(user?.role || 'FACULTY').replace('_', ' ')}</b></div>
+          <div className="wide"><span>Email</span><b>{user?.email || '—'}</b></div>
         </div>
       )}
       <button className="f-btn f-btn-ghost-danger" style={{ marginTop: 16 }} onClick={onLogout}><LogOut size={15} /> Sign out of this device</button>
@@ -227,8 +323,8 @@ function Security({ onLogout }) {
     } catch (ex) { toast(ex.message, 'error'); }
   };
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <form className="f-card" onSubmit={submit} style={{ maxWidth: 520 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 520, marginInline: 'auto' }}>
+      <form className="f-card" onSubmit={submit}>
         <div className="f-card-head"><h3>Change password</h3></div>
         {[
           { key: 'current', label: 'Current password', autoComplete: 'current-password' },
@@ -264,7 +360,7 @@ function Security({ onLogout }) {
         <button className="f-btn f-btn-primary">Update password</button>
       </form>
 
-      <div className="f-card" style={{ maxWidth: 520 }}>
+      <div className="f-card">
         <div className="f-card-head"><h3>Confirmation & Prompt Preferences</h3></div>
         <p className="f-muted" style={{ fontSize: '.84rem', margin: '0 0 14px' }}>
           If you previously selected "Don't show this confirmation again" on deletion dialogs (students, candidates, subjects), you can reset all prompts to appear again.
@@ -477,7 +573,7 @@ function Notifications() {
   const get = () => { try { return localStorage.getItem('uai_alert_sound') !== 'off'; } catch { return true; } };
   const [sound, setSound] = useState(get);
   return (
-    <section className="f-card" style={{ maxWidth: 620 }}>
+    <section className="f-card" style={{ maxWidth: 620, marginInline: 'auto' }}>
       <div className="f-card-head"><h3>Real-time alerts</h3></div>
       <p className="f-muted" style={{ marginBottom: 12 }}>Proctoring anomalies pop up in real time on every page of the portal.</p>
       <Toggle checked={sound} onChange={(v) => { setSound(v); try { localStorage.setItem('uai_alert_sound', v ? 'on' : 'off'); } catch { /* ignore */ } }} label="Play a gentle beep for anomalies" hint="Emits a brief audio chime on the invigilator computer so you are notified immediately." />
@@ -803,9 +899,16 @@ function ResetPasswordModal({ targetUser, onClose, onSaved }) {
 
 function Access({ user, setUser }) {
   const toast = useToast();
-  const { data, setData } = useAsync(() => facultyApi.users(), []);
+  const { data, setData, reload } = useAsync(() => facultyApi.users(), []);
+  const refreshUsers = useThrottled(reload, 400);
   const [designations, setDesignations] = useState(getStoredDesignations);
   const [departments, setDepartments] = useState(getStoredDepartments);
+
+  useLiveEvent((m) => {
+    if (m.event === 'faculty_users_changed' || m.event === 'faculty_profile_changed') {
+      refreshUsers();
+    }
+  }, [refreshUsers]);
 
   useEffect(() => {
     facultyApi.designations?.().then((r) => {
@@ -913,7 +1016,21 @@ function Access({ user, setUser }) {
               return (
                 <tr key={u.email}>
                   <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      {u.profile_pic_b64 ? (
+                        <img
+                          src={u.profile_pic_b64}
+                          alt={u.full_name}
+                          style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
+                        />
+                      ) : (
+                        <span style={{
+                          width: 26, height: 26, borderRadius: '50%', background: '#eff6ff', color: '#1d4ed8',
+                          fontWeight: 750, fontSize: '.7rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                        }}>
+                          {(u.full_name || u.email || 'F').slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
                       <b>{u.full_name}</b>
                       {isCurrentUser && (
                         <span style={{ fontSize: '.7rem', background: '#dbeafe', color: '#1e40af', padding: '1px 6px', borderRadius: 10, fontWeight: 700 }}>
@@ -1047,7 +1164,7 @@ function Verify() {
   const [res, setRes] = useState(null);
   const pick = async (e) => { const f = e.target.files?.[0]; if (!f) return; try { setRes(await facultyApi.verifyEvidence(f)); } catch (ex) { toast(ex.message, 'error'); } e.target.value = ''; };
   return (
-    <section className="f-card" style={{ maxWidth: 720 }}>
+    <section className="f-card" style={{ maxWidth: 720, marginInline: 'auto' }}>
       <div className="f-card-head"><h3>Verify a sealed answer script</h3></div>
       <p className="f-muted">Upload a <code>final_exam_submission_*.py</code> evidence container to check its HMAC-SHA256 seal. Any edit to the file — even one character — fails verification.</p>
       <button className="f-btn f-btn-primary" style={{ marginTop: 12 }} onClick={() => ref.current?.click()}><FileCheck2 size={15} /> Choose evidence file</button>
@@ -1610,9 +1727,58 @@ function AcademicStructureSection({ user, initialTab = 'cohorts' }) {
 }
 
 function System() {
-  const { data, reload, loading } = useAsync(() => facultyApi.system(), []);
+  const [sysState, setSysState] = useState({ data: null, fetchedAt: 0, loading: true });
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const reload = useCallback(() => {
+    let active = true;
+    facultyApi.system()
+      .then((res) => {
+        if (!active || !res) return;
+        const ts = Date.now();
+        setSysState({ data: res, fetchedAt: ts, loading: false });
+        setNowMs(ts);
+      })
+      .catch(() => {
+        if (active) setSysState((prev) => ({ ...prev, loading: false }));
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const cancelInit = reload();
+    const pollIv = setInterval(() => {
+      facultyApi.system()
+        .then((res) => {
+          if (!res) return;
+          const ts = Date.now();
+          setSysState({ data: res, fetchedAt: ts, loading: false });
+          setNowMs(ts);
+        })
+        .catch(() => {});
+    }, 10000);
+    const tickIv = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => {
+      if (cancelInit) cancelInit();
+      clearInterval(pollIv);
+      clearInterval(tickIv);
+    };
+  }, [reload]);
+
+  const { data, fetchedAt, loading } = sysState;
   if (loading && !data) return <div className="f-center-pad"><div className="spinner" /></div>;
   if (!data) return null;
+
+  const liveUptimeSecs = Math.max(
+    0,
+    Math.floor(Number(data.uptime_seconds || 0) + (fetchedAt ? Math.max(0, (nowMs - fetchedAt) / 1000) : 0))
+  );
+  const upH = Math.floor(liveUptimeSecs / 3600);
+  const upM = Math.floor((liveUptimeSecs % 3600) / 60);
+  const upS = liveUptimeSecs % 60;
+  const activeLangCount = (data.languages || []).filter((l) => l.available).length;
 
   const m = data.metrics || {};
   const mem = m.memory || {};
@@ -1733,14 +1899,19 @@ function System() {
         <section className="f-card">
           <div className="f-card-head">
             <h3>Platform & Database Health</h3>
-            <button className="f-btn sm" onClick={reload}>Refresh Metrics</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: '.72rem', fontWeight: 700, color: '#059669', background: '#ecfdf5', border: '1px solid #a7f3d0', padding: '2px 8px', borderRadius: 999 }}>
+                Live (10s)
+              </span>
+              <button className="f-btn sm" onClick={reload}>Refresh Metrics</button>
+            </div>
           </div>
           <div className="f-kv-grid">
             <div><span>Server Version</span><b>{data.version || '1.0.0'}</b></div>
             <div><span>Active Backend</span><b>{data.database === 'supabase' ? 'Supabase (cloud PostgreSQL)' : 'Local SQLite (offline mode)'}</b></div>
             <div><span>DB Health</span><b><span style={{ color: data.database_status === 'HEALTHY' ? '#10b981' : '#f59e0b' }}>{data.database_status || 'HEALTHY'}</span> ({data.db_latency_ms != null ? `${data.db_latency_ms} ms` : '< 1 ms'})</b></div>
             <div><span>Sandbox Isolation</span><b>{data.sandbox?.privilege_drop ? 'per-student UID + rlimits (POSIX)' : 'Isolated workspace directories + rlimits'}</b></div>
-            <div><span>System Uptime</span><b>{Math.floor((data.uptime_seconds || 0) / 3600)}h {Math.floor(((data.uptime_seconds || 0) % 3600) / 60)}m</b></div>
+            <div><span>System Uptime</span><b className="mono">{upH}h {String(upM).padStart(2, '0')}m {String(upS).padStart(2, '0')}s</b></div>
             <div><span>Candidate Workstations Online</span><b>{data.candidates_online ?? 0} active</b></div>
           </div>
           <div className="f-section-title">SQL Laboratory Engines</div>
@@ -1754,11 +1925,19 @@ function System() {
         </section>
 
         <section className="f-card">
-          <div className="f-card-head"><h3>Language Toolchains</h3></div>
+          <div className="f-card-head">
+            <h3>Language Toolchains</h3>
+            <span className="f-sub">{activeLangCount} / {(data.languages || []).length} ready</span>
+          </div>
           {(data.languages || []).map((l) => (
             <div key={l.id} className="f-health">
               {l.available ? <CheckCircle2 size={16} color="#059669" /> : <XCircle size={16} color="#dc2626" />}
               <b>{l.label}</b>
+              {l.mode === 'preview' && (
+                <span style={{ fontSize: '.68rem', fontWeight: 700, padding: '1px 6px', borderRadius: 999, background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe' }}>
+                  Preview
+                </span>
+              )}
               <span className="f-sub mono">{(l.extensions || []).join(' ')}</span>
             </div>
           ))}

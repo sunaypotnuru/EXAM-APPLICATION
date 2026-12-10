@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, ArrowRight, Calendar, CheckCircle, CheckCircle2, Clock,
+  AlertCircle, ArrowRight, Calendar, Camera, CheckCircle, CheckCircle2, Clock,
   Download, Eye, EyeOff, FileText, KeyRound, LayoutDashboard, LogOut, MapPin,
   Monitor, Moon, Radio, RefreshCw, Search, ShieldCheck, Sun, User, Users, Wifi, WifiOff, X,
 } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import { detectPlatform, facultyApi, syncDesktopChrome } from '../../services/api';
 import { backdropDismissHandlers } from '../../utils/backdropDismiss';
+import { compressImageToDataUrl } from '../../utils/imageUpload';
 import '../../styles/student.css';
 
 const PREFIX_OPTIONS = ['', 'Dr.', 'Prof.', 'Assoc. Prof.', 'Asst. Prof.', 'Mr.', 'Ms.', 'Mrs.'];
@@ -49,6 +50,22 @@ function FacultyAvatar({ user, size = 38 }) {
     .slice(0, 2)
     .map((x) => x[0])
     .join('') || 'F').toUpperCase();
+  if (user?.profile_pic_b64) {
+    return (
+      <img
+        src={user.profile_pic_b64}
+        alt={fullName}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: '50%',
+          objectFit: 'cover',
+          border: '2px solid rgba(56, 189, 248, 0.55)',
+          flexShrink: 0,
+        }}
+      />
+    );
+  }
   return (
     <div
       style={{
@@ -100,8 +117,23 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
     designation: user?.designation || 'Assistant Professor',
     department: user?.department || 'Computer Science & AI',
   });
+
+  const openPage = useCallback((nextPage) => {
+    if (nextPage === 'profile') {
+      const p = parseNamePrefix(user?.full_name || '');
+      setPrefix(user?.title_prefix ?? p.prefix);
+      setProfileForm({
+        full_name: p.clean,
+        designation: user?.designation || 'Assistant Professor',
+        department: user?.department || 'Computer Science & AI',
+      });
+    }
+    setPage(nextPage);
+  }, [user?.full_name, user?.title_prefix, user?.designation, user?.department]);
   const [profileBusy, setProfileBusy] = useState(false);
+  const [picBusy, setPicBusy] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState({ type: '', text: '' });
+  const picInputRef = useRef(null);
 
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
   const [pwVis, setPwVis] = useState({ current: false, next: false, confirm: false });
@@ -195,8 +227,32 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
         if (active && r?.departments?.length) setDepartments(r.departments);
       }).catch(() => {});
     }
-    return () => { active = false; };
-  }, [isSuperAdmin]);
+    const silentSync = () => {
+      if (!active) return;
+      Promise.all([facultyApi.me(), facultyApi.dashboard(), facultyApi.slots()])
+        .then(([meRes, dashRes, slotsRes]) => {
+          if (!active) return;
+          if (meRes && setUser) setUser((prev) => ({ ...(prev || {}), ...meRes }));
+          if (dashRes) setDashboard(dashRes);
+          if (Array.isArray(slotsRes?.slots)) setSlots(slotsRes.slots);
+        })
+        .catch(() => {});
+    };
+    const onFocusOrVis = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        silentSync();
+      }
+    };
+    const iv = setInterval(silentSync, 20000);
+    window.addEventListener('focus', onFocusOrVis);
+    document.addEventListener('visibilitychange', onFocusOrVis);
+    return () => {
+      active = false;
+      clearInterval(iv);
+      window.removeEventListener('focus', onFocusOrVis);
+      document.removeEventListener('visibilitychange', onFocusOrVis);
+    };
+  }, [isSuperAdmin, setUser]);
 
   const groupedSlots = useMemo(() => {
     const live = [];
@@ -254,10 +310,11 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
     }
     setProfileBusy(true);
     try {
-      await facultyApi.updateProfile(payload);
+      const res = await facultyApi.updateProfile(payload);
       if (setUser) {
         setUser((prev) => (prev ? {
           ...prev,
+          ...(res?.user || {}),
           full_name: combinedName,
           title_prefix: prefix,
           ...(isSuperAdmin ? { designation: profileForm.designation, department: profileForm.department } : {}),
@@ -268,6 +325,42 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
       setProfileFeedback({ type: 'error', text: ex?.message || 'Failed to update profile.' });
     } finally {
       setProfileBusy(false);
+    }
+  };
+
+  const handlePhotoSelected = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setProfileFeedback({ type: '', text: '' });
+    setPicBusy(true);
+    try {
+      const b64 = await compressImageToDataUrl(file, 256);
+      const res = await facultyApi.updateProfile({ profile_pic_b64: b64 });
+      if (setUser) {
+        setUser((prev) => (prev ? { ...prev, ...(res?.user || {}), profile_pic_b64: res?.user?.profile_pic_b64 || b64 } : prev));
+      }
+      setProfileFeedback({ type: 'success', text: 'Profile photo saved and synced.' });
+    } catch (err) {
+      setProfileFeedback({ type: 'error', text: err?.message || 'Could not upload profile photo.' });
+    } finally {
+      setPicBusy(false);
+      if (picInputRef.current) picInputRef.current.value = '';
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    setProfileFeedback({ type: '', text: '' });
+    setPicBusy(true);
+    try {
+      const res = await facultyApi.updateProfile({ profile_pic_b64: '' });
+      if (setUser) {
+        setUser((prev) => (prev ? { ...prev, ...(res?.user || {}), profile_pic_b64: '' } : prev));
+      }
+      setProfileFeedback({ type: 'success', text: 'Profile photo removed.' });
+    } catch (err) {
+      setProfileFeedback({ type: 'error', text: err?.message || 'Failed removing profile photo.' });
+    } finally {
+      setPicBusy(false);
     }
   };
 
@@ -372,7 +465,7 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                 key={n.id}
                 type="button"
                 className={page === n.id ? 'on' : ''}
-                onClick={() => setPage(n.id)}
+                onClick={() => openPage(n.id)}
               >
                 <Icon size={17} />
                 <span>{n.label}</span>
@@ -388,13 +481,21 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
             <span>{portalDark ? 'Daylight Theme' : 'Midnight Theme'}</span>
           </button>
 
-          <div className="stu-suser">
+          <div
+            className="stu-suser"
+            role="button"
+            tabIndex={0}
+            title="View Profile & Settings"
+            style={{ cursor: 'pointer' }}
+            onClick={() => openPage('profile')}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPage('profile'); } }}
+          >
             <FacultyAvatar user={user} size={36} />
             <div style={{ minWidth: 0, flex: 1 }}>
               <b>{user?.full_name || 'Faculty'}</b>
               <span>{user?.role || 'FACULTY'}</span>
             </div>
-            <button type="button" className="stu-icon-btn dark" title="Sign out" onClick={onLogout}>
+            <button type="button" className="stu-icon-btn dark" title="Sign out" onClick={(e) => { e.stopPropagation(); onLogout(); }}>
               <LogOut size={16} />
             </button>
           </div>
@@ -404,7 +505,7 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
       <main className="stu-main">
         <div className="stu-page">
           <div className="stu-page-head">
-            <div>
+            <div style={{ minWidth: 0, flex: '1 1 320px', overflowWrap: 'anywhere' }}>
               <h1>
                 {page === 'download' && 'Download ExamProctor Faculty Desktop'}
                 {page === 'overview' && `Welcome back, ${user?.full_name || 'Faculty'}`}
@@ -416,6 +517,15 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
               </p>
             </div>
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`stu-profile-pill${page === 'profile' ? ' on' : ''}`}
+                onClick={() => openPage('profile')}
+                title="Open Profile & Account Security"
+              >
+                <FacultyAvatar user={user} size={24} />
+                <span>{user?.full_name || 'Profile'}</span>
+              </button>
               <span className={`stu-conn-pill ${isOnline ? 'on' : ''}`}>
                 {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
                 {isOnline ? 'Connected' : 'Offline'}
@@ -619,10 +729,21 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
                 <h3 style={{ marginTop: 0 }}>Faculty Profile</h3>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
                   <FacultyAvatar user={user} size={64} />
-                  <div>
+                  <div style={{ minWidth: 0, flex: '1 1 200px', overflowWrap: 'anywhere' }}>
                     <div style={{ fontWeight: 800, fontSize: '1.05rem' }}>{user?.full_name}</div>
-                    <div className="stu-portal-muted" style={{ fontSize: '.84rem' }}>
+                    <div className="stu-portal-muted" style={{ fontSize: '.84rem', marginTop: 2 }}>
                       {(user?.role || 'FACULTY').replace('_', ' ')} · {user?.email}
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                      <input ref={picInputRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handlePhotoSelected} />
+                      <button type="button" className="stu-pbtn sm primary" disabled={picBusy} onClick={() => picInputRef.current?.click()}>
+                        <Camera size={14} /> {picBusy ? 'Saving…' : user?.profile_pic_b64 ? 'Change Photo' : 'Upload Photo'}
+                      </button>
+                      {user?.profile_pic_b64 && (
+                        <button type="button" className="stu-pbtn sm ghost" disabled={picBusy} onClick={handleRemovePhoto}>
+                          Remove
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

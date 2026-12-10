@@ -11,7 +11,7 @@
 param(
   [string]$VenvPath = ".venv_build",
   [string]$Version = "1.0.0",
-  [string]$DefaultServerUrl = "http://10.0.15.91:8473",
+  [string]$DefaultServerUrl = "http://10.0.28.79:8473",
   [string]$CertThumbprint = $env:CODESIGN_CERT_THUMBPRINT,
   [string]$CertPfxPath = $env:CODESIGN_PFX_PATH,
   [string]$CertPfxPassword = $env:CODESIGN_PFX_PASSWORD,

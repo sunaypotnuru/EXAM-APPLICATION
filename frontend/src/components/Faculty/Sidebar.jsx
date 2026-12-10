@@ -103,7 +103,11 @@ export default function Sidebar({ page, go, user, connected, onLogout, mobileOpe
           <Settings size={18} /><span>{user?.role === 'INVIGILATOR' ? 'Profile & Password' : 'Settings'}</span>
         </button>
         <div className="f-user">
-          <div className="f-avatar">{initials}</div>
+          <div className="f-avatar">
+            {user?.profile_pic_b64 ? (
+              <img src={user.profile_pic_b64} alt={fullName} />
+            ) : initials}
+          </div>
           <div className="f-user-meta"><b title={fullName}>{fullName}</b><span>{user?.designation ? `${user.designation} · ` : ''}{(user?.role || 'FACULTY').replace('_', ' ')}</span></div>
           <button className="f-icon-btn dark" title="Sign out" onClick={onLogout}><LogOut size={16} /></button>
         </div>

@@ -84,7 +84,9 @@ def detect_language(path: str) -> str:
         ".js": "JavaScript",
         ".mjs": "JavaScript",
         ".cjs": "JavaScript",
+        ".jsx": "React (JSX)",
         ".ts": "TypeScript",
+        ".tsx": "React (TSX)",
         ".go": "Go",
         ".rs": "Rust",
         ".php": "PHP",
@@ -97,6 +99,7 @@ def detect_language(path: str) -> str:
         ".md": "Markdown",
         ".json": "JSON",
         ".html": "HTML",
+        ".htm": "HTML",
         ".css": "CSS",
         ".sql": "SQL",
     }

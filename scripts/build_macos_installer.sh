@@ -7,7 +7,7 @@
 # Optional env vars:
 #   VERSION="1.0.0"
 #   BUILD_TARGET="all"   # all | student | faculty
-#   DEFAULT_SERVER_URL="http://10.0.15.91:8473"
+#   DEFAULT_SERVER_URL="http://10.0.28.79:8473"
 #   CODESIGN_IDENTITY="Developer ID Application: ..."
 #   INSTALLER_SIGN_IDENTITY="Developer ID Installer: ..."
 #   NOTARY_PROFILE="ExamProctorNotary"
@@ -21,7 +21,7 @@ cd "$REPO_ROOT"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 VERSION="${VERSION:-1.0.0}"
 BUILD_TARGET="${BUILD_TARGET:-all}"
-DEFAULT_SERVER_URL="${DEFAULT_SERVER_URL:-http://10.0.15.91:8473}"
+DEFAULT_SERVER_URL="${DEFAULT_SERVER_URL:-http://10.0.28.79:8473}"
 ARCH="${MACOS_ARCH:-$(uname -m)}"
 HOST_ARCH="$(uname -m)"
 PY_ARCH="$("$PYTHON_BIN" -c 'import platform; print(platform.machine())')"

@@ -43,6 +43,9 @@ const LANG_OPTIONS = [
   { id: 'java', label: 'Java (OpenJDK)', ext: 'java' },
   { id: 'javascript', label: 'JavaScript (Node)', ext: 'js' },
   { id: 'typescript', label: 'TypeScript', ext: 'ts' },
+  { id: 'html', label: 'HTML5 (Live Preview)', ext: 'html' },
+  { id: 'css', label: 'CSS3 (Stylesheet)', ext: 'css' },
+  { id: 'react', label: 'React (JSX / Live Preview)', ext: 'jsx' },
   { id: 'go', label: 'Go', ext: 'go' },
   { id: 'rust', label: 'Rust', ext: 'rs' },
   { id: 'php', label: 'PHP', ext: 'php' },
@@ -59,6 +62,9 @@ const LANG_TEMPLATES = {
   java: 'import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        // Write your solution here\n    }\n}\n',
   javascript: '// JavaScript Solution\nfunction main() {\n    // Write your solution here\n}\nmain();\n',
   typescript: '// TypeScript Solution\nfunction main(): void {\n    // Write your solution here\n}\nmain();\n',
+  html: '<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <title>Solution</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n  <main id="app">\n    <h1>Hello World</h1>\n  </main>\n</body>\n</html>\n',
+  css: '/* Stylesheet */\nbody {\n  font-family: system-ui, sans-serif;\n  margin: 0;\n  padding: 24px;\n}\n',
+  react: 'import React, { useState } from "react";\n\nexport default function App() {\n  const [count, setCount] = useState(0);\n  return (\n    <div style={{ fontFamily: "system-ui, sans-serif", padding: 20 }}>\n      <h2>React Application</h2>\n      <button onClick={() => setCount((c) => c + 1)}>Clicks: {count}</button>\n    </div>\n  );\n}\n',
   go: 'package main\n\nimport "fmt"\n\nfunc main() {\n    // Write your solution here\n    fmt.Println("Running")\n}\n',
   rust: 'fn main() {\n    // Write your solution here\n}\n',
   php: "<?php\n// PHP Solution\n",
@@ -75,6 +81,9 @@ const LANG_MAIN_FILES = {
   java: 'Main.java',
   javascript: 'solution.js',
   typescript: 'solution.ts',
+  html: 'index.html',
+  css: 'styles.css',
+  react: 'App.jsx',
   go: 'main.go',
   rust: 'main.rs',
   php: 'solution.php',
@@ -717,7 +726,14 @@ export default function StudentView({ state, setState, connected, agentOnline, m
     if (!n || n.startsWith('/') || n.includes('..') || n.split('/').some((s) => s.startsWith('.') || !s)) return 'Invalid file name.';
     if (!/^[\w\-./ ]+$/.test(n)) return 'Use letters, digits, - _ . / only.';
     if (!n.includes('.')) return 'Add a file extension (e.g. .py, .cpp, .sql).';
-    const lang = runLang(n);
+    const fext = ext(n);
+    const lang = (fext === 'jsx' || fext === 'tsx')
+      ? 'react'
+      : (fext === 'html' || fext === 'htm')
+        ? 'html'
+        : (fext === 'css')
+          ? 'css'
+          : runLang(n);
     if (lang && allowed.length && !allowed.includes(lang)) return `${lang} is not permitted in this exam.`;
     if (files.some((f) => f.file_path === n) || contents[n] !== undefined) return 'A file with that name already exists.';
     return null;
@@ -1187,7 +1203,14 @@ export default function StudentView({ state, setState, connected, agentOnline, m
     return monacoLang(p);
   }, [files, contents]);
 
-  const currentActiveLang = runLang(activeFile) || inferMonacoLang(activeFile);
+  const activeExt = ext(activeFile);
+  const currentActiveLang = (activeExt === 'jsx' || activeExt === 'tsx')
+    ? 'react'
+    : (activeExt === 'htm' || activeExt === 'html')
+      ? 'html'
+      : (activeExt === 'css')
+        ? 'css'
+        : (runLang(activeFile) || inferMonacoLang(activeFile));
 
   const handleLanguageChange = (langId) => {
     if (!langId) return;
@@ -1212,7 +1235,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
 
   const handleResetCode = () => {
     if (!activeFile || readOnly.includes(activeFile)) return;
-    const currentLangKey = runLang(activeFile) || monacoLang(activeFile);
+    const currentLangKey = currentActiveLang;
     const original = boilerplatesRef.current[activeFile] ?? (LANG_TEMPLATES[currentLangKey] || '');
     setConfirmModal({
       title: 'Reset Template Code',
@@ -1241,6 +1264,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   }, [side, unreadMsgs, setMessages]);
 
   const hasPreviewable = useMemo(() => files.some((f) => isPreviewable(f.file_path)) || isPreviewable(activeFile), [files, activeFile]);
+  const showPreviewActivity = hasPreviewable || allowed.length === 0 || allowed.some((l) => ['html', 'css', 'react'].includes(l));
   const canRun = !!runLang(activeFile) && workable && !timeOver;
   const hasSql = (allowed.length === 0 || allowed.includes('sql'));
   const dirtyCount = Object.values(dirty).filter(Boolean).length;
@@ -1249,12 +1273,12 @@ export default function StudentView({ state, setState, connected, agentOnline, m
 
   const activities = useMemo(() => [
     ['files', Files, 'Explorer'],
-    ['preview', Globe, 'Live Preview (HTML / React)'],
+    ...(showPreviewActivity ? [['preview', Globe, 'Live Preview (HTML / React)']] : []),
     ['tests', FlaskConical, 'Test cases'],
     ...(hasSql ? [['db', Database, 'SQL database']] : []),
     ['visualizer', BarChart2, 'Plots & Visualizer'],
     ['messages', MessageSquare, 'Messages'],
-  ], [hasSql]);
+  ], [hasSql, showPreviewActivity]);
 
   const handleRunningChange = useCallback(async (isRunning) => {
     setRunning(isRunning);
@@ -1370,7 +1394,14 @@ export default function StudentView({ state, setState, connected, agentOnline, m
           </button>
           <button className="stu-btn stu-btn-ghost sm" onClick={formatCode} disabled={!workable || !activeFile || isBinary(activeFile)} title="Format Document (Alt+Shift+F)"><Sparkles size={13} /> Format</button>
           <button className="stu-btn stu-btn-ghost sm" onClick={reenterFs} title="Fullscreen"><Maximize2 size={14} /></button>
-          <div className="ide-user"><b>{state.full_name}</b><span className="mono">{roll}</span></div>
+          <div className="ide-user">
+            {state.profile_pic_b64 ? (
+              <img src={state.profile_pic_b64} alt={state.full_name || roll} className="ide-user-avatar" />
+            ) : (
+              <span className="ide-user-avatar fallback">{(state.full_name || roll || 'S').slice(0, 2).toUpperCase()}</span>
+            )}
+            <div className="ide-user-meta"><b>{state.full_name}</b><span className="mono">{roll}</span></div>
+          </div>
         </div>
       </header>
 

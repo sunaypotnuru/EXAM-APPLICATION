@@ -194,6 +194,25 @@ function playFacultyAnomalyBeep(severity) {
   }
 }
 
+function ShellSync({ user, setUser }) {
+  const { setBrandingState, reloadBranding } = useBranding() || {};
+  useLiveEvent((m) => {
+    if (
+      m.event === 'faculty_profile_changed'
+      && user?.email
+      && (!m.email || String(m.email).toLowerCase() === String(user.email).toLowerCase())
+    ) {
+      facultyApi.me().then((me) => {
+        if (me && setUser) setUser((prev) => ({ ...(prev || {}), ...me }));
+      }).catch(() => {});
+    } else if (m.event === 'branding_updated') {
+      if (m.branding && setBrandingState) setBrandingState(m.branding);
+      else if (reloadBranding) reloadBranding();
+    }
+  }, [user?.email, setUser, setBrandingState, reloadBranding]);
+  return null;
+}
+
 function LiveAlerts() {
   const toast = useToast();
   useLiveEvent((m) => {
@@ -291,6 +310,7 @@ function Shell({ user, setUser, onLogout }) {
   return (
     <LiveContext.Provider value={live}>
       <LiveAlerts />
+      <ShellSync user={user} setUser={setUser} />
       <div className="f-shell">
         <div
           className={`f-sidebar-backdrop${sidebarOpen ? ' open' : ''}`}

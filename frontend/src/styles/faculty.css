@@ -246,7 +246,8 @@ body.theme-contrast .f-login-card .f-btn-primary:hover:not(:disabled) {
 .f-side-bottom { padding: 10px; border-top: 1px solid rgba(255,255,255,.06); display: flex; flex-direction: column; gap: 6px; }
 .f-live { display: flex; align-items: center; gap: 6px; font-size: .7rem; color: #f87171; padding: 4px 12px; } .f-live.on { color: #6ee7b7; }
 .f-user { display: flex; align-items: center; gap: 10px; padding: 10px 8px 4px; }
-.f-avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #38bdf8, #6366f1); color: #fff; font-weight: 800; font-size: .8rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.f-avatar { width: 34px; height: 34px; border-radius: 50%; background: linear-gradient(135deg, #38bdf8, #6366f1); color: #fff; font-weight: 800; font-size: .8rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0; overflow: hidden; }
+.f-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .f-user-meta { min-width: 0; flex: 1; } .f-user-meta b { display: block; color: #fff; font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .f-user-meta span { font-size: .66rem; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em; }
 .f-main { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
 .f-main-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; min-width: 0; min-height: 0; }
@@ -335,7 +336,7 @@ button:disabled, button[disabled], button.banned {
 .f-card { background: #fff; border: 1px solid var(--l-border); border-radius: 14px; padding: 18px; box-shadow: 0 1px 2px rgba(15,23,42,.04); margin-bottom: 16px; }
 .f-card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; }
 .f-card-head h3 { font-size: .98rem; font-weight: 800; display: flex; align-items: center; gap: 7px; }
-.f-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } .f-two-col.wide-left { grid-template-columns: 1.7fr 1fr; }
+.f-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; } .f-two-col.wide-left { grid-template-columns: 1.7fr 1fr; } .f-two-col > * { min-width: 0; }
 .f-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
 .f-stats.compact { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 .f-stat { display: flex; gap: 12px; align-items: center; background: #fff; border: 1px solid var(--l-border); border-radius: 12px; padding: 14px; }
@@ -426,8 +427,8 @@ button:disabled, button[disabled], button.banned {
 .f-test-io { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; } .f-test-io small { color: #64748b; font-weight: 700; font-size: .66rem; text-transform: uppercase; }
 .f-test-io pre { background: #f8fafc; color: #0f172a; border: 1px solid #e2e8f0; font-family: var(--font-mono); font-size: .74rem; padding: 7px; border-radius: 6px; white-space: pre-wrap; max-height: 160px; overflow: auto; }
 .f-kv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
-.f-kv-grid > div { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 8px 10px; } .f-kv-grid > div.wide { grid-column: 1 / -1; }
-.f-kv-grid span { display: block; font-size: .66rem; color: #64748b; text-transform: uppercase; font-weight: 800; letter-spacing: .04em; margin-bottom: 2px; } .f-kv-grid b { font-size: .84rem; word-break: break-word; } .f-kv-grid b.small { font-size: .74rem; font-weight: 500; }
+.f-kv-grid > div { background: #f8fafc; border: 1px solid #eef2f7; border-radius: 8px; padding: 10px 14px; min-width: 0; display: flex; flex-direction: column; justify-content: center; } .f-kv-grid > div.wide { grid-column: 1 / -1; text-align: center; align-items: center; padding: 16px 22px; min-height: 58px; }
+.f-kv-grid span { display: block; font-size: .66rem; color: #64748b; text-transform: uppercase; font-weight: 800; letter-spacing: .04em; margin-bottom: 2px; } .f-kv-grid b { display: block; font-size: .84rem; overflow-wrap: anywhere; word-break: break-word; line-height: 1.35; } .f-kv-grid b.small { font-size: .74rem; font-weight: 500; }
 .f-health { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid #f1f5f9; font-size: .84rem; } .f-health .f-sub { margin-left: auto; text-align: right; max-width: 55%; }
 .f-bar { height: 6px; background: #eef2f7; border-radius: 999px; overflow: hidden; margin-bottom: 3px; } .f-bar i { display: block; height: 100%; }
 

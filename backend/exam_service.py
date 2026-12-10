@@ -88,6 +88,28 @@ def set_academic_years(years: List[str]) -> List[str]:
     return clean
 
 
+def validate_profile_pic_b64(raw_pic: Any) -> str:
+    """Validate and normalize a base64-encoded image data URL (or empty string to clear)."""
+    pic = str(raw_pic or "").strip()
+    if not pic:
+        return ""
+    if not re.match(
+        r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$",
+        pic,
+        re.IGNORECASE,
+    ):
+        raise ServiceError(
+            400,
+            "Profile picture must be a base64-encoded PNG, JPG, WEBP, or GIF image.",
+        )
+    if len(pic) > 500_000:
+        raise ServiceError(
+            413,
+            "Profile picture is too large. Upload an image smaller than 350 KB.",
+        )
+    return pic
+
+
 DEFAULT_DEPARTMENTS = [
     "Computer Science & Engineering",
     "Information Technology",
@@ -2964,11 +2986,25 @@ class ExamService:
             rows = [dict(r) for r in cached[1]] if not need_summary else _fetch_summary()
             telem_by_roll = cached_telem[1] if not need_telem else _fetch_telem()
 
+        pic_by_roll: Dict[str, str] = {}
+        unique_rolls = list({str(r.get("roll_number") or "").strip().upper() for r in rows if r.get("roll_number")})
+        if unique_rolls:
+            try:
+                for i in range(0, len(unique_rolls), 200):
+                    chunk = unique_rolls[i : i + 200]
+                    for s in repo.select("academic_students", {"roll_number": chunk}, columns="roll_number,profile_pic_b64"):
+                        sr = str(s.get("roll_number") or "").strip().upper()
+                        if sr and s.get("profile_pic_b64"):
+                            pic_by_roll[sr] = s["profile_pic_b64"]
+            except Exception as pic_err:
+                logger.warning(f"Failed to enrich candidate avatars for slot {clean_sid}: {pic_err}")
+
         slot = self.get_slot(clean_sid, use_cache=True)
         now = _now()
         from main_state import presence  # late import (runtime state)
 
         for r in rows:
+            r["profile_pic_b64"] = pic_by_roll.get(str(r.get("roll_number") or "").strip().upper(), "")
             ai = r.get("agent_info")
             r["is_evacuated"] = bool(isinstance(ai, dict) and ai.get("evacuated"))
             r["timing"] = self.timing(slot, r) if slot else {}
@@ -4551,24 +4587,17 @@ th{{background:#f1f5f9;}}
             raise ServiceError(404, "Student directory profile not found.")
         upd: Dict[str, Any] = {"updated_at": utcnow()}
         if profile_pic_b64 is not None:
-            raw_pic = str(profile_pic_b64).strip()
-            if raw_pic:
-                if not re.match(
-                    r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$",
-                    raw_pic,
-                    re.IGNORECASE,
-                ):
-                    raise ServiceError(
-                        400,
-                        "Profile picture must be a base64-encoded PNG, JPG, WEBP, or GIF image.",
-                    )
-                if len(raw_pic) > 500_000:
-                    raise ServiceError(
-                        413,
-                        "Profile picture is too large. Upload an image smaller than 350 KB.",
-                    )
-            upd["profile_pic_b64"] = raw_pic
+            upd["profile_pic_b64"] = validate_profile_pic_b64(profile_pic_b64)
         repo.update("academic_students", upd, {"roll_number": clean_roll})
+        try:
+            cand_slots = repo.select("candidates", {"roll_number": clean_roll}, columns="slot_id")
+            with self._cache_lock:
+                for cs in cand_slots:
+                    sid = str(cs.get("slot_id") or "").strip()
+                    if sid:
+                        self._summary_cache.pop(sid, None)
+        except Exception:
+            pass
         self.audit(
             clean_roll,
             "STUDENT",
@@ -5099,9 +5128,25 @@ th{{background:#f1f5f9;}}
 
     def student_state(self, slot, cand) -> Dict[str, Any]:
         langs = slot.get("allowed_languages") or []
+        stu_email = ""
+        stu_pic = ""
+        try:
+            stu_rows = repo.select(
+                "academic_students",
+                {"roll_number": cand["roll_number"]},
+                columns="email,profile_pic_b64",
+                limit=1,
+            )
+            if stu_rows:
+                stu_email = stu_rows[0].get("email") or ""
+                stu_pic = stu_rows[0].get("profile_pic_b64") or ""
+        except Exception:
+            pass
         return {
             "roll_number": cand["roll_number"],
             "full_name": cand["full_name"],
+            "email": stu_email,
+            "profile_pic_b64": stu_pic,
             "assigned_set": cand["assigned_set"],
             "status": cand["status"],
             "is_locked": cand["is_locked"],
@@ -7730,6 +7775,8 @@ th{{background:#f1f5f9;}}
 
         with self._branding_lock:
             self._branding_cache = (time.time(), dict(updates))
+
+        hub.publish_faculty("branding_updated", branding=dict(updates))
 
         self.audit(
             actor.get("email", "admin"),

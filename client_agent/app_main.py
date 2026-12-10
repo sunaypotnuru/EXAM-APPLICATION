@@ -60,7 +60,7 @@ except Exception:
 
 _LOG = get_logger("app_main")
 
-DEFAULT_SERVER_URL = "http://10.0.15.91:8473"
+DEFAULT_SERVER_URL = "http://10.0.28.79:8473"
 
 
 @dataclass
@@ -213,9 +213,20 @@ def load_saved_server_url(app_role: str = "") -> str:
     return DEFAULT_SERVER_URL
 
 
+def _is_loopback_url(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").strip().lower()
+        return host in ("127.0.0.1", "localhost", "::1")
+    except Exception:
+        return False
+
+
 def save_server_url(server_url: str, app_role: str = "") -> None:
     clean = _normalize_server_url(server_url)
     if not clean:
+        return
+    # Never persist an ephemeral _LocalhostTcpBridge 127.0.0.1 address over a configured LAN/domain URL
+    if _is_loopback_url(clean) and not _is_loopback_url(DEFAULT_SERVER_URL):
         return
     # Stores ONLY non-secret server base URL & UI shortcut prefs (never passwords, keys, or tokens)
     _write_prefs({"server_url": clean}, app_role=app_role)
@@ -769,7 +780,9 @@ def create_in_app_exam_controller(default_server_url: str):
             if parsed_intent.server_url:
                 parsed_srv = urlparse(parsed_intent.server_url)
                 if parsed_srv.scheme.lower() in ("http", "https") and parsed_srv.netloc:
-                    srv = _normalize_server_url(parsed_intent.server_url)
+                    cand_srv = _normalize_server_url(parsed_intent.server_url)
+                    if not (_is_loopback_url(cand_srv) and not _is_loopback_url(srv)):
+                        srv = cand_srv
 
         if not srv or not ticket:
             raise ValueError("Invalid launch ticket or server configuration")

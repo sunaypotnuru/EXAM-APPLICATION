@@ -170,7 +170,7 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda: tmp_path / "missing_prefs.json")
     monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda: "")
     assert app_main.load_saved_server_url() == app_main.DEFAULT_SERVER_URL
-    assert app_main.DEFAULT_SERVER_URL == "http://10.0.15.91:8473"
+    assert app_main.DEFAULT_SERVER_URL == "http://10.0.28.79:8473"
 
     # Prefs JSON works without secrets
     prefs = tmp_path / "prefs.json"
@@ -1645,6 +1645,23 @@ def test_lab_transcript_includes_submitted_code_and_manual_marks(client, fac):
     assert "RESULT=120" in dl_res.text
     assert "Manual Only / 34" in dl_res.text
     assert "Manual Scale" in dl_res.text
+
+
+def test_watchdog_init_fields_and_loopback_bridge_save_guard(tmp_path, monkeypatch):
+    """Verify Watchdog.__init__ initializes lock/touchpad flags and save_server_url skips ephemeral 127.0.0.1 bridge URLs."""
+    import proctor_agent as pa
+
+    wd = pa.Watchdog(app_main.DEFAULT_SERVER_URL, "slot-init", "UAI2026INIT", "key-1", state_dir=str(tmp_path))
+    assert wd._has_announced_lock is False
+    assert wd._touchpad_disabled is False
+    assert wd._camera_proctoring_enabled is True
+
+    prefs = tmp_path / "prefs.json"
+    monkeypatch.setattr(app_main, "_default_prefs_path", lambda role="student": prefs)
+    app_main.save_server_url("http://127.0.0.1:54321")
+    assert not prefs.exists(), "Ephemeral _LocalhostTcpBridge 127.0.0.1 address must not overwrite prefs.json"
+    app_main.save_server_url("http://10.0.28.79:8473/")
+    assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.28.79:8473"
 
 
 

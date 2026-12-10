@@ -109,6 +109,10 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
   }, []);
 
   useLiveEvent((m) => {
+    if (m.event === 'directory_changed') {
+      refresh();
+      return;
+    }
     if (m.slot_id !== slot.id) return;
     if (m.event === 'slot_changed' && m.status === 'DELETED') return;
 
@@ -490,7 +494,16 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
                   </span>
                 </div>
 
-                <div className="f-cand-name">{c.full_name}</div>
+                <div className="f-cand-name" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                  {c.profile_pic_b64 && (
+                    <img
+                      src={c.profile_pic_b64}
+                      alt={c.full_name}
+                      style={{ width: 20, height: 20, borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
+                    />
+                  )}
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.full_name}</span>
+                </div>
 
                 {viewMode === 'webcam' && (
                   <div className="f-cand-thumb">

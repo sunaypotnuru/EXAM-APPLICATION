@@ -721,9 +721,16 @@ export default function StudentMCQView({
             {theme === 'dark' ? <Moon size={13} color="#60a5fa" /> : <Sun size={13} color="#f59e0b" />}
             {' '}{theme === 'dark' ? 'Dark' : 'Light'}
           </button>
-          <div style={{ textAlign: 'right' }}>
-            <div style={{ fontWeight: 600, fontSize: '.88rem', color: mcqColors.text }}>{state.full_name}</div>
-            <div className="mono" style={{ fontSize: '.75rem', color: mcqColors.muted }}>{state.roll_number}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            {state.profile_pic_b64 ? (
+              <img src={state.profile_pic_b64} alt={state.full_name || state.roll_number} className="ide-user-avatar" />
+            ) : (
+              <span className="ide-user-avatar fallback">{(state.full_name || state.roll_number || 'S').slice(0, 2).toUpperCase()}</span>
+            )}
+            <div style={{ textAlign: 'right' }}>
+              <div style={{ fontWeight: 600, fontSize: '.88rem', color: mcqColors.text }}>{state.full_name}</div>
+              <div className="mono" style={{ fontSize: '.75rem', color: mcqColors.muted }}>{state.roll_number}</div>
+            </div>
           </div>
           <button
             disabled={submitting || state.status !== 'ACTIVE' || state.is_locked}

@@ -115,10 +115,10 @@ export function Drawer({ title, subtitle, onClose, children, width = 880, action
     <div className="f-drawer-bg" role="dialog" aria-modal="true" {...backdropDismissHandlers(onClose)}>
       <div className="f-drawer" style={{ width }}>
         <div className="f-drawer-head">
-          <div><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}><h3>{title}</h3>{subtitle && <p>{subtitle}</p>}</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
             {actions}
-            {onClose && <button type="button" aria-label="Close drawer" className="f-icon-btn" onClick={onClose}><X size={18} /></button>}
+            {onClose && <button type="button" aria-label="Close drawer" className="f-icon-btn" style={{ flexShrink: 0 }} onClick={onClose}><X size={18} /></button>}
           </div>
         </div>
         <div className="f-drawer-body">{children}</div>

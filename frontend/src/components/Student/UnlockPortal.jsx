@@ -113,6 +113,7 @@ export default function UnlockPortal() {
           overflow: hidden;
           display: grid;
           grid-template-columns: 1.1fr 1fr;
+          grid-template-rows: minmax(0, 1fr);
           background: #f8fafc;
           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
           color: #0f172a;
@@ -149,6 +150,8 @@ export default function UnlockPortal() {
         .rec-panel {
           display: flex;
           flex-direction: column;
+          min-height: 0;
+          height: 100%;
           padding: 40px 24px;
           background: radial-gradient(800px 500px at 70% 30%, #eff6ff 0%, #f8fafc 100%);
           overflow-y: auto;
@@ -196,6 +199,7 @@ export default function UnlockPortal() {
         }
         .rec-input {
           flex: 1;
+          min-width: 0;
           border: none;
           outline: none;
           background: transparent;
@@ -715,8 +719,8 @@ export default function UnlockPortal() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 20 }}>
                 {/* 1. One-Click Native App Recovery */}
                 <div className="rec-os-card">
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 12, minWidth: 0, flex: '1 1 200px' }}>
                       <div
                         style={{
                           width: 38,
@@ -781,8 +785,8 @@ export default function UnlockPortal() {
 
                 {/* 2. Command Line Recovery */}
                 <div className="rec-os-card">
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 12, minWidth: 0, flex: '1 1 200px' }}>
                       <div
                         style={{
                           width: 38,
@@ -853,8 +857,8 @@ export default function UnlockPortal() {
 
                 {/* 3. Standalone Emergency Recovery Scripts (.bat / .sh) */}
                 <div className="rec-os-card">
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                    <div style={{ display: 'flex', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: 12, minWidth: 0, flex: '1 1 200px' }}>
                       <div
                         style={{
                           width: 38,

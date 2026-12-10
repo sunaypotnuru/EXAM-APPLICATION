@@ -304,6 +304,10 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
   }, [tab, file, slot.id, roll]);
 
   useLiveEvent((m) => {
+    if (m.event === 'directory_changed' && (!m.roll_number || m.roll_number === roll)) {
+      load();
+      return;
+    }
     const evRoll = m.roll_number || m.telemetry?.roll_number;
     if (m.slot_id === slot.id && evRoll === roll) {
       if (['draft_saved', 'candidate_changed', 'submission', 'submission_removed', 'evaluation'].includes(m.event)) load();
@@ -455,6 +459,13 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
       title={
         <span className="f-drawer-title">
           <span className={`dot ${presence.browser_online ? 'dot-on' : 'dot-off'}`} />
+          {c?.profile_pic_b64 && (
+            <img
+              src={c.profile_pic_b64}
+              alt={c?.full_name || roll}
+              style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover', border: '1px solid #cbd5e1', flexShrink: 0 }}
+            />
+          )}
           {c?.full_name || roll} <span className="mono f-muted">{roll}</span>
         </span>
       }
@@ -473,7 +484,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               </span>
             ) : null}
             {current?.file_path && (
-              <span style={{ background: '#1e293b', color: '#38bdf8', border: '1px solid #334155', padding: '2px 8px', borderRadius: '4px', fontSize: '.75rem', fontFamily: 'monospace' }}>
+              <span style={{ background: '#1e293b', color: '#38bdf8', border: '1px solid #334155', padding: '2px 8px', borderRadius: '4px', fontSize: '.75rem', fontFamily: 'monospace', maxWidth: '100%', overflowWrap: 'anywhere' }}>
                 Question/File: {current.file_path}
               </span>
             )}

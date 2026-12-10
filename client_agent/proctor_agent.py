@@ -2432,6 +2432,13 @@ class Watchdog:
         self._offline_probe_count: int = 0
         self._offline_restored: bool = False
         self._offline_restore_timeout: float = self._get_offline_restore_timeout_sec()
+        self._camera_proctoring_enabled: bool = True
+        # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
+        self._has_announced_lock: bool = False
+        self._touchpad_disabled = False
+        if IS_WINDOWS and not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("UAI_MOCK_ENV"):
+            _snapshot_accessibility_settings()
+            snapshot_touchpad_gestures()
 
     @staticmethod
     def _get_offline_restore_timeout_sec() -> float:
@@ -2500,14 +2507,6 @@ class Watchdog:
                 except Exception:
                     pass
         self._terminate_kiosk_browser("server_offline_timeout")
-        self._camera_proctoring_enabled: bool = True
-        
-        # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
-        self._has_announced_lock: bool = False
-        self._touchpad_disabled = False
-        if IS_WINDOWS and not os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("UAI_MOCK_ENV"):
-            _snapshot_accessibility_settings()
-            snapshot_touchpad_gestures()
 
     def _speak_text(self, text: str, issue_key: str = "") -> None:
         speak(text, issue_key=issue_key)

@@ -502,6 +502,27 @@ LANGUAGES: Dict[str, Dict[str, Any]] = {
         "bin": "builtin",
         "monaco": "sql",
     },
+    "html": {
+        "label": "HTML5 (Web Live Preview)",
+        "exts": [".html", ".htm"],
+        "bin": "builtin",
+        "monaco": "html",
+        "mode": "preview",
+    },
+    "css": {
+        "label": "CSS3 (Stylesheets)",
+        "exts": [".css"],
+        "bin": "builtin",
+        "monaco": "css",
+        "mode": "preview",
+    },
+    "react": {
+        "label": "React (JSX / TSX Live Preview)",
+        "exts": [".jsx", ".tsx"],
+        "bin": "builtin",
+        "monaco": "javascript",
+        "mode": "preview",
+    },
 }
 
 
@@ -537,6 +558,8 @@ NON_EXECUTABLE_EXTS = {
     ".html",
     ".htm",
     ".css",
+    ".jsx",
+    ".tsx",
     ".json",
     ".txt",
     ".md",
@@ -566,6 +589,7 @@ def available_languages() -> List[Dict[str, Any]]:
                 "label": spec["label"],
                 "extensions": spec["exts"],
                 "monaco": spec["monaco"],
+                "mode": spec.get("mode", "exec"),
                 "available": bool(spec["bin"]),
             }
         )
@@ -1940,6 +1964,10 @@ def build_plan(
     spec = LANGUAGES.get(lang, {})
     if lang not in LANGUAGES or not spec.get("bin"):
         raise RuntimeError(f"Language '{lang}' is not installed on this exam server.")
+    if spec.get("mode") == "preview":
+        raise RuntimeError(
+            f"{spec['label']} is rendered in the IDE Live Preview pane rather than executed via CLI."
+        )
 
     node_heap_mb = min(192, max(64, MEMORY_LIMIT_MB // 3))
     java_heap_mb = min(192, max(64, MEMORY_LIMIT_MB // 3))

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { Save, Plus, Trash2, Lock, FlaskConical, FilePlus, CheckCircle2, XCircle, Upload, FileText, Shuffle, RefreshCw, Layers, Crown, Terminal } from 'lucide-react';
 import { SetBadge, Field, Empty, FacultyConfirmModal, Modal } from '../../common';
@@ -24,6 +24,24 @@ const genId = (prefix) => {
 };
 
 const MATCH = [['exact', 'Exact (trailing spaces ignored)'], ['ignore_whitespace', 'Ignore all whitespace'], ['ignore_case', 'Ignore case'], ['contains', 'Output contains'], ['regex', 'Regular expression']];
+
+function PaperPdfFrame({ dataUri, title }) {
+  const { blobUrl, err } = useMemo(() => {
+    try {
+      const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
+      if (!m) return { blobUrl: '', err: 'Preview unavailable: invalid base64 PDF payload.' };
+      const raw = atob(m[1].replace(/\s+/g, ''));
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+      return { blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), err: '' };
+    } catch {
+      return { blobUrl: '', err: 'Unable to decode PDF document.' };
+    }
+  }, [dataUri]);
+  useEffect(() => () => { if (blobUrl) URL.revokeObjectURL(blobUrl); }, [blobUrl]);
+  if (err) return <p className="f-muted" style={{ fontSize: '0.82rem' }}>{err}</p>;
+  return <iframe src={blobUrl} title={title} style={{ width: '100%', height: 240, border: '1px solid #cbd5e1', borderRadius: 6, background: '#fff' }} />;
+}
 
 function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, onReload, onDirtyChange }) {
   const toast = useToast();
@@ -223,14 +241,10 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
                         Binary document stored securely. Students can view and reference this PDF in their interactive viewer during the exam.
                       </p>
                       {cur.file_content?.startsWith('data:application/pdf') && (
-                        <iframe
-                          src={cur.file_content}
-                          title={`PDF Preview: ${cur.file_path}`}
-                          style={{ width: '100%', height: 240, border: '1px solid #cbd5e1', borderRadius: 6, background: '#fff' }}
-                        />
+                        <PaperPdfFrame dataUri={cur.file_content} title={`PDF Preview: ${cur.file_path}`} />
                       )}
                     </div>
-                  ) : /\.(png|jpe?g|gif|webp|bmp)$/i.test(cur.file_path) && String(cur.file_content || '').startsWith('data:') ? (
+                  ) : /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(cur.file_path) && String(cur.file_content || '').startsWith('data:') ? (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0f172a', padding: 16 }}>
                       <img src={cur.file_content} alt={cur.file_path} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 4 }} />
                     </div>

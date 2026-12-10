@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
-import { UserPlus, Upload, Download, Trash2, KeyRound, Search, ClipboardList, Edit2, FileSpreadsheet, Eye, EyeOff, Copy, Check } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { UserPlus, Upload, Download, Trash2, KeyRound, Search, ClipboardList, Edit2, FileSpreadsheet, Eye, EyeOff, Copy, Check, Camera } from 'lucide-react';
 import { Empty, Modal, Field, FacultyConfirmModal } from '../common';
 import { executeWithConfirm } from '../confirmHelper';
-import { useAsync, useToast, getStoredAcademicYears, getStoredDepartments, copyToClipboard } from '../facultyUtils';
+import { useAsync, useToast, useThrottled, getStoredAcademicYears, getStoredDepartments, copyToClipboard } from '../facultyUtils';
 import { facultyApi } from '../../../services/api';
+import { useLiveEvent } from '../../../hooks/useFacultySocket';
+import { compressImageToDataUrl } from '../../../utils/imageUpload';
 
 export default function StudentsPage({ user }) {
   const toast = useToast();
@@ -11,6 +13,13 @@ export default function StudentsPage({ user }) {
   const [departmentsList, setDepartmentsList] = useState(getStoredDepartments);
   const [year, setYear] = useState('ALL');
   const { data, reload, loading } = useAsync(() => facultyApi.students(year), [year]);
+  const refresh = useThrottled(reload, 400);
+  const editPicRef = useRef(null);
+  const [editPicBusy, setEditPicBusy] = useState(false);
+
+  useLiveEvent((m) => {
+    if (m.event === 'directory_changed') refresh();
+  }, [refresh]);
   const [q, setQ] = useState('');
   const [dialog, setDialog] = useState(null);
   const [form, setForm] = useState({ roll_number: '', full_name: '', section: '', email: '', password: '', department: '', year: '' });
@@ -124,11 +133,29 @@ export default function StudentsPage({ user }) {
       department: editingStudent.department,
       email: editingStudent.email || '',
     };
+    if (editingStudent.profile_pic_b64 !== undefined) {
+      payload.profile_pic_b64 = editingStudent.profile_pic_b64 || '';
+    }
     const existingPw = editingStudent.password || editingStudent.password_plain;
     if (existingPw) {
       payload.password = existingPw;
     }
     return act(() => facultyApi.addStudent(payload), `${editingStudent.roll_number} updated`);
+  };
+
+  const handleEditStudentPhoto = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setEditPicBusy(true);
+    try {
+      const b64 = await compressImageToDataUrl(f, 256);
+      setEditingStudent((prev) => (prev ? { ...prev, profile_pic_b64: b64 } : prev));
+    } catch (err) {
+      toast(err?.message || 'Failed to read image.', 'error');
+    } finally {
+      setEditPicBusy(false);
+      if (editPicRef.current) editPicRef.current.value = '';
+    }
   };
 
   const addBulk = () => {
@@ -395,15 +422,46 @@ export default function StudentsPage({ user }) {
                 {departmentsList.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
             </Field>
-            <Field label="Email"><input value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
+            <Field label="Email"><input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
             <Field label="Password" hint="Leave blank to auto-generate exam + roll suffix (e.g. exam12501)"><input type="text" name="uai_dir_student_pw_add" autoComplete="off" data-lpignore="true" data-1p-ignore="true" spellCheck={false} value={form.password} placeholder={form.roll_number && form.roll_number.length >= 5 ? `exam${form.roll_number.slice(-5)}` : 'e.g. exam12501'} onChange={(e) => setForm({ ...form, password: e.target.value })} /></Field>
           </div>
         </Modal>
       )}
 
       {dialog === 'edit' && editingStudent && (
-        <Modal title={`Edit student — ${editingStudent.roll_number}`} onClose={() => { setDialog(null); setEditingStudent(null); }} closeDisabled={busy} width={600}
-          footer={<><button className="f-btn" disabled={busy} onClick={() => { setDialog(null); setEditingStudent(null); }}>Cancel</button><button className="f-btn f-btn-primary" disabled={busy || !editingStudent.full_name?.trim()} onClick={editOne}>Save Changes</button></>}>
+        <Modal title={`Edit student — ${editingStudent.roll_number}`} onClose={() => { setDialog(null); setEditingStudent(null); }} closeDisabled={busy || editPicBusy} width={600}
+          footer={<><button className="f-btn" disabled={busy || editPicBusy} onClick={() => { setDialog(null); setEditingStudent(null); }}>Cancel</button><button className="f-btn f-btn-primary" disabled={busy || editPicBusy || !editingStudent.full_name?.trim()} onClick={editOne}>Save Changes</button></>}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '10px 12px', marginBottom: 14, borderRadius: 10, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+            {editingStudent.profile_pic_b64 ? (
+              <img
+                src={editingStudent.profile_pic_b64}
+                alt={editingStudent.full_name}
+                style={{ width: 54, height: 54, borderRadius: '50%', objectFit: 'cover', border: '2px solid #cbd5e1', flexShrink: 0 }}
+              />
+            ) : (
+              <span style={{
+                width: 54, height: 54, borderRadius: '50%', background: '#e0f2fe', color: '#0369a1',
+                fontWeight: 800, fontSize: '1.05rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+              }}>
+                {(editingStudent.full_name || editingStudent.roll_number || 'S').slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: '.9rem', color: '#0f172a' }}>Profile Photo</div>
+              <div style={{ fontSize: '.78rem', color: '#64748b' }}>Syncs immediately with Student Portal &amp; Live Monitor.</div>
+            </div>
+            <input ref={editPicRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={handleEditStudentPhoto} />
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <button type="button" className="f-btn sm" disabled={busy || editPicBusy} onClick={() => editPicRef.current?.click()}>
+                <Camera size={13} /> {editPicBusy ? 'Loading…' : editingStudent.profile_pic_b64 ? 'Change' : 'Upload'}
+              </button>
+              {editingStudent.profile_pic_b64 && (
+                <button type="button" className="f-btn sm" disabled={busy || editPicBusy} onClick={() => setEditingStudent((prev) => (prev ? { ...prev, profile_pic_b64: '' } : prev))}>
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
           <div className="f-grid2">
             <Field label="Roll number"><input className="mono" disabled value={editingStudent.roll_number} /></Field>
             <Field label="Full name *"><input value={editingStudent.full_name} onChange={(e) => setEditingStudent({ ...editingStudent, full_name: e.target.value })} /></Field>
@@ -424,7 +482,7 @@ export default function StudentsPage({ user }) {
                 {departmentsList.map((d) => <option key={d} value={d}>{d}</option>)}
               </select>
             </Field>
-            <Field label="Email"><input value={editingStudent.email || ''} onChange={(e) => setEditingStudent({ ...editingStudent, email: e.target.value })} /></Field>
+            <Field label="Email"><input type="email" value={editingStudent.email || ''} onChange={(e) => setEditingStudent({ ...editingStudent, email: e.target.value })} /></Field>
           </div>
         </Modal>
       )}

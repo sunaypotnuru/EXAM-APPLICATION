@@ -329,6 +329,7 @@ ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT 
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
+ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS profile_pic_b64 TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.faculty_users DROP CONSTRAINT IF EXISTS faculty_users_role_check;

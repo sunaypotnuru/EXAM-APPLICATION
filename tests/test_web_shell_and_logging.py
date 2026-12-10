@@ -398,6 +398,8 @@ def test_default_maximized_startup_and_password_eye_toggles():
     win_mode_fn = ws_src.split("def _apply_window_mode")[1].split("def _handle_exam_finished")[0]
     else_part = win_mode_fn.split("\n                else:\n")[1]
     assert "self.showMaximized()" in else_part
+    assert "is_startup = not getattr(self, \"_initial_window_shown\", False)" in else_part
+    assert "want_maximized = True if (is_startup or restored_max is None) else bool(restored_max)" in else_part
     assert "self._titlebar.set_maximized(self.isMaximized())" in else_part
     assert else_part.index("self._apply_macos_kiosk_appkit()") < else_part.index("self.showMaximized()")
 

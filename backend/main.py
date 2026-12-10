@@ -100,6 +100,7 @@ from exam_service import (
     DEFAULT_DEPARTMENTS,
     service,
     set_codes,
+    validate_profile_pic_b64,
 )
 from main_state import BOOT_TIME, presence
 from security import (
@@ -675,6 +676,52 @@ def _invalidate_faculty_cache(email: str) -> None:
         _faculty_cache_gen[clean] = _faculty_cache_gen.get(clean, 0) + 1
 
 
+def _faculty_avatar_key(email: str) -> str:
+    return f"faculty_avatar:{str(email or '').strip().lower()}"
+
+
+def _get_faculty_avatar(email: str, fallback: str = "") -> str:
+    clean = str(email or "").strip().lower()
+    if not clean:
+        return fallback or ""
+    try:
+        rows = repo.select("system_settings", {"key": _faculty_avatar_key(clean)}, limit=1)
+        if rows:
+            return str(rows[0].get("value") or "")
+    except Exception:
+        pass
+    return fallback or ""
+
+
+def _get_faculty_avatars_bulk(emails: List[str]) -> Dict[str, str]:
+    clean_emails = list({str(e or "").strip().lower() for e in emails if str(e or "").strip()})
+    out: Dict[str, str] = {}
+    if not clean_emails:
+        return out
+    try:
+        keys = [_faculty_avatar_key(e) for e in clean_emails]
+        for i in range(0, len(keys), 200):
+            for r in repo.select("system_settings", {"key": keys[i : i + 200]}):
+                k = str(r.get("key") or "")
+                if k.startswith("faculty_avatar:"):
+                    out[k[len("faculty_avatar:") :]] = str(r.get("value") or "")
+    except Exception:
+        pass
+    return out
+
+
+def _set_faculty_avatar(email: str, raw_pic: Any) -> str:
+    clean_email = str(email or "").strip().lower()
+    clean_pic = validate_profile_pic_b64(raw_pic)
+    key = _faculty_avatar_key(clean_email)
+    repo.upsert(
+        "system_settings",
+        {"key": key, "value": clean_pic, "updated_at": utcnow()},
+        "key",
+    )
+    return clean_pic
+
+
 def _resolve_faculty(token: Optional[str]) -> Dict[str, Any]:
     body = verify_token(token, "faculty")
     if not body:
@@ -687,7 +734,11 @@ def _resolve_faculty(token: Optional[str]) -> Dict[str, Any]:
         user = cached[1]
     else:
         rows = repo.select("faculty_users", {"email": email}, limit=1)
-        user = rows[0] if rows else None
+        user = dict(rows[0]) if rows else None
+        if user is not None:
+            user["profile_pic_b64"] = _get_faculty_avatar(
+                email, user.get("profile_pic_b64") or ""
+            )
         with _faculty_cache_lock:
             if _faculty_cache_gen.get(email, 0) == start_gen:
                 if len(_faculty_cache) > 1000:
@@ -707,6 +758,7 @@ def _resolve_faculty(token: Optional[str]) -> Dict[str, Any]:
         "role": user["role"],
         "department": user.get("department", ""),
         "designation": user.get("designation") or "Assistant Professor",
+        "profile_pic_b64": user.get("profile_pic_b64") or "",
     }
 
 
@@ -1042,6 +1094,7 @@ class StudentIn(BaseModel):
     section: str = ""
     email: str = ""
     password: str = ""
+    profile_pic_b64: Optional[str] = None
 
 
 class BulkStudents(BaseModel):
@@ -4210,6 +4263,9 @@ def faculty_login(req: FacultyLogin, request: Request):
             "role": user["role"],
             "department": user.get("department", ""),
             "designation": user.get("designation") or "Assistant Professor",
+            "profile_pic_b64": _get_faculty_avatar(
+                email, user.get("profile_pic_b64") or ""
+            ),
         },
     }
 
@@ -5386,6 +5442,18 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
             logger.warning(f"Could not build mcq_paper for cand {roll}: {exc}")
 
     cand_pub = _public_candidate(cand)
+    try:
+        stu_pic_rows = repo.select(
+            "academic_students",
+            {"roll_number": cand["roll_number"]},
+            columns="profile_pic_b64",
+            limit=1,
+        )
+        cand_pub["profile_pic_b64"] = (
+            (stu_pic_rows[0].get("profile_pic_b64") or "") if stu_pic_rows else ""
+        )
+    except Exception:
+        cand_pub.setdefault("profile_pic_b64", "")
     if user.get("role") == "INVIGILATOR":
         cand_pub.pop("password_plain", None)
     return {
@@ -6762,6 +6830,8 @@ def _student_row(d: Dict[str, Any], default_year: Optional[str] = None) -> Dict[
     # Hash password without strict validation for bulk imports (but log warning if weak)
     # MEDIUM-002: Faculty should use strong passwords when creating individual students
     clean_name = " ".join(str(d.get("full_name") or d.get("name") or "").split())
+    has_pic = "profile_pic_b64" in d and d["profile_pic_b64"] is not None
+    pic_val = validate_profile_pic_b64(d["profile_pic_b64"]) if has_pic else None
     return {
         "roll_number": roll,
         "full_name": (clean_name or roll)[:120],
@@ -6771,8 +6841,46 @@ def _student_row(d: Dict[str, Any], default_year: Optional[str] = None) -> Dict[
         "email": str(d.get("email") or "").strip(),
         "password_hash": hash_password(pw, validate_strength=False),
         "password_plain": pw,
+        "profile_pic_b64": pic_val,
+        "_has_pic": has_pic,
         "_pw_explicit": bool(pw_explicit),
     }
+
+
+def _sync_directory_updates_to_candidates(rows: List[Dict[str, Any]]) -> None:
+    """Propagate updated directory full_name to active/registered candidates and bust summary caches."""
+    if not rows:
+        return
+    name_by_roll = {r["roll_number"]: r.get("full_name") for r in rows}
+    rolls = list(name_by_roll.keys())
+    touched_slots = set()
+    for i in range(0, len(rolls), 200):
+        cands = repo.select(
+            "candidates",
+            {"roll_number": rolls[i : i + 200]},
+            columns="slot_id,roll_number,full_name,status",
+        )
+        for c in cands:
+            sid = str(c.get("slot_id") or "").strip()
+            if sid:
+                touched_slots.add(sid)
+            new_name = name_by_roll.get(c["roll_number"])
+            if (
+                c.get("status") != "SUBMITTED"
+                and new_name
+                and new_name != c.get("full_name")
+            ):
+                with service.lock_for(c["slot_id"], c["roll_number"]):
+                    service._update_candidate(
+                        c["slot_id"], c["roll_number"], {"full_name": new_name}
+                    )
+                hub.publish_faculty(
+                    "candidate_changed", c["slot_id"], roll_number=c["roll_number"]
+                )
+    if touched_slots:
+        with service._cache_lock:
+            for sid in touched_slots:
+                service._summary_cache.pop(sid, None)
 
 
 def _upsert_students(rows: List[Dict[str, Any]]) -> int:
@@ -6784,16 +6892,19 @@ def _upsert_students(rows: List[Dict[str, Any]]) -> int:
             for s in repo.select(
                 "academic_students",
                 {"roll_number": chunk},
-                columns="id,roll_number,created_at,password_hash,password_plain",
+                columns="id,roll_number,created_at,password_hash,password_plain,profile_pic_b64",
             ):
                 existing[s["roll_number"]] = s
     now_ts = utcnow()
     for r in rows:
         pw_explicit = r.pop("_pw_explicit", True)
+        has_pic = r.pop("_has_pic", False)
         ex = existing.get(r["roll_number"])
         r["id"] = ex["id"] if ex else f"stu-{r['roll_number'].lower()}"
         r["created_at"] = ex["created_at"] if ex else now_ts
         r["updated_at"] = now_ts
+        if not has_pic:
+            r["profile_pic_b64"] = (ex.get("profile_pic_b64") or "") if ex else ""
         if ex and not pw_explicit:
             if ex.get("password_hash"):
                 r["password_hash"] = ex["password_hash"]
@@ -6802,6 +6913,7 @@ def _upsert_students(rows: List[Dict[str, Any]]) -> int:
                 r["password_plain"] = ex["password_plain"]
     for i in range(0, len(rows), 200):
         repo.upsert("academic_students", rows[i : i + 200], "roll_number")
+    _sync_directory_updates_to_candidates(rows)
     return len(rows)
 
 
@@ -6817,6 +6929,7 @@ def add_student(req: StudentIn, user=Depends(faculty_editor)):
     service.audit(
         user["email"], user["role"], "STUDENT_SAVED", target=row["roll_number"]
     )
+    hub.publish_faculty("directory_changed", roll_number=row["roll_number"])
     return {"student": _public_student(row)}
 
 
@@ -6830,10 +6943,13 @@ def bulk_students(req: BulkStudents, user=Depends(faculty_editor)):
                 continue
             seen.add(r["roll_number"])
             rows.append(r)
-        except ValueError as exc:
-            errors.append(f"row {i + 1}: {exc}")
+        except (ValueError, ServiceError) as exc:
+            msg = exc.detail if isinstance(exc, ServiceError) else str(exc)
+            errors.append(f"row {i + 1}: {msg}")
     n = _upsert_students(rows)
     service.audit(user["email"], user["role"], "STUDENTS_BULK", details={"count": n})
+    if n > 0:
+        hub.publish_faculty("directory_changed", count=n)
     return {"enrolled_count": n, "errors": errors}
 
 
@@ -6955,8 +7071,9 @@ async def upload_students(
             try:
                 row_item = _student_row(d, clean_target if clean_target in valid_years else None)
                 ok_map[row_item["roll_number"]] = row_item
-            except ValueError as exc:
-                errs.append(f"row {i + 2}: {exc}")
+            except (ValueError, ServiceError) as exc:
+                msg = exc.detail if isinstance(exc, ServiceError) else str(exc)
+                errs.append(f"row {i + 2}: {msg}")
         return list(ok_map.values()), errs
 
     rows_ok, errors = await run_in_threadpool(_parse_and_hash)
@@ -6970,6 +7087,8 @@ async def upload_students(
         name,
         {"count": n},
     )
+    if n > 0:
+        hub.publish_faculty("directory_changed", count=n)
     return {"enrolled_count": n, "errors": errors[:50]}
 
 
@@ -7032,8 +7151,10 @@ def students_template(user=Depends(faculty_auth)):
 
 @app.delete("/api/faculty/students/{roll}")
 def delete_student(roll: str, user=Depends(super_admin)):
-    repo.delete("academic_students", {"roll_number": roll.upper()})
-    service.audit(user["email"], user["role"], "STUDENT_DELETED", target=roll.upper())
+    clean_roll = roll.strip().upper()
+    repo.delete("academic_students", {"roll_number": clean_roll})
+    service.audit(user["email"], user["role"], "STUDENT_DELETED", target=clean_roll)
+    hub.publish_faculty("directory_changed", roll_number=clean_roll)
     return {"success": True}
 
 
@@ -7102,6 +7223,7 @@ def student_password(roll: str, req: ResetPw, user=Depends(faculty_editor)):
     service.audit(
         user["email"], user["role"], "STUDENT_PASSWORD_RESET", target=roll.upper()
     )
+    hub.publish_faculty("directory_changed", roll_number=roll.upper())
     return {"success": True}
 
 
@@ -7110,9 +7232,14 @@ def faculty_users(user=Depends(faculty_auth)):
     if user.get("role") == "INVIGILATOR":
         raise HTTPException(403, "Invigilators do not have access to user management.")
     rows = repo.select("faculty_users", order=[("created_at", False)])
-    return {
-        "users": [{k: v for k, v in r.items() if k != "password_hash"} for r in rows]
-    }
+    avatar_map = _get_faculty_avatars_bulk([r.get("email") or "" for r in rows])
+    out = []
+    for r in rows:
+        item = {k: v for k, v in r.items() if k != "password_hash"}
+        em = str(item.get("email") or "").strip().lower()
+        item["profile_pic_b64"] = avatar_map[em] if em in avatar_map else (item.get("profile_pic_b64") or "")
+        out.append(item)
+    return {"users": out}
 
 
 @app.post("/api/faculty/users")
@@ -7163,6 +7290,7 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
         target=email,
         details={"role": req.role},
     )
+    hub.publish_faculty("faculty_users_changed", email=email)
     return faculty_users(user)
 
 
@@ -7223,6 +7351,8 @@ def update_faculty_user(email: str, req: FacultyUserUpdate, user=Depends(super_a
         target=email,
         details={k: v for k, v in upd.items() if k != "password_hash"},
     )
+    hub.publish_faculty("faculty_users_changed", email=email)
+    hub.publish_faculty("faculty_profile_changed", email=email)
     return faculty_users(user)
 
 
@@ -7250,6 +7380,7 @@ def set_faculty_active(email: str, req: UserActive, user=Depends(super_admin)):
         "FACULTY_USER_ACTIVE" if req.is_active else "FACULTY_USER_DISABLED",
         target=email,
     )
+    hub.publish_faculty("faculty_users_changed", email=email)
     return faculty_users(user)
 
 
@@ -7259,8 +7390,10 @@ def delete_faculty_user(email: str, user=Depends(super_admin)):
     if email == user["email"]:
         raise HTTPException(400, "You cannot delete your own account.")
     repo.delete("faculty_users", {"email": email})
+    repo.delete("system_settings", {"key": _faculty_avatar_key(email)})
     _invalidate_faculty_cache(email)
     service.audit(user["email"], user["role"], "FACULTY_USER_DELETED", target=email)
+    hub.publish_faculty("faculty_users_changed", email=email)
     return faculty_users(user)
 
 
@@ -7323,16 +7456,31 @@ def update_faculty_profile(req: Dict[str, Any], user=Depends(faculty_auth)):
             if not is_admin:
                 raise HTTPException(403, "Only Super Admin can change department assignment.")
             upd["department"] = new_dept
+    pic_changed = False
+    if "profile_pic_b64" in req and req["profile_pic_b64"] is not None:
+        _set_faculty_avatar(user["email"], req["profile_pic_b64"])
+        pic_changed = True
     if upd:
         upd["updated_at"] = utcnow()
         repo.update("faculty_users", upd, {"email": user["email"]})
+    if upd or pic_changed:
         _invalidate_faculty_cache(user["email"])
         service.audit(
-            user["email"], user["role"], "PROFILE_UPDATED", target=user["email"]
+            user["email"],
+            user["role"],
+            "PROFILE_UPDATED",
+            target=user["email"],
+            details={"has_photo": bool(_get_faculty_avatar(user["email"]))} if pic_changed else {},
         )
+        hub.publish_faculty("faculty_profile_changed", email=user["email"])
+        hub.publish_faculty("faculty_users_changed", email=user["email"])
     rows = repo.select("faculty_users", {"email": user["email"]}, limit=1)
     updated = rows[0]
-    return {"user": {k: v for k, v in updated.items() if k != "password_hash"}}
+    user_pub = {k: v for k, v in updated.items() if k != "password_hash"}
+    user_pub["profile_pic_b64"] = _get_faculty_avatar(
+        user["email"], updated.get("profile_pic_b64") or ""
+    )
+    return {"user": user_pub}
 
 
 # =============================================================================

@@ -210,7 +210,16 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
         </div>
 
         <div className="stu-grid4">
-          <div><span>Candidate</span><b>{state.full_name}</b></div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {state.profile_pic_b64 ? (
+              <img src={state.profile_pic_b64} alt={state.full_name} style={{ width: 34, height: 34, borderRadius: '50%', objectFit: 'cover', border: '1.5px solid #38bdf8', flexShrink: 0 }} />
+            ) : (
+              <span style={{ width: 34, height: 34, borderRadius: '50%', background: 'linear-gradient(135deg, #2563eb, #0284c7)', color: '#fff', fontWeight: 800, fontSize: '.76rem', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                {(state.full_name || state.roll_number || 'S').slice(0, 2).toUpperCase()}
+              </span>
+            )}
+            <div style={{ minWidth: 0 }}><span>Candidate</span><b style={{ display: 'block', overflowWrap: 'anywhere' }}>{state.full_name}</b></div>
+          </div>
           <div><span>Roll number</span><b className="mono" style={{ color: isDark ? '#38bdf8' : '#0284c7' }}>{state.roll_number}</b></div>
           <div><span>Question set</span><b style={{ color: isDark ? '#34d399' : '#059669' }}>{state.assigned_set?.replace('_', ' ')}</b></div>
           <div><span>Duration</span><b style={{ color: isDark ? '#fbbf24' : '#b45309' }}><Clock size={13} /> {Math.round((state.timing?.total_seconds || (slot.duration_mins ? slot.duration_mins * 60 : 0)) / 60)} min</b></div>

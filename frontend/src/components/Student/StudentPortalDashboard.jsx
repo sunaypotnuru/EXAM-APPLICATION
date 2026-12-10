@@ -9,6 +9,7 @@ import { useBranding } from '../../hooks/useBranding';
 import { detectNativeRuntime, detectPlatform, studentApi, syncDesktopChrome, tokens } from '../../services/api';
 import { backdropDismissHandlers } from '../../utils/backdropDismiss';
 import { checkDesktopPermissions, PERMISSION_LABELS, requestDesktopPermissions, warmMediaStreams } from '../../utils/permissionPreflight';
+import { compressImageToDataUrl } from '../../utils/imageUpload';
 
 function fmtWhen(iso) {
   if (!iso) return 'TBA / Live Slot';
@@ -24,36 +25,6 @@ async function probeHealthCheck() {
   const resp = await fetch('/api/health', { cache: 'no-store' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
   return Math.max(1, Date.now() - start);
-}
-
-function compressImageToDataUrl(file, maxSide = 256) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read selected image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Unsupported or corrupted image file.'));
-      img.onload = () => {
-        try {
-          const scale = Math.min(1, maxSide / Math.max(img.width || maxSide, img.height || maxSide));
-          const w = Math.max(1, Math.round((img.width || maxSide) * scale));
-          const h = Math.max(1, Math.round((img.height || maxSide) * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (!ctx) return reject(new Error('Canvas 2D context unavailable.'));
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
-          resolve(dataUrl);
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error('Failed compressing selected image.'));
-        }
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 function AvatarBadge({ student, size = 38 }) {
@@ -228,16 +199,17 @@ export default function StudentPortalDashboard() {
   }, []);
 
   useEffect(() => {
-    if (!detailSlot && !launchModal) return undefined;
+    if (!detailSlot && !launchModal && !transcriptModal) return undefined;
     const onKey = (e) => {
       if (e.key === 'Escape') {
         setDetailSlot(null);
+        setTranscriptModal(null);
         if (!launchBusy) setLaunchModal(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [detailSlot, launchModal, launchBusy]);
+  }, [detailSlot, launchModal, transcriptModal, launchBusy]);
 
   const loadExams = useCallback(async () => {
     setLoading(true);
@@ -337,6 +309,19 @@ export default function StudentPortalDashboard() {
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
   }, [signedIn]);
+
+  useEffect(() => {
+    if (!signedIn || portalPage !== 'profile') return undefined;
+    let active = true;
+    studentApi.portalProfile()
+      .then((prof) => {
+        if (active && prof) {
+          setStudent((prev) => ({ ...(prev || {}), ...prof }));
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [signedIn, portalPage]);
 
   const handlePortalSignIn = async (e) => {
     e.preventDefault();
@@ -855,13 +840,26 @@ export default function StudentPortalDashboard() {
             <span>{portalDark ? 'Daylight Theme' : 'Midnight Theme'}</span>
           </button>
 
-          <div className="stu-suser">
+          <div
+            className="stu-suser"
+            role="button"
+            tabIndex={0}
+            title="View Profile & Settings"
+            style={{ cursor: 'pointer' }}
+            onClick={() => setPortalPage('profile')}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPortalPage('profile'); } }}
+          >
             <AvatarBadge student={student} size={36} />
             <div style={{ minWidth: 0, flex: 1 }}>
               <b>{student?.full_name || student?.roll_number || 'Student'}</b>
               <span>{student?.roll_number || ''}</span>
             </div>
-            <button type="button" className="stu-icon-btn dark" title="Sign out" onClick={handlePortalLogout}>
+            <button
+              type="button"
+              className="stu-icon-btn dark"
+              title="Sign out"
+              onClick={(e) => { e.stopPropagation(); handlePortalLogout(); }}
+            >
               <LogOut size={16} />
             </button>
           </div>
@@ -871,7 +869,7 @@ export default function StudentPortalDashboard() {
       <main className="stu-main">
         <div className="stu-page">
           <div className="stu-page-head">
-            <div>
+            <div style={{ minWidth: 0, flex: '1 1 320px', overflowWrap: 'anywhere' }}>
               <h1>
                 {portalPage === 'download' && 'Download ExamProctor Desktop'}
                 {portalPage === 'overview' && `Welcome back, ${student?.full_name || student?.roll_number || 'Student'}`}
@@ -885,6 +883,15 @@ export default function StudentPortalDashboard() {
               </p>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`stu-profile-pill${portalPage === 'profile' ? ' on' : ''}`}
+                onClick={() => setPortalPage('profile')}
+                title="Open Profile & Account Security"
+              >
+                <AvatarBadge student={student} size={24} />
+                <span>{student?.full_name || student?.roll_number || 'Profile'}</span>
+              </button>
               <span className={`stu-conn-pill ${isOnline ? 'on' : ''}`}>
                 {isOnline ? <Wifi size={13} /> : <WifiOff size={13} />}
                 {isOnline ? 'Connected' : 'Offline'}
@@ -1258,7 +1265,7 @@ export default function StudentPortalDashboard() {
                 <h3 style={{ marginTop: 0 }}>Profile Picture &amp; Student Identity</h3>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 16, marginBottom: 16, flexWrap: 'wrap' }}>
                   <AvatarBadge student={student} size={74} />
-                  <div>
+                  <div style={{ minWidth: 0, flex: '1 1 200px', overflowWrap: 'anywhere' }}>
                     <div style={{ fontWeight: 800, fontSize: '1.05rem' }}>{student?.full_name || student?.roll_number}</div>
                     <div className="stu-portal-muted" style={{ fontSize: '.84rem' }}>
                       {student?.roll_number} · {student?.department || 'Department'} · {student?.year || ''}
@@ -1282,10 +1289,12 @@ export default function StudentPortalDashboard() {
                   </div>
                 )}
                 <div className="stu-detail-cards">
+                  <div><span>Full Name</span><b>{student?.full_name || '—'}</b></div>
                   <div><span>Roll Number</span><b>{student?.roll_number || '—'}</b></div>
-                  <div><span>Email</span><b>{student?.email || '—'}</b></div>
+                  <div><span>Department</span><b>{student?.department || '—'}</b></div>
                   <div><span>Academic Year</span><b>{student?.year || '—'}</b></div>
                   <div><span>Section</span><b>{student?.section || '—'}</b></div>
+                  <div className="wide"><span>Email</span><b>{student?.email || '—'}</b></div>
                 </div>
               </div>
 

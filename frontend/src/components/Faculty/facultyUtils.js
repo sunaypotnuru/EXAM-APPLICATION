@@ -158,6 +158,7 @@ export function getStoredAcademicYears() {
 }
 export const LANGUAGE_OPTIONS = [
   ['python', 'Python'], ['c', 'C'], ['cpp', 'C++'], ['java', 'Java'], ['javascript', 'JavaScript'], ['typescript', 'TypeScript'],
+  ['html', 'HTML5'], ['css', 'CSS3'], ['react', 'React (JSX/TSX)'],
   ['go', 'Go'], ['rust', 'Rust'], ['php', 'PHP'], ['ruby', 'Ruby'], ['r', 'R'], ['bash', 'Bash'], ['sql', 'SQL'],
 ];
 

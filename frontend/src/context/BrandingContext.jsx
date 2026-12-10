@@ -77,6 +77,25 @@ export function BrandingProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    const syncOnVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      try {
+        const lastTs = Number(localStorage.getItem('uai_branding_ts') || 0);
+        if (lastTs && (Date.now() - lastTs) < 20000) return;
+      } catch {
+        /* ignore */
+      }
+      reloadBranding();
+    };
+    window.addEventListener('focus', syncOnVisible);
+    document.addEventListener('visibilitychange', syncOnVisible);
+    return () => {
+      window.removeEventListener('focus', syncOnVisible);
+      document.removeEventListener('visibilitychange', syncOnVisible);
+    };
+  }, [reloadBranding]);
+
+  useEffect(() => {
     const title = branding?.portal_title || DEFAULT_BRANDING.portal_title;
     document.title = title;
     const shortName = (branding?.short_name || '').trim();
