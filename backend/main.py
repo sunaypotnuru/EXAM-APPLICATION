@@ -8154,6 +8154,7 @@ if __name__ == "__main__":
         app,
         host=SERVER_HOST,
         port=SERVER_PORT,
+        loop="asyncio",
         ws_max_size=4 * 1024 * 1024,
         limit_concurrency=MAX_IN_FLIGHT_HTTP,
         backlog=4096,
