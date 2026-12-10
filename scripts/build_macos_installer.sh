@@ -180,6 +180,24 @@ notarize_and_staple() {
   fi
 }
 
+create_dmg_with_retry() {
+  local vol_name="$1"
+  local src_dir="$2"
+  local out_dmg="$3"
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    rm -f "$out_dmg"
+    # Spotlight/diskimages-helper on macOS CI runners can transiently hold the volume busy during UDZO creation.
+    if hdiutil create -volname "$vol_name" -srcfolder "$src_dir" -ov -format UDZO "$out_dmg"; then
+      return 0
+    fi
+    echo "hdiutil create failed (attempt ${attempt}/5), detaching any stale mount and retrying..." >&2
+    hdiutil detach "/Volumes/${vol_name}" -force >/dev/null 2>&1 || true
+    sleep $((attempt * 3))
+  done
+  return 1
+}
+
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 
 # ==============================================================================
@@ -353,7 +371,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
 Double-click ExamProctor-${VERSION}-${ARCH}.pkg inside this disk image to install ExamProctor and its crash-recovery service.
 On macOS Sequoia / Sonoma Gatekeeper warnings, click Done then open System Settings -> Privacy & Security -> Open Anyway (or Control-click the .pkg -> Open on older macOS).
 TXT
-  hdiutil create -volname "ExamProctor $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$FINAL_DMG"
+  create_dmg_with_retry "ExamProctor $VERSION" "$DMG_STAGE" "$FINAL_DMG"
   [ -n "${CODESIGN_IDENTITY:-}" ] && codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$FINAL_DMG"
   notarize_and_staple "$FINAL_PKG"
   notarize_and_staple "$FINAL_DMG"
@@ -465,7 +483,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   mkdir -p "$FAC_DMG_STAGE"
   cp -R "$FAC_APP" "$FAC_DMG_STAGE/"
   ln -sf /Applications "$FAC_DMG_STAGE/Applications"
-  hdiutil create -volname "ExamProctor Faculty $VERSION" -srcfolder "$FAC_DMG_STAGE" -ov -format UDZO "$FAC_DMG"
+  create_dmg_with_retry "ExamProctor Faculty $VERSION" "$FAC_DMG_STAGE" "$FAC_DMG"
   [ -n "${CODESIGN_IDENTITY:-}" ] && codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$FAC_DMG"
   notarize_and_staple "$FAC_PKG"
   notarize_and_staple "$FAC_DMG"
