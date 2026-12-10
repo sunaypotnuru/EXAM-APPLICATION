@@ -10,7 +10,7 @@ export default function AnomaliesPage({ go }) {
   const toast = useToast();
   const live = useContext(LiveContext);
   const { data, error, loading, reload } = useAsync(() => facultyApi.telemetry({ limit: 500 }), []);
-  const { data: slotsData } = useAsync(() => facultyApi.slots(), []);
+  const { data: slotsData, reload: reloadSlots } = useAsync(() => facultyApi.slots(), []);
   const [liveEvents, setLiveEvents] = useState([]);
   const [lockTarget, setLockTarget] = useState(null);
   const [lockReason, setLockReason] = useState('');
@@ -21,9 +21,10 @@ export default function AnomaliesPage({ go }) {
     const isConn = !!live?.connected;
     if (isConn && !wasConnectedRef.current) {
       reload();
+      reloadSlots();
     }
     wasConnectedRef.current = isConn;
-  }, [live?.connected, reload]);
+  }, [live?.connected, reload, reloadSlots]);
 
   useEffect(() => {
     try {
@@ -36,6 +37,10 @@ export default function AnomaliesPage({ go }) {
   const slotMap = useMemo(() => Object.fromEntries((slotsData?.slots || []).map((s) => [s.id, s])), [slotsData]);
 
   useLiveEvent((m) => {
+    if (m.event === 'slot_changed') {
+      reloadSlots();
+      return;
+    }
     if (m.event === 'telemetry' && m.telemetry) {
       const sid = m.slot_id || m.telemetry.slot_id;
       const s = slotMap[sid] || {};

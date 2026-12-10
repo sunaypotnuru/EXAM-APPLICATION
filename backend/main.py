@@ -3847,13 +3847,23 @@ async def ws_student(websocket: WebSocket):
                 await websocket.close(code=1008)
                 return
             if msg.get("type") == "hb":
+                new_focus = bool(msg.get("focus", True))
+                prev_focus = presence.get(slot_id, roll)["focus"]
                 presence.browser_heartbeat(
                     slot_id,
                     roll,
-                    focus=bool(msg.get("focus", True)),
+                    focus=new_focus,
                     visible=bool(msg.get("visible", True)),
                     fs=bool(msg.get("fs", True)),
                 )
+                if prev_focus != new_focus:
+                    hub.publish_faculty(
+                        "presence",
+                        slot_id,
+                        roll_number=roll,
+                        online=True,
+                        focus=new_focus,
+                    )
             else:
                 presence.browser_seen(slot_id, roll)
             if msg.get("type") == "ping":
@@ -5137,6 +5147,13 @@ def cand_warn(slot_id: str, roll: str, req: WarningIn, user=Depends(faculty_auth
         slot["id"],
         roll.upper(),
         {"warning": warn_text, "by": user.get("full_name")},
+    )
+
+    hub.publish_faculty(
+        "slot_message",
+        slot["id"],
+        message_row=msg_row,
+        roll_number=roll.upper(),
     )
 
     hub.publish_faculty(
@@ -6746,6 +6763,7 @@ def add_subject(req: SubjectIn, user=Depends(super_admin)):
                 {"id": req.id},
             )
             service.audit(user["email"], user["role"], "SUBJECT_SAVED", target=code)
+            hub.publish_faculty("subjects_changed", code=code)
             return {
                 "subjects": repo.select("academic_subjects", order=[("subject_code", False)])
             }
@@ -6760,6 +6778,7 @@ def add_subject(req: SubjectIn, user=Depends(super_admin)):
     }
     repo.upsert("academic_subjects", row, "subject_code")
     service.audit(user["email"], user["role"], "SUBJECT_SAVED", target=code)
+    hub.publish_faculty("subjects_changed", code=code)
     return {
         "subjects": repo.select("academic_subjects", order=[("subject_code", False)])
     }
@@ -6769,6 +6788,7 @@ def add_subject(req: SubjectIn, user=Depends(super_admin)):
 def delete_subject(subject_id: str, user=Depends(super_admin)):
     repo.delete("academic_subjects", {"id": subject_id})
     service.audit(user["email"], user["role"], "SUBJECT_DELETED", target=subject_id)
+    hub.publish_faculty("subjects_changed", subject_id=subject_id)
     return {
         "subjects": repo.select("academic_subjects", order=[("subject_code", False)])
     }
@@ -7180,6 +7200,17 @@ def delete_student(roll: str, user=Depends(super_admin)):
     clean_roll = roll.strip().upper()
     repo.delete("academic_students", {"roll_number": clean_roll})
     service.invalidate_student_pic_cache([clean_roll])
+    touched = {
+        str(c.get("slot_id") or "").strip()
+        for c in repo.select(
+            "candidates", {"roll_number": clean_roll}, columns="slot_id"
+        )
+        if c.get("slot_id")
+    }
+    if touched:
+        with service._cache_lock:
+            for sid in touched:
+                service._summary_cache.pop(sid, None)
     service.audit(user["email"], user["role"], "STUDENT_DELETED", target=clean_roll)
     hub.publish_faculty("directory_changed", roll_number=clean_roll)
     return {"success": True}
@@ -7606,10 +7637,17 @@ async def ws_faculty(websocket: WebSocket):
             if msg is None:
                 continue
             msg_sid = msg.get("slot_id")
+            if msg.get("event") == "audit_log":
+                if user_role == "INVIGILATOR":
+                    continue
+                if not msg_sid and user_role != "SUPER_ADMIN":
+                    continue
             if msg_sid and sub.slot_id and str(sub.slot_id).strip() != str(msg_sid).strip():
                 continue
             if user_role != "SUPER_ADMIN" and msg_sid:
                 slot_obj = await run_in_threadpool(service.get_slot, msg_sid, True)
+                if slot_obj is None:
+                    slot_obj = service.get_deleted_slot_acl(msg_sid)
                 if not _ws_slot_ok(slot_obj):
                     continue
             await asyncio.wait_for(websocket.send_json(msg), timeout=5.0)

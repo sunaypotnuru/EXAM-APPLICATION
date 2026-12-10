@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Radio, Users, Wifi, CheckCircle2, Lock, AlertTriangle, ShieldAlert, CalendarClock, ArrowRight } from 'lucide-react';
 import { Stat, StatusBadge, Sev, Empty } from '../common';
 import { useAsync, fmtTime, useThrottled } from '../facultyUtils';
@@ -8,9 +8,21 @@ import { useLiveEvent, useLive } from '../../../hooks/useFacultySocket';
 export default function DashboardPage({ go, user }) {
   const dash = useAsync(() => facultyApi.dashboard(), [], { interval: 30000 });
   const recent = useAsync(() => facultyApi.telemetry({ min_severity: 'MEDIUM', limit: 60 }), []);
-  const { feed } = useLive();
-  const refresh = useThrottled(dash.reload, 700);
-  const bgRefresh = useThrottled(dash.reload, 8000);
+  const reloadDash = dash.reload;
+  const reloadRecent = recent.reload;
+  const { feed, connected } = useLive();
+  const refresh = useThrottled(reloadDash, 700);
+  const presenceRefresh = useThrottled(reloadDash, 1000);
+  const bgRefresh = useThrottled(reloadDash, 8000);
+  const wasConnectedRef = useRef(!!connected);
+  useEffect(() => {
+    const isConn = !!connected;
+    if (isConn && !wasConnectedRef.current) {
+      reloadDash();
+      reloadRecent();
+    }
+    wasConnectedRef.current = isConn;
+  }, [connected, reloadDash, reloadRecent]);
   useLiveEvent((m) => {
     if (m.event === 'telemetry' && m.telemetry) {
       const t = m.telemetry;
@@ -39,10 +51,10 @@ export default function DashboardPage({ go, user }) {
       return;
     }
     if (m.event === 'presence') {
-      bgRefresh();
+      presenceRefresh();
       return;
     }
-    if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed'].includes(m.event)) {
+    if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'directory_changed'].includes(m.event)) {
       refresh();
     }
   });

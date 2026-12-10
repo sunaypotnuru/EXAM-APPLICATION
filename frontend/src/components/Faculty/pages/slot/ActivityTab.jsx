@@ -1,15 +1,62 @@
-import React, { useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { MessageSquare, ScrollText, RefreshCw, Filter } from 'lucide-react';
 import { Empty } from '../../common';
-import { useAsync, fmtDateTime, useToast } from '../../facultyUtils';
+import { useAsync, fmtDateTime, useThrottled, useToast } from '../../facultyUtils';
 import { facultyApi } from '../../../../services/api';
+import { LiveContext, useLiveEvent } from '../../../../hooks/useFacultySocket';
 
 export default function ActivityTab({ slot }) {
   const toast = useToast();
+  const live = useContext(LiveContext);
   const msgs = useAsync(() => facultyApi.messages(slot.id), [slot.id], { interval: 20000 });
   const audit = useAsync(() => facultyApi.slotAudit(slot.id), [slot.id], { interval: 20000 });
+  const reloadMsgs = msgs.reload;
+  const reloadAudit = audit.reload;
   const [actorFilter, setActorFilter] = useState('ALL');
   const [actionFilter, setActionFilter] = useState('ALL');
+  const wasConnectedRef = useRef(!!live?.connected);
+
+  const throttledMsgsReload = useThrottled(reloadMsgs, 600);
+  const throttledAuditReload = useThrottled(reloadAudit, 600);
+
+  useEffect(() => {
+    const isConn = !!live?.connected;
+    if (isConn && !wasConnectedRef.current) {
+      reloadMsgs();
+      reloadAudit();
+    }
+    wasConnectedRef.current = isConn;
+  }, [live?.connected, reloadMsgs, reloadAudit]);
+
+  useLiveEvent((m) => {
+    if (m.slot_id !== slot.id) return;
+    if (m.event === 'slot_message' && m.message_row) {
+      const row = m.message_row;
+      msgs.setData((prev) => {
+        const list = prev?.messages || [];
+        if (row.id && list.some((x) => x.id === row.id)) return prev;
+        return { ...(prev || {}), messages: [row, ...list] };
+      });
+      throttledMsgsReload();
+      return;
+    }
+    if (m.event === 'audit_log' && m.audit) {
+      const entry = m.audit;
+      audit.setData((prev) => {
+        const list = prev?.audit || [];
+        if (entry.id && list.some((x) => x.id === entry.id)) return prev;
+        return { ...(prev || {}), audit: [entry, ...list] };
+      });
+      throttledAuditReload();
+      return;
+    }
+    if (['audit_log', 'slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) {
+      throttledAuditReload();
+    }
+    if (['slot_message', 'candidate_warned'].includes(m.event)) {
+      throttledMsgsReload();
+    }
+  }, [slot.id]);
 
   const rawAudit = useMemo(() => audit.data?.audit || [], [audit.data?.audit]);
   const actors = useMemo(() => Array.from(new Set(rawAudit.map((a) => a.actor).filter(Boolean))).sort(), [rawAudit]);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, Rocket, Flag, Pencil, Copy, Trash2, Download, FileSpreadsheet, Eye, EyeOff, RotateCcw, UserCheck, MapPin, Clock, Layers, Activity,
   Users, FileText, ShieldAlert, Award, GitCompare, ScrollText, Radio, Volume2, VolumeX,
@@ -15,7 +15,7 @@ import ResultsTab from './slot/ResultsTab';
 import SimilarityTab from './slot/SimilarityTab';
 import ActivityTab from './slot/ActivityTab';
 import { facultyApi } from '../../../services/api';
-import { useLiveEvent } from '../../../hooks/useFacultySocket';
+import { LiveContext, useLiveEvent } from '../../../hooks/useFacultySocket';
 
 const TABS = [
   ['monitor', Activity, 'Live Monitor'], ['candidates', Users, 'Candidates & Sets'], ['papers', FileText, 'Question Papers'],
@@ -88,6 +88,13 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
   useEffect(() => {
     deletingRef.current = false;
   }, [slotId]);
+  const live = useContext(LiveContext);
+  const wasConnectedRef = useRef(!!live?.connected);
+  useEffect(() => {
+    const isConn = !!live?.connected;
+    if (isConn && !wasConnectedRef.current && !deletingRef.current) reload();
+    wasConnectedRef.current = isConn;
+  }, [live?.connected, reload]);
   const refresh = useThrottled(() => {
     if (!deletingRef.current) reload();
   }, 600);
@@ -95,7 +102,12 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
     if (!deletingRef.current) reload();
   }, 8000);
   useLiveEvent((m) => {
-    if (deletingRef.current || m.slot_id !== slotId) return;
+    if (deletingRef.current) return;
+    if (m.event === 'directory_changed') {
+      refresh();
+      return;
+    }
+    if (m.slot_id !== slotId) return;
     if (m.event === 'slot_changed' && m.status === 'DELETED') {
       deletingRef.current = true;
       go('slots');
@@ -116,7 +128,7 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
       }
       return;
     }
-    if (['slot_changed', 'submission', 'submission_removed', 'candidate_changed', 'evaluation'].includes(m.event)) refresh();
+    if (['slot_changed', 'submission', 'submission_removed', 'candidate_changed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) refresh();
   }, [slotId]);
   const editor = user?.role !== 'INVIGILATOR';
   const isInvigilator = user?.role === 'INVIGILATOR';

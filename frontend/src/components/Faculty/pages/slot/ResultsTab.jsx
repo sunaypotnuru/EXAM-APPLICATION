@@ -35,8 +35,14 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
   const submitted = rows.filter((c) => c.status === 'SUBMITTED').length;
 
   useLiveEvent((m) => {
-    if (isRestricted || m.slot_id !== slot.id) return;
-    if (['submission', 'submission_removed', 'evaluation', 'candidate_changed'].includes(m.event)) {
+    if (isRestricted) return;
+    if (m.event === 'directory_changed') {
+      reload();
+      subs.reload();
+      return;
+    }
+    if (m.slot_id !== slot.id) return;
+    if (['submission', 'submission_removed', 'evaluation', 'candidate_changed', 'slot_changed'].includes(m.event)) {
       reload();
       subs.reload();
     } else if (m.event === 'evaluate_progress') {

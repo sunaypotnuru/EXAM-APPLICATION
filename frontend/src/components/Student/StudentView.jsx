@@ -769,11 +769,10 @@ export default function StudentView({ state, setState, connected, agentOnline, m
       setFiles((f) => f.filter((x) => x.file_path !== p));
       setContents((c) => { const n = { ...c }; delete n[p]; return n; });
       setDirty((d) => { const n = { ...d }; delete n[p]; return n; });
-      setTabs((t) => t.filter((x) => x !== p));
-      setActiveFile((curr) => {
-        if (curr !== p) return curr;
-        const remaining = tabs.filter((x) => x !== p);
-        return remaining[remaining.length - 1] || null;
+      setTabs((t) => {
+        const remaining = t.filter((x) => x !== p);
+        setActiveFile((curr) => (curr === p ? (remaining[remaining.length - 1] || null) : curr));
+        return remaining;
       });
       toast(e.message, 'error');
     }

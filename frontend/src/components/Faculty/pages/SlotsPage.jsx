@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus, Search, CalendarClock, Users, AlertTriangle, CheckCircle2,
   Radio, UserCheck, Clock, MapPin, Copy, Trash2, ArrowRight,
@@ -8,13 +8,20 @@ import { useAsync, fmtDateTime, useThrottled, useToast } from '../facultyUtils';
 import SlotFormModal from '../SlotFormModal';
 import DeleteSlotModal from '../DeleteSlotModal';
 import { facultyApi } from '../../../services/api';
-import { useLiveEvent } from '../../../hooks/useFacultySocket';
+import { LiveContext, useLiveEvent } from '../../../hooks/useFacultySocket';
 
 const FILTERS = [['ALL', 'All slots'], ['LAUNCHED', 'Live'], ['DRAFT', 'Draft'], ['COMPLETED', 'Completed']];
 
 export default function SlotsPage({ go, user }) {
   const toast = useToast();
+  const live = useContext(LiveContext);
   const { data, loading, error, reload, setData } = useAsync(() => facultyApi.slots(), [], { interval: 30000 });
+  const wasConnectedRef = useRef(!!live?.connected);
+  useEffect(() => {
+    const isConn = !!live?.connected;
+    if (isConn && !wasConnectedRef.current) reload();
+    wasConnectedRef.current = isConn;
+  }, [live?.connected, reload]);
   const [filter, setFilter] = useState('ALL');
   const [q, setQ] = useState('');
   const [year, setYear] = useState('ALL');
@@ -47,7 +54,7 @@ export default function SlotsPage({ go, user }) {
       bgRefresh();
       return;
     }
-    if (['slot_changed', 'candidate_changed', 'submission'].includes(m.event)) refresh();
+    if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'directory_changed'].includes(m.event)) refresh();
   });
 
   const isInvigilator = user?.role === 'INVIGILATOR';

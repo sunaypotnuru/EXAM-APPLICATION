@@ -4,10 +4,14 @@ import { Empty, Field, FacultyConfirmModal } from '../common';
 import { executeWithConfirm } from '../confirmHelper';
 import { useAsync, useToast, getStoredDepartments } from '../facultyUtils';
 import { facultyApi } from '../../../services/api';
+import { useLiveEvent } from '../../../hooks/useFacultySocket';
 
 export default function SubjectsPage({ user, embedded = false }) {
   const toast = useToast();
-  const { data, setData } = useAsync(() => facultyApi.subjects(), []);
+  const { data, setData, reload } = useAsync(() => facultyApi.subjects(), []);
+  useLiveEvent((m) => {
+    if (m.event === 'subjects_changed') reload();
+  });
   const [departments, setDepartments] = useState(getStoredDepartments);
   const defaultDept = departments[0] || 'Computer Science & AI';
   const [f, setF] = useState({ subject_code: '', subject_name: '', department: defaultDept });

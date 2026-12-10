@@ -137,6 +137,7 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
           _deltaAt: Date.now(),
           online: m.online !== undefined ? m.online : prev[m.roll_number]?.online,
           agent_online: m.agent_online !== undefined ? m.agent_online : prev[m.roll_number]?.agent_online,
+          ...(m.focus !== undefined ? { focus: !!m.focus } : {}),
           last_activity_secs: m.online ? 0 : prev[m.roll_number]?.last_activity_secs,
         },
       }));
@@ -204,6 +205,10 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
           _deltaAt: Date.now(),
           status: 'SUBMITTED',
           has_submitted: true,
+          online: false,
+          agent_online: false,
+          is_locked: false,
+          is_paused: false,
           submit_mode: m.mode || 'MANUAL',
           submission_time: new Date().toISOString(),
         },
@@ -243,7 +248,7 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
       }
     }
 
-    if (['candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) {
+    if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) {
       refresh();
     } else if (['telemetry', 'presence', 'draft_saved'].includes(m.event)) {
       bgRefresh();

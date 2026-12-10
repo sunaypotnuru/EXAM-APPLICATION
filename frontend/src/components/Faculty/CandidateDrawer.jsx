@@ -331,9 +331,13 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
       load();
       return;
     }
+    if (m.slot_id === slot.id && m.event === 'slot_changed' && m.status !== 'DELETED') {
+      load();
+      return;
+    }
     const evRoll = m.roll_number || m.telemetry?.roll_number;
     if (m.slot_id === slot.id && evRoll === roll) {
-      if (['draft_saved', 'candidate_changed', 'submission', 'submission_removed', 'evaluation'].includes(m.event)) load();
+      if (['draft_saved', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) load();
       if (m.event === 'presence') {
         setInfo((prev) => {
           if (!prev) return prev;
@@ -344,6 +348,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               ...prevPres,
               ...(m.online !== undefined ? { browser_online: !!m.online } : {}),
               ...(m.agent_online !== undefined ? { agent_online: !!m.agent_online } : {}),
+              ...(m.focus !== undefined ? { focus: !!m.focus } : {}),
             },
           };
         });

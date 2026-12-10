@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import ExamLogo from '../Common/ExamLogo';
 import { detectPlatform, facultyApi, syncDesktopChrome } from '../../services/api';
+import useFacultySocket from '../../hooks/useFacultySocket';
 import { backdropDismissHandlers } from '../../utils/backdropDismiss';
 import { compressImageToDataUrl } from '../../utils/imageUpload';
 import '../../styles/student.css';
@@ -140,6 +141,8 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwFeedback, setPwFeedback] = useState({ type: '', text: '' });
   const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+  const { subscribe: subscribeLive } = useFacultySocket(true);
+  const portalSyncTimerRef = useRef(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -244,15 +247,23 @@ export default function FacultyBrowserPortal({ user, setUser, onLogout }) {
       }
     };
     const iv = setInterval(silentSync, 20000);
+    const unsubLive = subscribeLive((m) => {
+      if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'directory_changed', 'faculty_profile_changed', 'faculty_users_changed', 'presence', 'telemetry'].includes(m?.event)) {
+        if (portalSyncTimerRef.current) clearTimeout(portalSyncTimerRef.current);
+        portalSyncTimerRef.current = setTimeout(silentSync, 500);
+      }
+    });
     window.addEventListener('focus', onFocusOrVis);
     document.addEventListener('visibilitychange', onFocusOrVis);
     return () => {
       active = false;
       clearInterval(iv);
+      if (portalSyncTimerRef.current) clearTimeout(portalSyncTimerRef.current);
+      unsubLive();
       window.removeEventListener('focus', onFocusOrVis);
       document.removeEventListener('visibilitychange', onFocusOrVis);
     };
-  }, [isSuperAdmin, setUser]);
+  }, [isSuperAdmin, setUser, subscribeLive]);
 
   const groupedSlots = useMemo(() => {
     const live = [];

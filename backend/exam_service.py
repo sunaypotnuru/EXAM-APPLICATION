@@ -538,6 +538,44 @@ class ExamService:
         self._ticket_lock = threading.Lock()
         self._launch_tickets: Dict[str, Dict[str, Any]] = {}
         self._bootstrap_tokens: Dict[str, Dict[str, Any]] = {}
+        self._deleted_slot_acl: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+    def _remember_deleted_slot_acl(self, slot: Dict[str, Any]) -> None:
+        """Retain minimal slot ownership metadata briefly so deleted-slot WS events pass RBAC."""
+        if not slot or not slot.get("id"):
+            return
+        now = time.time()
+        acl = {
+            "id": str(slot["id"]),
+            "created_by": slot.get("created_by"),
+            "faculty_email": slot.get("faculty_email"),
+            "assigned_invigilators": list(slot.get("assigned_invigilators") or []),
+        }
+        with self._cache_lock:
+            stale = [k for k, (ts, _) in self._deleted_slot_acl.items() if now - ts > 300.0]
+            for k in stale:
+                self._deleted_slot_acl.pop(k, None)
+            if len(self._deleted_slot_acl) >= 200:
+                oldest = next(iter(self._deleted_slot_acl), None)
+                if oldest:
+                    self._deleted_slot_acl.pop(oldest, None)
+            self._deleted_slot_acl[str(slot["id"]).strip()] = (now, acl)
+
+    def get_deleted_slot_acl(self, slot_id: str) -> Optional[Dict[str, Any]]:
+        """Return retained ownership metadata for a recently deleted slot if still valid."""
+        sid = str(slot_id or "").strip()
+        if not sid:
+            return None
+        now = time.time()
+        with self._cache_lock:
+            entry = self._deleted_slot_acl.get(sid)
+            if not entry:
+                return None
+            ts, acl = entry
+            if now - ts > 300.0:
+                self._deleted_slot_acl.pop(sid, None)
+                return None
+            return dict(acl)
 
     def invalidate_student_pic_cache(self, rolls: Optional[Any] = None) -> None:
         """Clear cached student avatars so profile photo edits propagate immediately."""
@@ -650,6 +688,14 @@ class ExamService:
             )
 
             repo.insert("audit_log", audit_entry)
+            try:
+                hub.publish_faculty(
+                    "audit_log",
+                    str(slot_id or "").strip(),
+                    audit=audit_entry,
+                )
+            except Exception:
+                pass
         except Exception as exc:
             logger.error(
                 f"[AUDIT ERROR] Failed to log audit event: {exc}", exc_info=True
@@ -1602,6 +1648,7 @@ class ExamService:
                     "candidates", {"slot_id": slot["id"]}, columns="roll_number"
                 )
             ]
+            self._remember_deleted_slot_acl(slot)
             repo.delete("exam_slots", {"id": slot["id"]})  # cascades
             self._invalidate_slot(slot)
         from polyglot_sandbox import purge_workspace
@@ -2041,6 +2088,9 @@ class ExamService:
                 ):
                     self._propagate_mcq_sets_locked(slot, "SET_A", actor)
             self.audit(actor["email"], actor["role"], "PAPER_UPDATED", slot["id"], code)
+            hub.publish_faculty(
+                "slot_changed", slot["id"], status=slot.get("status"), paper_set=code
+            )
             return repo.select("question_sets", {"id": f"{slot['id']}:{code}"}, limit=1)[0]
 
     def propagate_mcq_sets(
@@ -6933,6 +6983,12 @@ th{{background:#f1f5f9;}}
             roll or "ALL",
             {"message": message[:200]},
         )
+        hub.publish_faculty(
+            "slot_message",
+            slot["id"],
+            message_row=row,
+            roll_number=row["roll_number"],
+        )
         return row
 
     def send_warning(
@@ -6987,6 +7043,19 @@ th{{background:#f1f5f9;}}
             slot["id"],
             clean_roll,
             {"message": warning_msg[:200]},
+        )
+        hub.publish_faculty(
+            "slot_message",
+            slot["id"],
+            message_row=row,
+            roll_number=clean_roll,
+        )
+        hub.publish_faculty(
+            "candidate_warned",
+            slot["id"],
+            roll_number=clean_roll,
+            message=warning_msg,
+            by=actor.get("full_name", "Invigilator"),
         )
         return {
             "success": True,
@@ -7322,6 +7391,7 @@ th{{background:#f1f5f9;}}
                 pass
             with self._cache_lock:
                 self._summary_cache.pop(slot["id"], None)
+                self._slots_overview_cache = None
         self.audit(
             actor["email"],
             actor["role"],
@@ -7333,6 +7403,14 @@ th{{background:#f1f5f9;}}
                 "graded_at": now_ts if marks is not None else None,
                 "graded_by": graded_by if marks is not None else "",
             },
+        )
+        hub.publish_faculty(
+            "evaluation",
+            slot["id"],
+            roll_number=clean_roll,
+            marks=marks,
+            graded_at=now_ts if marks is not None else None,
+            graded_by=graded_by if marks is not None else "",
         )
         return rows[0]
 
