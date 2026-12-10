@@ -387,7 +387,7 @@ jobs:
   build-native-installers:
     name: Build Native Installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    timeout-minutes: 45
     needs: [detect-changes, frontend-build-test]
     if: needs.detect-changes.outputs.run_agent_builds == 'true'
     strategy:
