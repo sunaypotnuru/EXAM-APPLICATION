@@ -1,32 +1,20 @@
 # ExamProctor — React Frontend
 
-Single-page Vite + React application bundled locally with Monaco Editor, xterm.js, and Lucide icons (zero external CDN requirements on exam LANs).
+Single-page React 19 + Vite 8 application bundled locally with Monaco Editor, xterm.js, Babel Standalone, and Lucide icons (zero external CDN requirements on exam LANs).
 
 ## Application Routes
 
-- `/` — Student Examination Portal (`src/components/Student`):
-  - **StudentPortalDashboard (`StudentPortalDashboard.jsx`)**: Web authentication (soft blue-to-white blended split layout), Overview, My Examinations (`Live` / `Upcoming` / `Completed` tabs), Results & Transcripts, `System Check` (`isStudentNative` desktop runtime only), self-service Profile Picture & Password management, and post-login Download Gate for external browsers (`ExamProctorSetup-x64.exe` / Apple Silicon & Intel macOS `.pkg`).
-  - **Locked Exam Shell (`StudentApp.jsx`, `StudentView.jsx`, `StudentMCQView.jsx`)**: Runs strictly inside native `ExamProctor/2.0` desktop runtime via `window.ExamProctorShell` QWebChannel (`syncDesktopChrome`, `startExamSession`, `finishExamSession`) for live Coding/SQL IDE and TCS iON-style MCQ/MSQ assessments, with `localStorage` (`uai_portal_token`, `uai_faculty_token`) vs `sessionStorage` (`uai_student_token`), server clock-skew-aware timers, top-right anomaly/invigilator alerts, bottom-left zero-point blocked-key toasts, bash/readline shortcuts in `.term`, and automatic webcam disconnect/permission retry (`WebcamCapture.jsx`).
-- `/unlock` (or `/#/unlock`) — Workstation Self-Recovery Portal (`UnlockPortal.jsx`): authenticates student credentials against the backend and guides native workstation restoration (`examproctor://restore` and `ExamProctor --restore`).
-- `/faculty` (or `/#/faculty`) — Faculty, Invigilator & Super Admin Portal (`src/components/Faculty`):
-  - **External Browser Portal (`FacultyBrowserPortal.jsx`)**: Authenticates faculty credentials and renders `Download App` (`ExamProctorFacultySetup-x64.exe` / Apple Silicon & Intel macOS `.dmg` & `.pkg` with Gatekeeper + macOS 15 Local Network guidance), `Overview`, read-only `My Exam Slots` (`Live` / `Draft` / `Completed`), and `Profile & Password` management.
-  - **Native Command Center (`FacultyView.jsx`, inside `ExamProctorFaculty/2.0`)**: Full slot creation & lifecycle management, live webcam/anomaly monitoring (`MonitorTab.jsx`), paper & MCQ authoring (`PapersTab.jsx`), similarity analysis, printable candidate slips (with hidden `<iframe>` print fallback), CSV/XLSX/ZIP exports, `Modal` busy-close guards, and `SUPER_ADMIN` governance (`SettingsPage.jsx`).
+* **`/` — Student Examination Portal (`src/components/Student/`):**
+  * **StudentPortalDashboard (`StudentPortalDashboard.jsx`):** Web authentication (soft blue-to-white blended split layout), Overview KPIs, My Examinations (`Live` / `Upcoming` / `Completed` tabs, view rules, entry-password modal), Results & Transcripts (score/MCQ breakdown, submitted code preview, offline HTML transcript downloads), Download App gate (Windows `.exe`/`.msi`, macOS Apple Silicon & Intel `.pkg`, plus emergency `.bat`/`.sh` restore scripts), in-app **System Check** (`isStudentNative` runtime with OS & Hardware Permissions Pre-Flight cards + emergency recovery buttons), and self-service Profile Picture & Password management.
+  * **Locked Exam Shell (`StudentApp.jsx`, `PreExamBriefing.jsx`, `StudentView.jsx`, `StudentMCQView.jsx`):** Runs inside native `ExamProctor/2.0` desktop runtime via `window.ExamProctorShell` (`QWebChannel` `syncTitleBar`, `checkPermissions`, `requestPermission`, `startExamSession`, `finishExamSession`) for live Coding/SQL IDEs and MCQ/MSQ assessments, with server clock-skew-aware timers, top-right critical anomaly/invigilator alerts, bottom-left zero-point blocked-key notices, live server-offline reconnection banner, bash/readline shortcuts in `.term`, and automatic webcam disconnect/hardware-absence handling (`WebcamCapture.jsx`).
+* **`/unlock` — Workstation Self-Recovery Portal (`UnlockPortal.jsx`):** Verifies student credentials and provides One-Click App Recovery (`examproctor://restore`), Offline CLI recovery (`ExamProctor --restore`), native re-installer links, and standalone Windows (`.bat`) / macOS (`.sh`) emergency restore script downloads.
+* **`/faculty` — Faculty, Invigilator & Super Admin Portal (`src/components/Faculty/`):**
+  * **External Browser Portal (`FacultyBrowserPortal.jsx`):** Authenticates faculty credentials and renders native Faculty app downloads (`ExamProctorFacultySetup-x64.exe`, macOS `arm64`/`x86_64` `.dmg`/`.pkg`), Overview, read-only My Exam Slots, and Profile & Password management.
+  * **Native Command Center (`FacultyView.jsx`):** Slot creation, launch/complete/publish-results lifecycle, candidate enrollment, live webcam/anomaly radar (`MonitorTab.jsx`), paper & MCQ authoring (`PapersTab.jsx`), similarity analysis (`SimilarityTab.jsx`), printable candidate slips, CSV/XLSX/ZIP exports, and `SUPER_ADMIN` governance (`SettingsPage.jsx`).
 
-## Key Implemented Capabilities
+## Key Capabilities
 
-- **Native Desktop Enforcement**: Live exam routes and full faculty proctoring controls enforce native desktop user agents alongside HTTP/WebSocket validation on the backend; mobile phones and tablets are blocked cleanly.
-- **Offline Multi-Language IntelliSense**: Local completion, hover, signatures, diagnostics, and formatting across 13 languages (`src/services/intellisense/`), dynamically gated by `allow_code_completion` (including Monaco built-in language workers).
-- **Live Proctoring & Webcam Pipeline**: Fullscreen, focus, DevTools trap, multi-monitor (`screen.isExtended`), clipboard burst telemetry (`useProctoring.js`), and automatic webcam blackout/face/voice activity snapshots (`WebcamCapture.jsx`).
-- **Role-Scoped Faculty Controls**: Matches backend `SUPER_ADMIN`, slot-owner `FACULTY`, assigned non-owner `FACULTY`, and `INVIGILATOR` permissions across Settings, Slots, Candidates, Papers, Results, and Candidate Drawer views.
-- **Resilient Error Recovery**: Top-level `ErrorBoundary`, `lazyRetry` dynamic chunk loading, high-contrast Light/Dark themes, and WebSocket auto-reconnect (`useStudentSocket.js`, `useFacultySocket.js`).
-
-## Development & Verification
-
-```bash
-cd frontend
-npm ci --legacy-peer-deps   # or: npm install
-npm run dev                  # Vite dev server (proxies /api and /ws to VITE_API_PORT, default 8473)
-npm test                     # Run Vitest unit tests
-npm run lint                 # Run oxlint across src/
-npm run build                # Build production bundle into frontend/dist/
-```
+* **Native Desktop Enforcement:** Live exam execution and full faculty proctoring enforce native desktop user agents at UI, HTTP, and WebSocket boundaries; mobile phones and tablets are blocked cleanly.
+* **Offline Multi-Language IntelliSense:** Local completion, hover info, signatures, diagnostics, and formatting across 13 languages (`src/services/intellisense/`), dynamically gated by slot `allow_code_completion`.
+* **Pre-Exam OS & Hardware Permission Pre-Flight (`src/utils/permissionPreflight.js`):** Checks macOS TCC (`Accessibility`, `Input Monitoring`, `Camera`, `Microphone`), Windows Privacy ConsentStore, and browser `getUserMedia` readiness before exam start, cleanly exempting camera-less lab desktops.
+* **Resilient Error Recovery:** Top-level `ErrorBoundary`, `lazyRetry` dynamic chunk loading, Daylight/Midnight theme synchronization with desktop chrome, and automatic WebSocket reconnect (`useStudentSocket.js`, `useFacultySocket.js`).

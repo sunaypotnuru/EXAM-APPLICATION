@@ -34,6 +34,8 @@ docs/
 scripts/*
 !scripts/build_windows_nuitka.ps1
 !scripts/build_macos_installer.sh
+!scripts/ExamProctor_Restore_Windows.bat
+!scripts/ExamProctor_Restore_macOS.sh
 release-assets/
 screenshots/
 markdown_files/

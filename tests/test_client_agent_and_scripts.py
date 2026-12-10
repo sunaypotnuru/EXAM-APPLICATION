@@ -650,15 +650,25 @@ def test_cleanup_and_self_destruction_safety():
 
 
 def test_stop_server_stack_teardown():
-    """Verify stop_server.bat shuts down both HTTP and HTTPS containers including Caddy."""
-    stop_bat_path = PROJECT_ROOT / "stop_server.bat"
-    if not stop_bat_path.exists():
-        pytest.skip(
-            "stop_server.bat not available in Docker container (expected - host-side Windows script)"
-        )
-    stop_bat = stop_bat_path.read_text(encoding="utf-8")
-    assert "uai-exam-caddy" in stop_bat
-    assert "docker-compose.https.yml" in stop_bat
+    """Verify obsolete root server wrapper scripts are cleaned up and compose services remain canonical."""
+    for obsolete in (
+        "stop_server.bat",
+        "stop_server.sh",
+        "quick_deploy.bat",
+        "pre_exam_check.bat",
+        "SETUP_GPU_DOCKER.bat",
+        "cleanup_old_data.bat",
+        "clear_database.bat",
+        "clear_database.py",
+        "backup_exam_data.bat",
+    ):
+        assert not (PROJECT_ROOT / obsolete).exists(), f"{obsolete} should be removed from root"
+    compose_path = PROJECT_ROOT / "docker-compose.yml"
+    if not compose_path.exists():
+        pytest.skip("docker-compose.yml not available in Docker container (expected - host-side compose definition)")
+    compose_txt = compose_path.read_text(encoding="utf-8")
+    for svc in ("exam-server", "exam-mysql", "exam-postgres"):
+        assert svc in compose_txt
 
 
 def test_reactive_touchpad_gesture_and_explorer_suppression():
@@ -1321,14 +1331,19 @@ def test_phone_screen_sharing_and_continuous_respawn_killing():
 
 
 def test_setup_gpu_docker_bat_structure():
-    """Verify one-click GPU Docker setup script checks GPU, winget Docker install, .env, firewall, and compose GPU."""
-    gpu_setup = (PROJECT_ROOT / "SETUP_GPU_DOCKER.bat").read_text(encoding="utf-8")
-    assert "nvidia-smi" in gpu_setup
-    assert "winget install -e --id Docker.DockerDesktop" in gpu_setup
-    assert ".env.example" in gpu_setup
-    assert "HOST_PORT" in gpu_setup
-    assert "netsh advfirewall firewall add rule" in gpu_setup
-    assert "docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build" in gpu_setup
+    """Verify Docker GPU compose overlay and container entrypoint configure NVIDIA CUDA & memory caps."""
+    entrypoint_path = PROJECT_ROOT / "docker-entrypoint.sh"
+    if not entrypoint_path.is_file():
+        entrypoint_path = Path("/usr/local/bin/docker-entrypoint.sh")
+    ep_txt = entrypoint_path.read_text(encoding="utf-8")
+    assert "01-nvidia-runtime.conf" in ep_txt
+    assert "/dev/nvidia*" in ep_txt
+    gpu_compose = PROJECT_ROOT / "docker-compose.gpu.yml"
+    if gpu_compose.is_file():
+        gpu_txt = gpu_compose.read_text(encoding="utf-8")
+        assert "driver: nvidia" in gpu_txt
+        assert "GPU_MEMORY_LIMIT_MB" in gpu_txt
+        assert "MAX_CONCURRENT_GPU_JOBS" in gpu_txt
 
 
 def test_windows_vcam_idle_vs_active_background_helpers_speech_cancel_and_camera_bat():

@@ -565,6 +565,73 @@ export default function UnlockPortal() {
                   </button>
                 </div>
               </form>
+
+              <div
+                style={{
+                  marginTop: 20,
+                  padding: '12px 14px',
+                  borderRadius: 12,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                }}
+              >
+                <div style={{ fontSize: '.78rem', fontWeight: 700, color: '#0f172a', marginBottom: 4 }}>
+                  Emergency Standalone Restore Scripts (.bat / .sh)
+                </div>
+                <p style={{ margin: '0 0 10px', fontSize: '.74rem', color: '#64748b', lineHeight: 1.4 }}>
+                  If ExamProctor exited unexpectedly or was uninstalled and left Explorer, Dock, shortcuts, Trackpad, Audio, or Bluetooth restricted, download and run the offline recovery script:
+                </p>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <a
+                    href={studentApi.restoreScriptUrl('windows')}
+                    download="ExamProctor_Restore_Windows.bat"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setError('');
+                      studentApi.downloadRestoreScript('windows').catch((err) => setError(err?.message || 'Download failed'));
+                    }}
+                    style={{
+                      padding: '7px 12px',
+                      background: '#ffffff',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: 8,
+                      color: '#0f172a',
+                      fontSize: '.76rem',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <Download size={13} /> Windows Restore (.bat)
+                  </a>
+                  <a
+                    href={studentApi.restoreScriptUrl('macos')}
+                    download="ExamProctor_Restore_macOS.sh"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setError('');
+                      studentApi.downloadRestoreScript('macos').catch((err) => setError(err?.message || 'Download failed'));
+                    }}
+                    style={{
+                      padding: '7px 12px',
+                      background: '#ffffff',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: 8,
+                      color: '#0f172a',
+                      fontSize: '.76rem',
+                      fontWeight: 700,
+                      textDecoration: 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                  >
+                    <Download size={13} /> macOS Restore (.sh)
+                  </a>
+                </div>
+              </div>
             </div>
           ) : (
             /* --- STATE 2: Verified State & Download Hub --- */
@@ -781,6 +848,91 @@ export default function UnlockPortal() {
                     >
                       {copiedCmd ? <><Check size={12} color="#34d399" /> Copied</> : <><Copy size={12} /> Copy</>}
                     </button>
+                  </div>
+                </div>
+
+                {/* 3. Standalone Emergency Recovery Scripts (.bat / .sh) */}
+                <div className="rec-os-card">
+                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                    <div style={{ display: 'flex', gap: 12 }}>
+                      <div
+                        style={{
+                          width: 38,
+                          height: 38,
+                          borderRadius: 10,
+                          background: '#fff7ed',
+                          color: '#c2410c',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <RotateCcw size={20} />
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontWeight: 700, fontSize: '.9rem', color: '#0f172a' }}>
+                            Standalone Emergency Restore Scripts
+                          </span>
+                          <span className="rec-badge-pill" style={{ background: '#ffedd5', color: '#9a3412' }}>
+                            .BAT / .SH
+                          </span>
+                        </div>
+                        <p style={{ margin: '3px 0 0', fontSize: '.78rem', color: '#64748b', lineHeight: 1.4 }}>
+                          Works even if ExamProctor crashed or was removed. Windows: double-click the <code>.bat</code> file. macOS: run <code>bash ~/Downloads/ExamProctor_Restore_macOS.sh</code> in Terminal.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    <a
+                      href={studentApi.restoreScriptUrl('windows')}
+                      download="ExamProctor_Restore_Windows.bat"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setError('');
+                        studentApi.downloadRestoreScript('windows').catch((err) => setError(err?.message || 'Download failed'));
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        background: '#0f172a',
+                        color: '#ffffff',
+                        borderRadius: 8,
+                        fontSize: '.78rem',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <Download size={14} /> Download Windows (.bat)
+                    </a>
+                    <a
+                      href={studentApi.restoreScriptUrl('macos')}
+                      download="ExamProctor_Restore_macOS.sh"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setError('');
+                        studentApi.downloadRestoreScript('macos').catch((err) => setError(err?.message || 'Download failed'));
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        background: '#ffffff',
+                        border: '1px solid #cbd5e1',
+                        color: '#0f172a',
+                        borderRadius: 8,
+                        fontSize: '.78rem',
+                        fontWeight: 700,
+                        textDecoration: 'none',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <Download size={14} /> Download macOS (.sh)
+                    </a>
                   </div>
                 </div>
               </div>

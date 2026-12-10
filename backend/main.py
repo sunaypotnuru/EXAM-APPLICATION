@@ -2965,6 +2965,37 @@ def download_native_installer(os_name: str, arch: str = ""):
     )
 
 
+@app.head("/api/kiosk/restore-script/{os_name}")
+@app.get("/api/kiosk/restore-script/{os_name}")
+def download_emergency_restore_script(os_name: str):
+    """Serve standalone emergency workstation restore scripts (.bat for Windows, .sh for macOS)."""
+    clean_os = (os_name or "").strip().lower()
+    if clean_os in ("windows", "win"):
+        script_path = PROJECT_ROOT / "scripts" / "ExamProctor_Restore_Windows.bat"
+        if not script_path.is_file():
+            raise HTTPException(404, "Windows emergency restore script not found on server.")
+        raw_txt = script_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").replace("\n", "\r\n")
+        return _attachment(
+            raw_txt.encode("utf-8"),
+            "ExamProctor_Restore_Windows.bat",
+            "text/plain; charset=utf-8",
+        )
+    if clean_os in ("macos", "mac", "darwin"):
+        script_path = PROJECT_ROOT / "scripts" / "ExamProctor_Restore_macOS.sh"
+        if not script_path.is_file():
+            raise HTTPException(404, "macOS emergency restore script not found on server.")
+        raw_txt = script_path.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+        return _attachment(
+            raw_txt.encode("utf-8"),
+            "ExamProctor_Restore_macOS.sh",
+            "text/x-shellscript; charset=utf-8",
+        )
+    raise HTTPException(
+        400,
+        f"Unsupported restore script platform '{os_name}'. Supported: windows, macos.",
+    )
+
+
 @app.post("/api/agent/exchange-ticket")
 def agent_exchange_ticket(req: ExchangeTicketReq, request: Request):
     ip = client_ip(request)

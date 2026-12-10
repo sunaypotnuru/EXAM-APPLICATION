@@ -101,17 +101,16 @@ def test_docker_gpu_files_and_entrypoint_configured():
     if not entrypoint_path.is_file():
         entrypoint_path = Path("/usr/local/bin/docker-entrypoint.sh")
     entrypoint = entrypoint_path.read_text(encoding="utf-8")
-    setup_bat = (ROOT / "SETUP_GPU_DOCKER.bat").read_text(encoding="utf-8")
 
     assert "01-nvidia-runtime.conf" in entrypoint
-    assert "GPU_MEMORY_LIMIT_MB='2048'" in setup_bat
-    assert "MAX_CONCURRENT_GPU_JOBS='3'" in setup_bat
 
     # docker-compose.gpu.yml and Dockerfile live at repo root (not copied into runtime image /app)
     gpu_yml_path = ROOT / "docker-compose.gpu.yml"
     if gpu_yml_path.is_file():
         gpu_yml = gpu_yml_path.read_text(encoding="utf-8")
         assert 'shm_size: "2gb"' in gpu_yml
+        assert "GPU_MEMORY_LIMIT_MB" in gpu_yml
+        assert "MAX_CONCURRENT_GPU_JOBS" in gpu_yml
         assert "CUDA_MODULE_LOADING" in gpu_yml
         assert "PYTORCH_CUDA_ALLOC_CONF" in gpu_yml
 

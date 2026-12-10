@@ -378,6 +378,22 @@ export default function StudentPortalDashboard() {
     }
   };
 
+  const handleRestoreScriptDownload = async (e, targetOs) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    setError('');
+    setLaunchNotice('');
+    try {
+      const filename = await studentApi.downloadRestoreScript(targetOs);
+      setLaunchNotice(
+        targetOs === 'macos'
+          ? `Downloaded ${filename}. Run "bash ~/Downloads/${filename}" in Terminal if your Mac needs emergency restoration.`
+          : `Downloaded ${filename}. Double-click it if your Windows device needs emergency restoration.`
+      );
+    } catch (err) {
+      setError(err?.message || 'Unable to download emergency restore script.');
+    }
+  };
+
   useEffect(() => {
     if (!isStudentNative || !student?.roll_number) return undefined;
     let cancelled = false;
@@ -671,6 +687,23 @@ export default function StudentPortalDashboard() {
             <button type="submit" className="stu-pbtn primary block" disabled={loading}>
               {loading ? 'Signing in…' : <>Open Student Portal <ArrowRight size={16} /></>}
             </button>
+
+            <div style={{ marginTop: 14, textAlign: 'center', fontSize: '.8rem' }}>
+              <span className="stu-portal-muted">Device still restricted after an unexpected crash? </span>
+              <a
+                href="/unlock"
+                style={{ color: '#2563eb', fontWeight: 700, textDecoration: 'none', whiteSpace: 'nowrap' }}
+                onClick={(e) => {
+                  if (window.history && window.history.pushState) {
+                    e.preventDefault();
+                    window.history.pushState({}, '', '/unlock');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                  }
+                }}
+              >
+                Unlock / Restore Workstation →
+              </a>
+            </div>
           </form>
         </div>
       </div>
@@ -885,6 +918,31 @@ export default function StudentPortalDashboard() {
                   <a href={studentApi.installerUrl('windows')} download onClick={(e) => handleInstallerDownload(e, 'windows')} className="stu-pbtn sm ghost"><Download size={13} /> Windows Installer (.exe / .msi)</a>
                   <a href={studentApi.installerUrl('macos', 'arm64')} download onClick={(e) => handleInstallerDownload(e, 'macos', 'arm64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Apple Silicon (.pkg)</a>
                   <a href={studentApi.installerUrl('macos', 'x86_64')} download onClick={(e) => handleInstallerDownload(e, 'macos', 'x86_64')} className="stu-pbtn sm ghost"><Download size={13} /> Mac Intel x86_64 (.pkg)</a>
+                </div>
+              </div>
+
+              <div className="stu-pcard">
+                <h3 style={{ marginTop: 0 }}>Emergency Workstation Restore Scripts (.bat / .sh)</h3>
+                <p className="stu-portal-muted" style={{ fontSize: '.86rem', lineHeight: 1.55 }}>
+                  ExamProctor automatically restores your system on exam submission or crash recovery. Keep these standalone recovery scripts handy in case a device ever fails or kicks out unexpectedly without restoring Task Manager, Explorer, Dock, Trackpad gestures, Audio, or Bluetooth:
+                </p>
+                <div style={{ display: 'flex', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+                  <a
+                    href={studentApi.restoreScriptUrl('windows')}
+                    download="ExamProctor_Restore_Windows.bat"
+                    onClick={(e) => handleRestoreScriptDownload(e, 'windows')}
+                    className="stu-pbtn sm ghost"
+                  >
+                    <Download size={13} /> Windows Restore (.bat)
+                  </a>
+                  <a
+                    href={studentApi.restoreScriptUrl('macos')}
+                    download="ExamProctor_Restore_macOS.sh"
+                    onClick={(e) => handleRestoreScriptDownload(e, 'macos')}
+                    className="stu-pbtn sm ghost"
+                  >
+                    <Download size={13} /> macOS Restore (.sh)
+                  </a>
                 </div>
               </div>
             </div>
@@ -1138,6 +1196,35 @@ export default function StudentPortalDashboard() {
                   <li>Secondary displays are automatically blanked; disconnecting/reconnecting monitors or USB drives is logged in real time.</li>
                   <li>Only official code execution inside the embedded ExamProctor sandbox is permitted; code drafts auto-save continuously.</li>
                 </ul>
+              </div>
+
+              <div className="stu-pcard">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                  <div>
+                    <h3 style={{ margin: '0 0 4px' }}>Emergency Workstation Restore (.bat / .sh)</h3>
+                    <div className="stu-portal-muted" style={{ fontSize: '.84rem' }}>
+                      Download standalone Windows (<code>.bat</code>) or macOS (<code>.sh</code>) recovery scripts to restore Taskbar/Dock, Trackpad gestures, shortcuts, Audio, and Bluetooth if a session ends abnormally.
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <a
+                      href={studentApi.restoreScriptUrl('windows')}
+                      download="ExamProctor_Restore_Windows.bat"
+                      onClick={(e) => handleRestoreScriptDownload(e, 'windows')}
+                      className="stu-pbtn sm ghost"
+                    >
+                      <Download size={13} /> Windows (.bat)
+                    </a>
+                    <a
+                      href={studentApi.restoreScriptUrl('macos')}
+                      download="ExamProctor_Restore_macOS.sh"
+                      onClick={(e) => handleRestoreScriptDownload(e, 'macos')}
+                      className="stu-pbtn sm ghost"
+                    >
+                      <Download size={13} /> macOS (.sh)
+                    </a>
+                  </div>
+                </div>
               </div>
             </div>
           )}

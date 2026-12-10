@@ -79,7 +79,7 @@ COPY client_agent/ /app/client_agent/
 RUN mkdir -p /app/client_agent/dist /opt/client_agent_dist \
     && if [ -n "$(ls -A /app/client_agent/dist 2>/dev/null)" ]; then cp -a /app/client_agent/dist/. /opt/client_agent_dist/; fi
 COPY tests/ /app/tests/
-COPY supabase_schema.sql pre_exam_check.bat stop_server.bat SETUP_GPU_DOCKER.bat README.md pytest.ini /app/
+COPY supabase_schema.sql README.md pytest.ini /app/
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=web /web/dist /app/frontend/dist
 COPY frontend/package.json /app/frontend/package.json

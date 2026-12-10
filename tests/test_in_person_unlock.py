@@ -47,6 +47,10 @@ def test_verify_student_credentials_success(client):
     assert res["download_urls"]["linux_installer"] == "/api/kiosk/installer/linux"
     assert res["recovery_actions"]["uri"] == "examproctor://restore"
     assert res["recovery_actions"]["cli"] == "ExamProctor --restore"
+    assert res["recovery_actions"]["restore_script_windows"] == "/api/kiosk/restore-script/windows"
+    assert res["recovery_actions"]["restore_script_macos"] == "/api/kiosk/restore-script/macos"
+    assert res["download_urls"]["windows_restore_script"] == "/api/kiosk/restore-script/windows"
+    assert res["download_urls"]["macos_restore_script"] == "/api/kiosk/restore-script/macos"
 
 
 def test_verify_student_credentials_invalid_password(client):
@@ -114,6 +118,36 @@ def test_restore_scripts_download(client):
 
     intent = app_main.parse_launch_intent(["examproctor://restore"])
     assert intent.action == "restore"
+
+
+def test_emergency_restore_script_endpoints(client):
+    """Verify standalone emergency .bat and .sh restore script downloads work cleanly."""
+    win_head = client.head("/api/kiosk/restore-script/windows")
+    assert win_head.status_code == 200
+    assert "ExamProctor_Restore_Windows.bat" in win_head.headers.get("content-disposition", "")
+
+    win_resp = client.get("/api/kiosk/restore-script/windows")
+    assert win_resp.status_code == 200
+    assert b"\r\n" in win_resp.content
+    assert b"DisableTaskMgr" in win_resp.content
+    assert b"explorer.exe" in win_resp.content
+    assert b"ThreeFingerSlideEnabled" in win_resp.content
+    assert b"bthserv" in win_resp.content
+
+    mac_head = client.head("/api/kiosk/restore-script/macos")
+    assert mac_head.status_code == 200
+    assert "ExamProctor_Restore_macOS.sh" in mac_head.headers.get("content-disposition", "")
+
+    mac_resp = client.get("/api/kiosk/restore-script/macos")
+    assert mac_resp.status_code == 200
+    assert b"\r" not in mac_resp.content
+    assert mac_resp.content.startswith(b"#!/usr/bin/env bash\n")
+    assert b"TrackpadThreeFingerHorizSwipeGesture" in mac_resp.content
+    assert b"IOBluetoothPreferenceSetControllerPowerState" in mac_resp.content
+    assert b"com.apple.symbolichotkeys" in mac_resp.content
+
+    bad_resp = client.get("/api/kiosk/restore-script/beos")
+    assert bad_resp.status_code == 400
 
 
 def test_branding_short_name_dynamic():

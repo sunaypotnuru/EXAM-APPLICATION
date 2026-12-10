@@ -17,9 +17,7 @@ _claude_tmp
 _to_delete
 *.log
 **/*.bat
-!pre_exam_check.bat
-!stop_server.bat
-!SETUP_GPU_DOCKER.bat
+!scripts/ExamProctor_Restore_Windows.bat
 .agents/
 screenshots/
 release-assets/

@@ -1,98 +1,55 @@
-# ExamProctor v2
+# ExamProctor
 
-> **High-Security, Cross-Platform Native Desktop Laboratory, SQL, and MCQ Examination Platform**  
-> Native desktop applications (`ExamProctor.exe` / `ExamProctor.app` for Students; `ExamProctorFaculty.exe` / `ExamProctor Faculty.app` for Faculty) backed by privileged crash-recovery daemons (`ExamProctorService` on Windows / `com.examproctor.daemon` LaunchDaemon on macOS / `systemd` daemon on Linux). Smartphones and tablets are blocked at the portal, API, and WebSocket layers.
-
----
-
-## 1. Project Overview
-
-**ExamProctor** is a Bring-Your-Own-Device (BYOD) university examination platform designed for proctored programming, database, and objective assessments. In **v2**, students and faculty install clean native desktop applications (`ExamProctorSetup-x64.exe` / `.msi` & `ExamProctorFacultySetup-x64.exe` / `.msi` on Windows; `.dmg` / `.pkg` on macOS) instead of downloading `.bat`/`.sh` scripts or tampering with Google Chrome / Edge policies:
-
-- **External Browsers Restricted to Authentication + Download Gate**: Chrome, Edge, Firefox, and Safari allow students and faculty to sign in, review schedules/results/profiles, change passwords, and download the official desktop installers, while live exams and faculty proctoring run strictly inside the native desktop runtimes.
-- **Native Embedded Kiosk Shell (`ExamProctor`)**: Built with `PySide6-WebEngine`, custom synchronized native titlebar, strict same-origin `QWebEngineUrlRequestInterceptor`, disabled DevTools/popups, blocked Paste while preserving `Ctrl+C` terminal interrupts, dynamic multi-monitor black curtains, and strict process blocking during locked exams. Student Portal mode (`"ExamProctorStudent"`) uses a persistent isolated profile so login persists across restarts, then swaps cleanly to an ephemeral RAM-only profile (`NoCache`, `NoPersistentCookies`) during locked exams (`window.ExamProctorShell.startExamSession()` / `finishExamSession()`).
-- **Student Exam Portal (`/`)**: Sign-in (`POST /api/student/portal-login`) with Live, Upcoming, and Completed examinations (`GET /api/student/portal/exams`), self-service profile picture upload and password change (`POST /api/student/portal/profile`, `POST /api/student/portal/change-password`), in-app **System Check** (`isStudentNative` only), and seamless handoff via single-use 60s launch tickets (`examproctor://launch?ticket=...&server=...`). Zero-point blocked-key notifications appear at the bottom-left while critical point-scoring anomaly alerts and invigilator warnings appear at the top-right.
-- **Faculty Command Center (`ExamProctorFaculty` / `ExamProctor Faculty.app` + `/faculty` Browser Portal)**: Role-scoped browser portal (Download Gate, Overview KPIs, read-only Live/Draft/Completed slot browser, Profile & Password management) paired with the zero-lockdown **ExamProctor Faculty** desktop application for slot/paper authoring, live anomaly radar, remote lock/unlock/extend, code & SQL grading, and ZIP evidence exports.
-- **Polyglot & Multi-SQL Sandbox**: Server-side isolated execution across **13 languages** + **SQLite / MySQL / PostgreSQL** + interactive `xterm.js` terminal + bundled Monaco Editor.
-- **Crash & Reboot Recovery**: Privileged OS daemons maintain atomic checkpoints (`recovery_checkpoint.json`), monitor orphan PIDs, and restore workstation policies automatically on crash, power loss, uninstall (`--uninstall-restore`), or `--restore`.
+> **Proctored Cross-Platform Desktop Examination Platform, Polyglot Execution Sandbox & Real-Time Invigilation System**
 
 ---
 
-## 2. Architecture & Port Map
+## Project Overview
 
-```text
-Student Laptop (Native ExamProctor App + OS Recovery Daemon)
-   ├── Windows: ExamProctorSetup-x64.exe / .msi -> ExamProctor.exe + ExamProctorService (LocalSystem)
-   ├── macOS:   ExamProctor-*.pkg (Student + LaunchDaemon) & ExamProctorFaculty-*.dmg/.pkg (Faculty)
-   └── Faculty: ExamProctorFacultySetup-x64.exe / .msi & ExamProctor Faculty.app (full Command Center)
-                + Browser Portal at http://<server>:8473/faculty (LAN/Hotspot default: http://192.168.137.1:8473)
-         │
-         ▼ HTTP / WebSocket (HOST_PORT default: 8473 -> Container Port: 8000)
-Docker Compose Stack (examproctor)
-   ├── exam-server     (FastAPI + React dist + Polyglot Sandbox w/ CAP_NET_ADMIN iptables isolation)
-   ├── exam-mysql      (MariaDB 11.4 LTS, internal only — port 3306)
-   └── exam-postgres   (PostgreSQL 16 Alpine, internal only — port 5432, default DB: examlab)
-```
+**ExamProctor** is a Bring-Your-Own-Device (BYOD) and laboratory university examination platform built for high-integrity **programming, SQL database, data science/AI, and MCQ/MSQ assessments**. It combines a hardened **FastAPI** backend, an **isolated Linux polyglot + GPU sandbox**, a **React + Monaco + xterm.js** frontend, and **native PySide6/QtWebEngine desktop applications** backed by privileged OS recovery daemons on Windows and macOS.
+
+Standard external browsers (Chrome, Edge, Firefox, Safari) are restricted solely to identity verification, portal browsing, published transcript/grade review, and installer/recovery downloads—while never modifying browser policies. Live examinations and faculty live monitoring operate strictly inside dedicated native desktop applications.
 
 ---
 
-## 3. Quick Start & Building Native Installers
+## Core Capabilities
 
-### A. Docker Production / Lab Server Setup
-
-1. Copy `.env.example` to `.env` and configure `APP_SECRET_KEY`, `EXAM_HMAC_SECRET`, `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `POSTGRES_PASSWORD`, and `DB_BACKEND` (`auto`, `supabase`, or `sqlite`).
-2. Build and launch the stack:
-   ```bash
-   docker compose up -d --build
-   ```
-   Admin helpers: `quick_deploy.bat`, `open_server_firewall.bat` (run as Administrator for LAN/Hotspot port `8473`), `pre_exam_check.bat`, `stop_server.bat`, `stop_server.sh`.
-3. Access the portals (default port `8473`):
-   - **Student Portal**: `http://localhost:8473/` (or `http://<server-ip>:8473/` over LAN/Hotspot — external browsers sign in first and access schedules/profile + the Download Gate; exams run inside `ExamProctor` Desktop)
-   - **Faculty Portal**: `http://localhost:8473/faculty` (external browsers verify credentials, browse read-only slot summaries & change password, and download `ExamProctorFacultySetup-x64.exe`; `ExamProctorFaculty.exe` opens full Faculty Command Center)
-   - **Self-Recovery Portal**: `http://localhost:8473/unlock` (`examproctor://restore` / `ExamProctor --restore`)
-
-### B. Building Windows & macOS Installers (`release-assets/`)
-
-- **Windows (`ExamProctor-x64.msi`, `ExamProctorSetup-x64.exe`, `ExamProctorFaculty-x64.msi`, `ExamProctorFacultySetup-x64.exe`)**:
-  ```powershell
-  powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_nuitka.ps1 -Version "1.0.0"
-  ```
-- **Server URL Resolution Order**: `EXAMPROCTOR_DEFAULT_SERVER` env → `prefs.json` (`%LOCALAPPDATA%\ExamProctor*\prefs.json` or `~/Library/Application Support/ExamProctor*/prefs.json`) → OS admin config (`HKLM`/`HKCU\SOFTWARE\ExamProctor*\ServerUrl` or `/Library/Application Support/ExamProctor*/config.json`) → `_build_config.DEFAULT_SERVER_URL` → `http://192.168.137.1:8473`. Override with `--server <url>` or Windows `SERVER_URL=<url>`.
-- **Windows SmartScreen / macOS Gatekeeper (Unsigned QA Builds)**: On unsigned lab builds, click **More info → Run anyway** on Windows SmartScreen, or **System Settings → Privacy & Security → Open Anyway** (and `xattr -cr /Applications/ExamProctor*.app`) on macOS.
-- **macOS (`arm64` Apple Silicon + `x86_64` Intel — see [MAC_HANDOFF_GUIDE.md](MAC_HANDOFF_GUIDE.md))**:
-  ```bash
-  VERSION="1.0.0" BUILD_TARGET=all bash ./scripts/build_macos_installer.sh
-  ```
-  *(CI builds both `macos-latest` (`arm64`) and `macos-15-intel` (`x86_64`), and `/api/kiosk/installer/{macos,faculty-macos}?arch={arm64,x86_64}` serves the matching architecture. Linux `.deb`/`.rpm` packaging is not yet scripted in `scripts/`; `client_agent/posix_daemon.py` provides `systemd` recovery support.)*
+* **Isolated Role-Specific Native Desktop Applications:**
+  * **Student App (`ExamProctor.exe` / `ExamProctor.app`):** Features an interactive Student Portal (Live/Upcoming/Completed slots, Results & Transcripts, Pre-Exam OS/Hardware Permission Pre-Flight, System Check, Profile & Password management) that transitions into a locked, borderless kiosk browser backed by a persistent-to-ephemeral profile swap and decoupled OS input hooks.
+  * **Faculty App (`ExamProctorFaculty.exe` / `ExamProctor Faculty.app`):** Zero-lockdown native command center for exam authoring, slot lifecycle management (`DRAFT` → `LAUNCHED` → `COMPLETED`), live candidate webcam/anomaly monitoring, similarity analysis, evaluation, printable candidate slips, and evidence exports.
+  * **Emergency Workstation Recovery:** Built-in atomic checkpoints (`recovery_checkpoint.json`) with privileged services (`ExamProctorService` / `com.examproctor.daemon`), a 2-minute server-offline auto-restore failsafe, `examproctor://restore` deep-link / `--restore` CLI recovery, and downloadable standalone OS recovery scripts ([ExamProctor_Restore_Windows.bat](scripts/ExamProctor_Restore_Windows.bat) and [ExamProctor_Restore_macOS.sh](scripts/ExamProctor_Restore_macOS.sh)).
+* **14-Language Polyglot Sandbox & Live SQL Engines:**
+  * Isolated Linux execution per candidate UID (`200000+`) with `iptables` kernel egress filtering (`CAP_NET_ADMIN`) restricting outbound traffic strictly to internal MariaDB/MySQL and PostgreSQL containers.
+  * Supports **Python 3** (NumPy, Pandas, SciPy, SymPy, Statsmodels, Scikit-learn, Matplotlib, Seaborn, PyTorch, TensorFlow, OpenCV, NetworkX, Flask), **C (GCC)**, **C++ (G++ w/ PCH)**, **Java 17**, **JavaScript (Node.js)**, **TypeScript**, **Go**, **Rust**, **PHP**, **Ruby**, **R**, **Bash**, and **SQL** (MariaDB/MySQL, PostgreSQL 16, SQLite), with optional NVIDIA CUDA/GPU container acceleration.
+* **Hybrid Database Engine:**
+  * Single repository abstraction supporting **Supabase (PostgREST + PostgreSQL)** and local **SQLite**, initialized from a unified [supabase_schema.sql](supabase_schema.sql) schema without split-brain mid-session fallbacks.
+* **Proctoring, Integrity & Accessibility Compliance:**
+  * Server-authoritative countdown timers with Pause-for-Viva, per-candidate extensions, auto-lock rules, slot-level camera/audio/completion/VM toggles, webcam absence exemption (`CAMERA_HARDWARE_ABSENT`, 0 anomaly points), Bluetooth audio lockdown/restoration, and multi-finger trackpad gesture suppression (while keeping normal trackpad pointer movement and left/right clicks active).
+  * HMAC-SHA256 evidence sealing, AST/token similarity comparison, offline Monaco IntelliSense across 13 languages, and role-based access control (`SUPER_ADMIN`, `FACULTY`, `INVIGILATOR`, `STUDENT`).
 
 ---
 
-## 4. Maintenance & Data Management
+## Technology Stack
 
-- **Backups**: `python scripts/backup_exam_data.py` (or `backup_exam_data.bat`) saves SQLite, workspace `/app/data`, MySQL dump, and PostgreSQL dump into `backups/<timestamp>/`.
-- **Database Reset (Preserving Super Admin)**: `python clear_database.py` (interactive `CONFIRM` prompt; pass `--dry-run` to inspect counts) or `clear_database.bat`.
-- **Old Evidence Archival & Pruning**: `cleanup_old_data.bat`.
-- **GPU Setup**: See [docs/GPU_SETUP_GUIDE.md](docs/GPU_SETUP_GUIDE.md) for optional NVIDIA GPU Docker acceleration.
+| Layer | Technologies |
+|---|---|
+| **Backend API & Sandbox** | Python 3.12, FastAPI, Uvicorn, Pydantic v2, httpx, Cryptography, PyCryptodome, PyMySQL, psycopg2-binary, OpenPyXL, psutil |
+| **Frontend SPA** | React 19, Vite 8, Monaco Editor, xterm.js, Babel Standalone, Lucide Icons |
+| **Desktop Shells & Daemons** | PySide6 (`QtWebEngineWidgets` / `QtWebChannel`), Nuitka, PyObjC/AppKit/CoreGraphics (macOS), Win32 `ctypes`/WMI/COM (Windows), WiX v5 (`.msi`/`.exe`), macOS `pkgbuild`/`productbuild` (`.pkg`/`.dmg`) |
+| **Databases & Runtime** | Supabase (PostgREST/PostgreSQL), SQLite, MariaDB 11.4 LTS (`exam-mysql`), PostgreSQL 16 (`exam-postgres`), Docker & Compose |
 
 ---
 
-## 5. Local Development & Running Tests
+## Repository Structure
 
-### Frontend (React + Vite + oxlint)
-```bash
-cd frontend
-npm ci --legacy-peer-deps
-npm run lint
-npm run build
-```
+* `backend/` — FastAPI server, exam domain service, Supabase/SQLite repository, polyglot UID sandbox, SQL engine connectors, grading, snapshot manager, and HMAC evidence packager.
+* `client_agent/` — Native QtWebEngine desktop shell (`web_shell.py`), unified CLI/URI/GUI entrypoint (`app_main.py`), Windows & POSIX proctoring watchdogs (`proctor_agent.py`, `proctor_agent_posix.py`), and privileged recovery daemons (`windows_service.py`, `posix_daemon.py`).
+* `agent/` — Cross-platform platform helper abstractions (`agent_windows.py`, `agent_macos.py`, `agent_linux.py`, `cross_platform_agent.py`).
+* `frontend/` — React SPA implementing Student Portal, Locked Exam IDE & MCQ Views, Workstation Self-Recovery Portal, and Faculty Command Center.
+* `installer/` — WiX v5 XML definitions, branded UI themes, macOS entitlements, component property lists, `LaunchDaemon` plist, and package pre/postinstall scripts.
+* `scripts/` — Native installer build scripts (`build_windows_nuitka.ps1`, `build_macos_installer.sh`), backup helper (`backup_exam_data.py`), and standalone emergency restore scripts (`ExamProctor_Restore_Windows.bat`, `ExamProctor_Restore_macOS.sh`).
+* `tests/` — Automated backend, security, sandbox, SQL, WebSocket, frontend integration, and cross-platform agent verification suites.
 
-### Backend & Agent Test Suite (`pytest`)
-Run the full host suite against an isolated temporary SQLite database (managed automatically by `tests/conftest.py`):
-```bash
-python -m pytest tests -q
-```
-Run the full Docker container verification suite (including Linux privilege-drop, egress firewall, and runtime library verification) inside the running `exam-server` container:
-```bash
-docker exec -e TMPDIR=/app/data/pytest_tmp -e TEST_BASE_URL=http://localhost:8000 exam-server \
-  python3 -m pytest /app/tests --ignore=/app/tests/test_client_agent_and_scripts.py --ignore=/app/tests/test_electron_packager.py -q
-```
+---
+
+For deep technical architecture, API maps, schema specifications, security mechanisms, and packaging internals, see [ARCHITECTURE.md](ARCHITECTURE.md).

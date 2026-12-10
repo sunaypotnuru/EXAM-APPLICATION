@@ -4969,11 +4969,15 @@ th{{background:#f1f5f9;}}
                 "installer_windows": "/api/kiosk/installer/windows",
                 "installer_macos": "/api/kiosk/installer/macos",
                 "installer_linux": "/api/kiosk/installer/linux",
+                "restore_script_windows": "/api/kiosk/restore-script/windows",
+                "restore_script_macos": "/api/kiosk/restore-script/macos",
             },
             "download_urls": {
                 "windows_installer": "/api/kiosk/installer/windows",
                 "macos_installer": "/api/kiosk/installer/macos",
                 "linux_installer": "/api/kiosk/installer/linux",
+                "windows_restore_script": "/api/kiosk/restore-script/windows",
+                "macos_restore_script": "/api/kiosk/restore-script/macos",
             },
             "message": "Student credentials verified successfully.",
         }

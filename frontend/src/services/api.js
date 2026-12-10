@@ -483,6 +483,17 @@ export const studentApi = {
         : 'ExamProctorSetup-x64.exe';
     return downloadNativeInstallerUrl(studentApi.installerUrl(os, arch), fallback);
   },
+  restoreScriptUrl: (os = 'windows') => {
+    const target = os === 'macos' ? 'macos' : 'windows';
+    return `${API}/kiosk/restore-script/${enc(target)}`;
+  },
+  downloadRestoreScript: (os = 'windows') => {
+    const target = os === 'macos' ? 'macos' : 'windows';
+    const fallback = target === 'macos'
+      ? 'ExamProctor_Restore_macOS.sh'
+      : 'ExamProctor_Restore_Windows.bat';
+    return downloadNativeInstallerUrl(studentApi.restoreScriptUrl(target), fallback);
+  },
   facultyInstallerUrl: (os = 'windows', arch = '') => {
     const effArch = _resolveInstallerArch(os, arch);
     return `${API}/kiosk/installer/${os === 'macos' ? 'faculty-macos' : 'faculty-windows'}${effArch ? `?arch=${enc(effArch)}` : ''}`;
