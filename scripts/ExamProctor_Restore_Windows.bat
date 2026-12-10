@@ -14,7 +14,7 @@ if /i not "%~1"=="--no-elevate" if /i not "%~1"=="--elevated" (
         echo Requesting Administrator permissions for system-wide policy recovery...
         powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '--elevated' -Verb RunAs" >nul 2>&1
         if not errorlevel 1 exit /b 0
-        echo [WARN] Continuing with current-user recovery only (UAC declined/unavailable).
+        echo [WARN] Continuing with current-user recovery only - UAC declined/unavailable.
     )
 )
 
@@ -158,7 +158,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [OK] Workstation restoration complete! Task Manager, Explorer, Touchpad, Audio, and Bluetooth have been restored.
+echo [OK] Workstation restoration complete. Task Manager, Explorer, Touchpad, Audio, and Bluetooth have been restored.
 echo      If any setting requires a UI refresh, sign out and back in or press Ctrl+Shift+Esc once.
 echo.
 if /i not "%~1"=="--nopause" if /i not "%~2"=="--nopause" pause
