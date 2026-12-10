@@ -473,15 +473,17 @@ def test_app_bundle_name():
 
 def test_kill_tree_orders_children_before_parent(monkeypatch):
     killed = []
-    monkeypatch.setattr(px.os, "kill", lambda pid, sig: killed.append(pid))
+    target_pids = {9910, 9911, 9912, 9999}
+    monkeypatch.setattr(px, "_run", lambda *a, **kw: (0, ""))
+    monkeypatch.setattr(px.os, "kill", lambda pid, sig: killed.append(pid) if pid in target_pids else None)
     procs = [
-        (10, 1, "a", ""),
-        (11, 10, "b", ""),
-        (12, 11, "c", ""),
-        (99, 1, "other", ""),
+        (9910, 1, "a", ""),
+        (9911, 9910, "b", ""),
+        (9912, 9911, "c", ""),
+        (9999, 1, "other", ""),
     ]
-    px.kill_tree(10, procs)
-    assert killed == [12, 11, 10]
+    px.kill_tree(9910, procs)
+    assert killed == [9912, 9911, 9910]
 
 
 # -----------------------------------------------------------------------------
