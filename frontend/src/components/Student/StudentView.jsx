@@ -18,6 +18,7 @@ import ConfirmModal from './ConfirmModal';
 import { QuestionPanel, TestsPanel, DatabasePanel, MessagesPanel, PreviewPanel } from './SidePanels';
 import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
+import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
 import useProctoring from '../../hooks/useProctoring';
 import { isExamFullscreen, isNativeKioskFs } from '../../utils/kioskFullscreen';
 import { studentApi, draftStore, isMac, syncDesktopChrome } from '../../services/api';
@@ -139,6 +140,7 @@ const BULK_INSERT_CHARS = 160;
 
 export default function StudentView({ state, setState, connected, agentOnline, messages, setMessages, onSubmitted }) {
   const { branding } = useBranding();
+  const clippedHeight = useViewportHeightClip();
   const roll = state.roll_number;
   const allowCodeCompletion = state.slot?.allow_code_completion ?? true;
   const backupKey = `uai_unsaved_${state.slot?.id}_${roll}`;
@@ -1326,7 +1328,7 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   }, [toast]);
 
   return (
-    <div className="ide">
+    <div className="ide" style={clippedHeight ? { height: `${clippedHeight}px` } : undefined}>
       {/* ---------- top bar ---------- */}
       <header className="ide-top">
         <div className="ide-top-left">

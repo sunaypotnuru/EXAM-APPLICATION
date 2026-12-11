@@ -7,6 +7,7 @@ import {
 import ExamLogo from '../Common/ExamLogo';
 import { MessagesPanel } from './SidePanels';
 import { useBranding } from '../../hooks/useBranding';
+import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
 import LockdownOverlay from './LockdownOverlay';
 import AssistantModal from './AssistantModal';
 import useProctoring from '../../hooks/useProctoring';
@@ -37,6 +38,7 @@ export default function StudentMCQView({
   onSubmitted,
 }) {
   const { branding } = useBranding();
+  const clippedHeight = useViewportHeightClip();
   const [showMessages, setShowMessages] = useState(false);
   const [vivaResumeOpen, setVivaResumeOpen] = useState(false);
   const unreadMsgs = messages.filter((m) => m.fresh).length;
@@ -631,7 +633,7 @@ export default function StudentMCQView({
   }
 
   return (
-    <div className="mcq-view-container" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', background: mcqColors.bg, color: mcqColors.text, overflow: 'hidden' }}>
+    <div className="mcq-view-container" style={{ display: 'flex', flexDirection: 'column', height: clippedHeight ? `${clippedHeight}px` : '100vh', width: '100vw', background: mcqColors.bg, color: mcqColors.text, overflow: 'hidden' }}>
       {/* Top Navigation Bar */}
       <header className="mcq-header" style={{
         height: 60,

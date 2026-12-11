@@ -202,14 +202,14 @@ def load_saved_server_url(app_role: str = "") -> str:
     env_url = _normalize_server_url(os.environ.get("EXAMPROCTOR_DEFAULT_SERVER", ""))
     if env_url:
         return env_url
-    data = _read_prefs(app_role)
-    norm = _normalize_server_url(str(data.get("server_url") or ""))
-    if norm:
-        return norm
     role = _resolved_role(app_role)
     sys_url = _load_installed_system_server_url("faculty") if role == "faculty" else _load_installed_system_server_url()
     if sys_url:
         return sys_url
+    data = _read_prefs(app_role)
+    norm = _normalize_server_url(str(data.get("server_url") or ""))
+    if norm:
+        return norm
     return DEFAULT_SERVER_URL
 
 

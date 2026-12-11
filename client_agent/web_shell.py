@@ -2512,12 +2512,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 if sys.platform == "darwin":
                     if self.isFullScreen() or self.isMinimized():
                         self.showNormal()
-                    primary = app.primaryScreen()
-                    if primary is not None:
-                        geom = primary.geometry()
-                        self.setGeometry(geom)
-                        self.move(geom.topLeft())
                     self._apply_macos_kiosk_appkit()
+                    self._apply_mac_kiosk_bounds(app.primaryScreen())
                 else:
                     self.showFullScreen()
                 self.activateWindow()
@@ -3027,7 +3023,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             if sys.platform != "darwin" or getattr(self, "_vbox", None) is None:
                 return
             notch_top = 0
-            if self._kiosk_locked:
+            if self._kiosk_locked and not bool(getattr(self, "_mac_below_notch", False)):
                 try:
                     import proctor_agent_posix as _pap  # type: ignore
                     insets = _pap.update_mac_notch_cache()
@@ -3043,6 +3039,31 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 self._vbox.setContentsMargins(0, max(0, notch_top), 0, 0)
             except Exception:
                 pass
+
+        def _apply_mac_kiosk_bounds(self, primary: Any) -> None:
+            """Fit macOS kiosk borderless window cleanly onto primary screen without bottom-edge overflow when AppKit offsets below notch."""
+            if sys.platform != "darwin" or primary is None:
+                return
+            geom = primary.geometry()
+            self.setMinimumSize(0, 0)
+            self.setMaximumSize(16777215, 16777215)
+            self.setGeometry(geom)
+            self.move(geom.topLeft())
+            actual = self.geometry()
+            top_clip = max(0, int(actual.y()) - int(geom.y()))
+            if top_clip > 0:
+                fit_h = max(320, int(geom.bottom()) - int(actual.y()) + 1)
+                fit_rect = QRect(int(geom.x()), int(actual.y()), int(geom.width()), fit_h)
+                self.setMinimumSize(fit_rect.size())
+                self.setMaximumSize(fit_rect.size())
+                self.setGeometry(fit_rect)
+                self.move(fit_rect.topLeft())
+                self._mac_below_notch = True
+            else:
+                self.setMinimumSize(geom.size())
+                self.setMaximumSize(geom.size())
+                self._mac_below_notch = False
+            self._sync_mac_notch_margin()
 
         def _is_macos_in_fullscreen_space(self) -> bool:
             if sys.platform != "darwin":
@@ -3159,13 +3180,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             if self.isMinimized():
                 self.showNormal()
             self._apply_macos_kiosk_appkit()
-            self._sync_mac_notch_margin()
-            primary = app.primaryScreen()
-            if primary is not None:
-                geom = primary.geometry()
-                if self.geometry() != geom:
-                    self.setGeometry(geom)
-                    self.move(geom.topLeft())
+            self._apply_mac_kiosk_bounds(app.primaryScreen())
 
         def _ensure_mac_kiosk_timer(self) -> None:
             if sys.platform != "darwin":
@@ -3235,13 +3250,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         self.showNormal()
                         self.show()
                         self._apply_macos_kiosk_appkit()
-                        self._sync_mac_notch_margin()
-                        if primary is not None:
-                            geom = primary.geometry()
-                            self.setMinimumSize(geom.size())
-                            self.setMaximumSize(geom.size())
-                            self.setGeometry(geom)
-                            self.move(geom.topLeft())
+                        self._apply_mac_kiosk_bounds(primary)
                         QTimer.singleShot(150, self._reassert_mac_kiosk_now)
                         self._ensure_mac_kiosk_timer()
                     else:
