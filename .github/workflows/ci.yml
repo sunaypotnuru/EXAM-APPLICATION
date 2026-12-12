@@ -422,7 +422,7 @@ jobs:
   # 3B. NATIVE DESKTOP INSTALLER BUILDERS (Nuitka + WiX v5 + macOS pkg/dmg)
   # =============================================================================
   build-native-installers:
-    name: Build Native Installer (${{ matrix.os }})
+    name: Build Native Installer (${{ matrix.os }} · ${{ matrix.build_target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     needs: [detect-changes, frontend-build-test]
@@ -434,12 +434,19 @@ jobs:
           - os: windows-latest
             artifact: windows-installers
             out_glob: build/windows/out/*
+            build_target: all
           - os: macos-latest
             artifact: macos-arm64-installers
             out_glob: build/macos/out/*
+            build_target: all
           - os: macos-15-intel
-            artifact: macos-x86_64-installers
+            artifact: macos-x86_64-student-installers
             out_glob: build/macos/out/*
+            build_target: student
+          - os: macos-15-intel
+            artifact: macos-x86_64-faculty-installers
+            out_glob: build/macos/out/*
+            build_target: faculty
 
     steps:
       - name: Checkout repository
@@ -618,24 +625,31 @@ jobs:
       - name: Build macOS Nuitka + PKG/DMG Installers (Student & Faculty)
         if: runner.os == 'macOS'
         run: |
-          if ! command -v ccache >/dev/null 2>&1; then
+          if [ "$(uname -m)" = "arm64" ] && ! command -v ccache >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || true
           fi
-          export CCACHE_DIR="$HOME/.cache/ccache"
-          export CCACHE_MAXSIZE="1G"
+          if command -v ccache >/dev/null 2>&1; then
+            export CCACHE_DIR="$HOME/.cache/ccache"
+            export CCACHE_MAXSIZE="1G"
+          fi
           BUILD_VER="${GITHUB_REF_NAME#v}"
           if [ "${{ github.ref_type }}" != "tag" ] || ! printf '%s' "$BUILD_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             BUILD_VER="1.0.0"
           fi
+          TARGET="${{ matrix.build_target }}"
           python3 -m pip install --upgrade pip
           python3 -m pip install "PySide6==6.9.3" "PySide6-Addons==6.9.3" psutil certifi requests nuitka ordered-set zstandard
           chmod +x scripts/build_macos_installer.sh installer/macos/scripts/preinstall installer/macos/scripts/postinstall installer/macos/scripts/faculty-postinstall
-          VERSION="$BUILD_VER" BUILD_TARGET=all PYTHON_BIN=python3 bash scripts/build_macos_installer.sh
+          VERSION="$BUILD_VER" BUILD_TARGET="$TARGET" PYTHON_BIN=python3 bash scripts/build_macos_installer.sh
           ls -lh build/macos/out/
-          test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctor-*.pkg' -print -quit)"
-          test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctor-*.dmg' -print -quit)"
-          test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.pkg' -print -quit)"
-          test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.dmg' -print -quit)"
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "student" ]; then
+            test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctor-*.pkg' -print -quit)"
+            test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctor-*.dmg' -print -quit)"
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "faculty" ]; then
+            test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.pkg' -print -quit)"
+            test -n "$(find build/macos/out -maxdepth 1 -name 'ExamProctorFaculty-*.dmg' -print -quit)"
+          fi
 
       - name: Download frontend dist for Mac verification tests
         if: runner.os == 'macOS'
@@ -652,8 +666,13 @@ jobs:
           SUPER_ADMIN_PASSWORD: TestAdmin#2026
           REQUIRE_AGENT_DEFAULT: 'false'
         run: |
-          codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_student/Applications/ExamProctor.app"
-          codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app"
+          TARGET="${{ matrix.build_target }}"
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "student" ]; then
+            codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_student/Applications/ExamProctor.app"
+          fi
+          if [ "$TARGET" = "all" ] || [ "$TARGET" = "faculty" ]; then
+            codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app"
+          fi
           for dmg in build/macos/out/*.dmg; do
             hdiutil verify "$dmg"
           done
@@ -663,8 +682,9 @@ jobs:
             ls -la /tmp/pkg_verify
             rm -rf /tmp/pkg_verify
           done
-          python3 - <<'PY'
+          TARGET="$TARGET" python3 - <<'PY'
           import http.server, os, socketserver, subprocess, threading, time
+          target = os.environ.get("TARGET", "all")
           class _Ok(http.server.BaseHTTPRequestHandler):
               def do_GET(self):
                   self.send_response(200)
@@ -681,10 +701,11 @@ jobs:
           srv = _FastHTTPServer(("127.0.0.1", 0), _Ok)
           threading.Thread(target=srv.serve_forever, daemon=True).start()
           url = f"http://127.0.0.1:{srv.server_address[1]}"
-          apps = [
-              ("Student", ["build/macos/pkg_root_student/Applications/ExamProctor.app/Contents/MacOS/ExamProctor", "--portal", "--server", url]),
-              ("Faculty", ["build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app/Contents/MacOS/ExamProctor Faculty", "--faculty", "--server", url]),
-          ]
+          apps = []
+          if target in ("all", "student"):
+              apps.append(("Student", ["build/macos/pkg_root_student/Applications/ExamProctor.app/Contents/MacOS/ExamProctor", "--portal", "--server", url]))
+          if target in ("all", "faculty"):
+              apps.append(("Faculty", ["build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app/Contents/MacOS/ExamProctor Faculty", "--faculty", "--server", url]))
           try:
               for label, cmd in apps:
                   env = dict(os.environ)
