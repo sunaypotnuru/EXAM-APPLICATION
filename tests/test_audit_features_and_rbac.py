@@ -744,7 +744,7 @@ def test_mcq_diagram_image_upload_propagation_and_student_delivery(client, fac):
     set_b = next(s for s in all_sets if s["set_code"] == "SET_B")
     assert set_b["questions"][0]["image_b64"] == img_uri
 
-    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "IMGSTU01", "full_name": "Img Student", "year": "2nd Year", "password": "pw"}).status_code == 200
+    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "IMGSTU01", "full_name": "Img Student", "year": "4th Year", "password": "pw"}).status_code == 200
     assert client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": "IMGSTU01", "full_name": "Img Student", "password": "pw", "assigned_set": "SET_B"}).status_code == 200
     assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
     pws = client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=fac).json()
