@@ -258,5 +258,7 @@ def test_200_student_scaling_and_streaming_zip(tmp_path):
     lk1 = eng._lock_for(("mysql", "slot1", "R1"))
     lk2 = eng._lock_for(("mysql", "slot1", "R2"))
     assert lk1 is not lk2
+    stripe_ids = {id(eng._lock_for(("mysql", "slot1", f"R{i}"))) for i in range(16)}
+    assert len(stripe_ids) >= 8
     sql_src = (ROOT / "backend" / "sql_engines.py").read_text(encoding="utf-8")
     assert "FLUSH PRIVILEGES" not in sql_src

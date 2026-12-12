@@ -216,6 +216,8 @@ async def test_gpu_semaphore_bounds_gpu_jobs_without_starving_cpu_runs(monkeypat
     active_gpu = 0
     peak_gpu = 0
     cpu_finished_while_gpu_busy = False
+    two_gpus_active = asyncio.Event()
+    release_gpus = asyncio.Event()
 
     async def fake_run_capture(cmd, cwd, env, stdin_data, timeout, uid, cpu_seconds, limit_memory, **kwargs):
         nonlocal active_gpu, peak_gpu, cpu_finished_while_gpu_busy
@@ -223,7 +225,9 @@ async def test_gpu_semaphore_bounds_gpu_jobs_without_starving_cpu_runs(monkeypat
         if is_gpu:
             active_gpu += 1
             peak_gpu = max(peak_gpu, active_gpu)
-            await asyncio.sleep(0.08)
+            if active_gpu >= 2:
+                two_gpus_active.set()
+            await asyncio.wait_for(release_gpus.wait(), timeout=5.0)
             active_gpu -= 1
         else:
             if active_gpu > 0:
@@ -236,14 +240,18 @@ async def test_gpu_semaphore_bounds_gpu_jobs_without_starving_cpu_runs(monkeypat
     gpu_files = [{"file_path": "train.py", "file_content": "import torch\nprint('hi')\n"}]
     cpu_files = [{"file_path": "plain.py", "file_content": "print('hi')\n"}]
 
-    tasks = [
-        ps.execute("slot-gpu", f"GPU{i}", gpu_files, "train.py")
+    gpu_tasks = [
+        asyncio.create_task(ps.execute("slot-gpu", f"GPU{i}", gpu_files, "train.py"))
         for i in range(6)
-    ] + [
-        ps.execute("slot-gpu", f"CPU{i}", cpu_files, "plain.py")
-        for i in range(4)
     ]
-    results = await asyncio.gather(*tasks)
+    await asyncio.wait_for(two_gpus_active.wait(), timeout=10.0)
+    # Saturating GPU semaphore must never starve CPU executions
+    cpu_results = await asyncio.gather(
+        *[ps.execute("slot-gpu", f"CPU{i}", cpu_files, "plain.py") for i in range(4)]
+    )
+    release_gpus.set()
+    gpu_results = await asyncio.gather(*gpu_tasks)
+    results = list(gpu_results) + list(cpu_results)
     assert all(r["success"] for r in results)
     assert peak_gpu == 2, f"Expected peak GPU concurrency 2, got {peak_gpu}"
     assert cpu_finished_while_gpu_busy is True

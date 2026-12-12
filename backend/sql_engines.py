@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import threading
 import time
+import zlib
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -317,11 +318,12 @@ class SqlEngines:
         self._status_cache: Dict[str, Tuple[float, bool, str]] = {}
         self._lock = threading.Lock()
         self._pg_harden_lock = threading.Lock()
-        self._key_locks = [threading.RLock() for _ in range(1024)]
+        self._key_locks = [threading.RLock() for _ in range(4096)]
         self._pg_hardened = False
 
     def _lock_for(self, key: Tuple[str, str, str]) -> threading.RLock:
-        return self._key_locks[hash(key) % 1024]
+        raw = f"{key[0]}|{key[1]}|{key[2]}".encode("utf-8", errors="replace")
+        return self._key_locks[zlib.crc32(raw) % 4096]
 
     # ------------------------------------------------------------------ status
     def status(self, dialect: str, force: bool = False) -> Tuple[bool, str]:
