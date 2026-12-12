@@ -13,6 +13,7 @@ import AssistantModal from './AssistantModal';
 import AnomalyListModal from './AnomalyListModal';
 import useProctoring from '../../hooks/useProctoring';
 import { isExamFullscreen, isNativeKioskFs } from '../../utils/kioskFullscreen';
+import { installAppZoomHandler } from '../../utils/appZoom';
 import { studentApi, syncDesktopChrome, draftStore } from '../../services/api';
 import { voiceAnnouncer } from '../../services/voice';
 import { backdropDismissHandlers } from '../../utils/backdropDismiss';
@@ -43,8 +44,26 @@ export default function StudentMCQView({
   const { branding } = useBranding();
   const clippedHeight = useViewportHeightClip();
   const [showMessages, setShowMessages] = useState(false);
+  const [enlargedDiagram, setEnlargedDiagram] = useState('');
   const [showAnomaliesModal, setShowAnomaliesModal] = useState(false);
   const [anomaliesLoading, setAnomaliesLoading] = useState(false);
+  const anomalyHoverTimerRef = useRef(null);
+  const openAnomalyOverlay = useCallback(() => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+    setShowAnomaliesModal(true);
+    if (onRefreshAnomalies) {
+      setAnomaliesLoading(true);
+      Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
+    }
+  }, [onRefreshAnomalies]);
+  const scheduleCloseAnomalyOverlay = useCallback(() => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+    anomalyHoverTimerRef.current = setTimeout(() => setShowAnomaliesModal(false), 160);
+  }, []);
+  useEffect(() => () => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+  }, []);
+  useEffect(() => installAppZoomHandler(), []);
   const [vivaResumeOpen, setVivaResumeOpen] = useState(false);
   const unreadMsgs = messages.filter((m) => m.fresh).length;
   useEffect(() => {
@@ -686,14 +705,10 @@ export default function StudentMCQView({
           <button
             type="button"
             className="stu-btn stu-btn-ghost sm"
-            onClick={() => {
-              setShowAnomaliesModal(true);
-              if (onRefreshAnomalies) {
-                setAnomaliesLoading(true);
-                Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
-              }
-            }}
-            title="Click to inspect recorded anomaly descriptions"
+            onMouseEnter={openAnomalyOverlay}
+            onMouseLeave={scheduleCloseAnomalyOverlay}
+            onClick={openAnomalyOverlay}
+            title="Hover to inspect recorded violations"
             style={{
               fontSize: '.74rem',
               padding: '4px 9px',
@@ -952,6 +967,30 @@ export default function StudentMCQView({
                   overflowX: 'auto'
                 }}>
                   {currentQ.code_snippet}
+                </div>
+              )}
+
+              {/* Optional Question Diagram / Image */}
+              {currentQ.image_b64 && (
+                <div style={{
+                  marginBottom: 20,
+                  padding: 12,
+                  borderRadius: 8,
+                  border: `1px solid ${mcqColors.codeBorder}`,
+                  background: isDark ? '#0b1120' : '#f8fafc',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 6,
+                }}>
+                  <img
+                    src={currentQ.image_b64}
+                    alt={`Question ${currentIdx + 1} diagram`}
+                    onClick={() => setEnlargedDiagram(currentQ.image_b64)}
+                    title="Click to zoom diagram"
+                    style={{ maxWidth: '100%', maxHeight: 320, objectFit: 'contain', borderRadius: 6, cursor: 'zoom-in', background: '#ffffff' }}
+                  />
+                  <span style={{ fontSize: '.72rem', opacity: 0.72, color: mcqColors.text }}>Click diagram to zoom</span>
                 </div>
               )}
 
@@ -1527,9 +1566,38 @@ export default function StudentMCQView({
           onClose={() => setVivaResumeOpen(false)}
         />
       )}
+      {!state.is_locked && enlargedDiagram && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setEnlargedDiagram('')}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9700,
+            background: 'rgba(2, 6, 23, 0.86)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 24,
+            cursor: 'zoom-out',
+          }}
+        >
+          <img
+            src={enlargedDiagram}
+            alt="Enlarged question diagram"
+            style={{ maxWidth: '92vw', maxHeight: '88vh', objectFit: 'contain', borderRadius: 10, background: '#fff', boxShadow: '0 24px 64px rgba(0,0,0,0.6)' }}
+          />
+        </div>
+      )}
       {!state.is_locked && showAnomaliesModal && (
         <AnomalyListModal
+          variant="hover-overlay"
+          theme={theme}
           open={showAnomaliesModal}
+          onMouseEnter={openAnomalyOverlay}
+          onMouseLeave={scheduleCloseAnomalyOverlay}
           onClose={() => setShowAnomaliesModal(false)}
           anomalies={anomalyHistory}
           violationPoints={state.violation_points ?? 0}

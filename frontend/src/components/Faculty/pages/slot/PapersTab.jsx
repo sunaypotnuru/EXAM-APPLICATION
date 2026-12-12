@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
-import { Save, Plus, Trash2, Lock, FlaskConical, FilePlus, CheckCircle2, XCircle, Upload, FileText, Shuffle, RefreshCw, Layers, Crown, Terminal } from 'lucide-react';
+import { Save, Plus, Trash2, Lock, FlaskConical, FilePlus, CheckCircle2, XCircle, Upload, FileText, Shuffle, RefreshCw, Layers, Crown, Terminal, Image as ImageIcon } from 'lucide-react';
 import { SetBadge, Field, Empty, FacultyConfirmModal, Modal } from '../../common';
 import { executeWithConfirm } from '../../confirmHelper';
 import { useAsync, useToast } from '../../facultyUtils';
 import { facultyApi, tokens } from '../../../../services/api';
+import { compressImageToDataUrl } from '../../../../utils/imageUpload';
 import TerminalPanel from '../../../Student/TerminalPanel';
 
 const lang = (p) => ({
@@ -48,6 +49,9 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
   const [draft, setDraft] = useState(() => ({
     title: initialSet?.title || '',
     description: initialSet?.description || '',
+    paper_mode: initialSet?.paper_mode || (initialSet?.has_pdf ? 'pdf' : 'manual'),
+    question_paper_pdf_b64: initialSet?.question_paper_pdf_b64 || '',
+    question_paper_pdf_name: initialSet?.question_paper_pdf_name || '',
     files: (initialSet?.files || []).map((f) => ({ ...f })),
     test_cases: (initialSet?.test_cases || []).map((t) => ({ ...t })),
   }));
@@ -145,6 +149,35 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
     });
     e.target.value = '';
   };
+  const handleUploadQuestionPaperPdf = (e) => {
+    const picked = e.target.files?.[0];
+    e.target.value = '';
+    if (!picked) return;
+    if (!/\.pdf$/i.test(picked.name) && picked.type !== 'application/pdf') {
+      toast('Please select a valid .pdf document for the question paper.', 'error');
+      return;
+    }
+    if (picked.size > 10 * 1024 * 1024) {
+      toast('Question paper PDF exceeds the 10 MB size limit.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const result = String(ev.target?.result || '');
+      if (!/^data:application\/pdf/i.test(result)) {
+        toast('Unable to read PDF payload.', 'error');
+        return;
+      }
+      upd({
+        paper_mode: 'pdf',
+        question_paper_pdf_b64: result,
+        question_paper_pdf_name: picked.name || `Question_Paper_${active}.pdf`,
+      });
+      toast(`Loaded question paper PDF: ${picked.name}`, 'success');
+    };
+    reader.onerror = () => toast(`Failed to read "${picked.name}"`, 'error');
+    reader.readAsDataURL(picked);
+  };
   const addTest = () => upd({ test_cases: [...draft.test_cases, { id: genId('t'), name: `Test ${draft.test_cases.length + 1}`, entry_file: draft.files[0]?.file_path || '', stdin: '', expected_output: '', match: 'exact', hidden: false, marks: 5 }] });
 
   const save = async () => {
@@ -200,8 +233,67 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
 
       <div className="f-paper">
         <section className="f-card">
+          <div className="f-card-head" style={{ marginBottom: 10 }}>
+            <h3>Question Paper Format</h3>
+            {!frozen && !testsOnly && (
+              <div className="f-segment">
+                <button
+                  type="button"
+                  className={draft.paper_mode !== 'pdf' ? 'on' : ''}
+                  onClick={() => upd({ paper_mode: 'manual' })}
+                >
+                  Type Manually
+                </button>
+                <button
+                  type="button"
+                  className={draft.paper_mode === 'pdf' ? 'on' : ''}
+                  onClick={() => upd({ paper_mode: 'pdf' })}
+                >
+                  Upload PDF
+                </button>
+              </div>
+            )}
+          </div>
           <Field label="Title"><input value={draft.title} disabled={frozen || testsOnly} onChange={(e) => upd({ title: e.target.value })} /></Field>
-          <Field label="Questions / instructions (shown to students of this set)"><textarea rows={9} value={draft.description} disabled={frozen || testsOnly} onChange={(e) => upd({ description: e.target.value })} /></Field>
+          {draft.paper_mode === 'pdf' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '10px 12px', border: '1px dashed #93c5fd', borderRadius: 8, background: '#f8fafc' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <FileText size={18} color="#dc2626" style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: '.85rem', fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {draft.question_paper_pdf_b64 ? (draft.question_paper_pdf_name || `Question_Paper_${active}.pdf`) : 'No question paper PDF uploaded yet'}
+                  </span>
+                </div>
+                {!frozen && !testsOnly && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <label className="f-btn sm f-btn-primary" style={{ cursor: 'pointer', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <Upload size={14} /> {draft.question_paper_pdf_b64 ? 'Replace PDF' : 'Choose PDF'}
+                      <input type="file" accept=".pdf,application/pdf" style={{ display: 'none' }} onChange={handleUploadQuestionPaperPdf} />
+                    </label>
+                    {draft.question_paper_pdf_b64 && (
+                      <button
+                        type="button"
+                        className="f-btn sm"
+                        onClick={() => upd({ paper_mode: 'manual', question_paper_pdf_b64: '', question_paper_pdf_name: '' })}
+                      >
+                        Remove PDF
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {draft.question_paper_pdf_b64 && (
+                <PaperPdfFrame dataUri={draft.question_paper_pdf_b64} title={`Question Paper PDF: ${active}`} />
+              )}
+              <Field label="Optional brief notes / instructions (shown alongside PDF if provided)">
+                <textarea rows={3} value={draft.description} disabled={frozen || testsOnly} onChange={(e) => upd({ description: e.target.value })} placeholder="Optional instructions for students..." />
+              </Field>
+            </div>
+          ) : (
+            <Field label="Questions / instructions (shown to students of this set)">
+              <textarea rows={9} value={draft.description} disabled={frozen || testsOnly} onChange={(e) => upd({ description: e.target.value })} />
+            </Field>
+          )}
         </section>
 
         <section className="f-card">
@@ -353,6 +445,7 @@ function buildMcqDraft(initialSet, active) {
         id: q.id || `q${idx + 1}`,
         question: q.question || q.title || '',
         code_snippet: q.code_snippet || '',
+        image_b64: q.image_b64 || '',
         options: (q.options && q.options.length)
           ? q.options.map((o) => ({ id: o.id || 'A', text: o.text || '' }))
           : [
@@ -429,6 +522,7 @@ function MCQPaperSetEditor({ slot, active, initialSet, frozen, onSaved, onReload
       id: genId('q'),
       question: '',
       code_snippet: '',
+      image_b64: '',
       options: [
         { id: 'A', text: '' },
         { id: 'B', text: '' },
@@ -871,6 +965,64 @@ function MCQPaperSetEditor({ slot, active, initialSet, frozen, onSaved, onReload
                 onChange={(e) => updQ(qIdx, { code_snippet: e.target.value })}
               />
             </Field>
+
+            <div style={{ marginTop: 8, marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontSize: '.72rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '.04em' }}>
+                  Question Diagram / Image (optional)
+                </span>
+                {!frozen && (
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <label className="f-btn sm" style={{ cursor: 'pointer', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <ImageIcon size={13} /> {q.image_b64 ? 'Replace Image' : 'Upload Diagram Image'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        style={{ display: 'none' }}
+                        onChange={async (e) => {
+                          const picked = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!picked) return;
+                          if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(picked.type || '') && !/\.(png|jpe?g|webp|gif)$/i.test(picked.name || '')) {
+                            toast('Please select a PNG, JPEG, WebP, or GIF image for the MCQ diagram.', 'error');
+                            return;
+                          }
+                          if (picked.size > 5 * 1024 * 1024) {
+                            toast('Diagram image exceeds the 5 MB upload limit.', 'error');
+                            return;
+                          }
+                          try {
+                            const compressed = await compressImageToDataUrl(picked, 1280);
+                            updQ(qIdx, { image_b64: compressed });
+                            toast(`Attached diagram image to Q#${qIdx + 1}`, 'success');
+                          } catch (err) {
+                            toast(err?.message || 'Could not process diagram image.', 'error');
+                          }
+                        }}
+                      />
+                    </label>
+                    {q.image_b64 && (
+                      <button
+                        type="button"
+                        className="f-btn sm"
+                        onClick={() => updQ(qIdx, { image_b64: '' })}
+                      >
+                        <Trash2 size={13} /> Remove Image
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {q.image_b64 && (
+                <div style={{ padding: 8, borderRadius: 8, border: '1px solid #cbd5e1', background: '#f8fafc', display: 'inline-block', maxWidth: '100%' }}>
+                  <img
+                    src={q.image_b64}
+                    alt={`Question ${qIdx + 1} diagram`}
+                    style={{ maxWidth: '100%', maxHeight: 240, objectFit: 'contain', display: 'block', borderRadius: 4 }}
+                  />
+                </div>
+              )}
+            </div>
 
             <div style={{ marginTop: 12 }}>
               {(() => {

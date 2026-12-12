@@ -16,6 +16,8 @@ import { useToast } from './facultyUtils';
 import FacultyBrowserPortal from './FacultyBrowserPortal';
 import useFacultySocket, { LiveContext, useLiveEvent } from '../../hooks/useFacultySocket';
 import { facultyApi, detectNativeRuntime, syncDesktopChrome, tokens } from '../../services/api';
+import { installAppZoomHandler } from '../../utils/appZoom';
+import { playFacultyAnomalyBeep } from '../../utils/facultyAudio';
 import '../../styles/faculty.css';
 
 /** Hash router: #/dashboard, #/slots, #/slots/<id>/<tab>, #/anomalies, #/students, #/subjects, #/audit, #/settings/<section> */
@@ -132,68 +134,6 @@ function FacultyLogin({ onLogin }) {
   );
 }
 
-let _facultyAudioCtx = null;
-let _facultyAudioUnlocked = false;
-
-function getFacultyAudioCtx() {
-  if (typeof window === 'undefined') return null;
-  // Strictly prevent instantiating AudioContext before a user gesture to eliminate Chrome autoplay warnings
-  if (!_facultyAudioUnlocked) return null;
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) return null;
-  if (!_facultyAudioCtx) {
-    try {
-      _facultyAudioCtx = new AudioContextClass();
-    } catch {
-      return null;
-    }
-  }
-  return _facultyAudioCtx;
-}
-
-if (typeof window !== 'undefined') {
-  const unlockFacultyAudio = () => {
-    _facultyAudioUnlocked = true;
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (AudioContextClass && !_facultyAudioCtx) {
-      try {
-        _facultyAudioCtx = new AudioContextClass();
-      } catch {
-        /* ignore */
-      }
-    }
-    if (_facultyAudioCtx && _facultyAudioCtx.state === 'suspended') {
-      _facultyAudioCtx.resume().catch(() => {});
-    }
-    window.removeEventListener('keydown', unlockFacultyAudio);
-    window.removeEventListener('click', unlockFacultyAudio);
-  };
-  window.addEventListener('keydown', unlockFacultyAudio, { passive: true });
-  window.addEventListener('click', unlockFacultyAudio, { passive: true });
-}
-
-function playFacultyAnomalyBeep(severity) {
-  let sound = true;
-  try { sound = localStorage.getItem('uai_alert_sound') !== 'off'; } catch { /* ignore */ }
-  if (!sound) return;
-  const ctx = getFacultyAudioCtx();
-  if (!ctx || ctx.state !== 'running') return;
-  try {
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(severity === 'CRITICAL' ? 880 : severity === 'HIGH' ? 760 : 640, ctx.currentTime);
-    g.gain.setValueAtTime(0.07, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
-    o.connect(g);
-    g.connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + 0.15);
-  } catch {
-    /* ignore audio device error */
-  }
-}
-
 function ShellSync({ user, setUser }) {
   const { setBrandingState, reloadBranding } = useBranding() || {};
   useLiveEvent((m) => {
@@ -226,9 +166,11 @@ function LiveAlerts() {
     }
     if (m.event !== 'telemetry' || !m.telemetry) return;
     const t = m.telemetry;
-    if (['MEDIUM', 'HIGH', 'CRITICAL'].includes(t.severity)) {
-      toast(`${t.severity}: ${t.roll_number} ${t.student_name ? `(${t.student_name}) ` : ''}— ${t.details?.label || t.event_type}`, t.severity === 'CRITICAL' ? 'error' : t.severity === 'HIGH' ? 'warn' : 'info', 6000);
-      playFacultyAnomalyBeep(t.severity);
+    const sev = String(t.severity || 'INFO').toUpperCase();
+    const isBeepworthy = ['MEDIUM', 'HIGH', 'CRITICAL'].includes(sev) || (t.is_anomaly && Number(t.points || 0) > 0);
+    if (isBeepworthy) {
+      toast(`${sev}: ${t.roll_number} ${t.student_name ? `(${t.student_name}) ` : ''}— ${t.details?.label || t.event_type}`, sev === 'CRITICAL' ? 'error' : sev === 'HIGH' ? 'warn' : 'info', 6000);
+      playFacultyAnomalyBeep(sev);
     }
   });
   return null;
@@ -239,6 +181,8 @@ function Shell({ user, setUser, onLogout }) {
   const live = useFacultySocket(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [page, ...rest] = route;
+
+  useEffect(() => installAppZoomHandler(), []);
 
   useEffect(() => {
     if (!sidebarOpen) return undefined;

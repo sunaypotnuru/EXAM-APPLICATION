@@ -294,6 +294,8 @@ button:disabled, button[disabled], button.banned {
 .f-field small { display: block; color: #94a3b8; font-size: .72rem; margin-top: 4px; }
 .f-field input, .f-field select, .f-field textarea, .f-input, .f-textarea, .f-toolbar select, .f-set-item select, .f-table select {
   width: 100%; border: 1px solid #d5dce6; border-radius: 8px; padding: 9px 11px; font-size: .86rem; background: #fff; color: var(--l-text); outline: none; }
+.f-field input[type="checkbox"], .f-field input[type="radio"] {
+  width: auto !important; min-width: 16px; height: 16px; padding: 0 !important; margin: 0; flex-shrink: 0; box-shadow: none !important; accent-color: #2563eb; cursor: pointer; }
 .f-field input:focus, .f-field select:focus, .f-field textarea:focus, .f-input:focus, .f-textarea:focus { border-color: #3b82f6; box-shadow: 0 0 0 3px rgba(59,130,246,.15); }
 .f-field input:disabled, .f-field select:disabled, .f-field textarea:disabled { background: #f1f5f9; color: #64748b; }
 .f-input.sm { padding: 5px 8px; font-size: .8rem; }

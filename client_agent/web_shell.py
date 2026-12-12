@@ -1624,6 +1624,15 @@ def launch_kiosk_shell(
         def getDeviceMac(self) -> str:
             return _get_device_mac_address()
 
+        @Slot(float)
+        def setZoomFactor(self, factor: float) -> None:
+            try:
+                val = max(0.65, min(1.75, float(factor)))
+                if hasattr(self._owner, "_view") and self._owner._view is not None:
+                    self._owner._view.setZoomFactor(val)
+            except Exception:
+                pass
+
         @Slot(str)
         def syncTitleBar(self, payload_json: str) -> None:
             try:
@@ -2321,6 +2330,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             settings.setAttribute(QWebEngineSettings.WebAttribute.AllowRunningInsecureContent, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled, False)
             if is_faculty_role:
+                if hasattr(QWebEngineSettings.WebAttribute, "PlaybackRequiresUserGesture"):
+                    settings.setAttribute(QWebEngineSettings.WebAttribute.PlaybackRequiresUserGesture, False)
                 for clip_attr in ("JavascriptCanAccessClipboard", "JavascriptCanPaste"):
                     if hasattr(QWebEngineSettings.WebAttribute, clip_attr):
                         settings.setAttribute(getattr(QWebEngineSettings.WebAttribute, clip_attr), True)
@@ -2446,6 +2457,15 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
       _ready.then(function(obj) {{
         if (obj && typeof obj.syncTitleBar === 'function') {{
           try {{ obj.syncTitleBar(payload); }} catch (_) {{}}
+        }}
+      }});
+    }},
+    setZoomFactor: function(factor) {{
+      const val = Number(factor);
+      if (!Number.isFinite(val)) return;
+      _ready.then(function(obj) {{
+        if (obj && typeof obj.setZoomFactor === 'function') {{
+          try {{ obj.setZoomFactor(val); }} catch (_) {{}}
         }}
       }});
     }},

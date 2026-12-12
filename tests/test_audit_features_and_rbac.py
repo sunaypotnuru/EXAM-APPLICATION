@@ -548,3 +548,223 @@ def test_mac_address_tracking_reconnect_zero_penalty_and_ui_upgrades(client, fac
     sec_yml_p = ROOT / ".github" / "workflows" / "security-scan.yml"
     if sec_yml_p.is_file():
         assert "pattern: '*report*'" in sec_yml_p.read_text(encoding="utf-8")
+
+
+def test_question_paper_pdf_mode_and_read_only_workspace(client, fac):
+    """Faculty can upload PDF or type manual paper; students view PDF/manual paper read-only and cannot delete it."""
+    import base64
+
+    sl = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "PDF-PAPER-01",
+            "exam_title": "PDF Question Paper Lab",
+            "subject_name": "Computer Science",
+            "faculty_in_charge": "Prof. Test",
+            "entry_password": "entry-pdf1",
+            "viva_password": "viva-pdf1",
+            "finish_password": "fin-pdf1",
+            "num_sets": 2,
+            "allowed_languages": ["python"],
+        },
+    )
+    assert sl.status_code == 200, sl.text
+    sid = sl.json()["slot"]["id"]
+
+    # Invalid non-PDF rejected with 400
+    bad_b64 = base64.b64encode(b"not a real pdf").decode("ascii")
+    r_bad = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_A",
+        headers=fac,
+        json={"paper_mode": "pdf", "question_paper_pdf_b64": f"data:application/pdf;base64,{bad_b64}", "question_paper_pdf_name": "bad.pdf"},
+    )
+    assert r_bad.status_code == 400
+
+    # Valid minimal PDF accepted & hydrated cleanly without leaking sentinel into starter files
+    minimal_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
+    pdf_b64 = base64.b64encode(minimal_pdf).decode("ascii")
+    r_ok = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "Ignored Custom Header",
+            "description": "Read carefully before coding.",
+            "paper_mode": "pdf",
+            "question_paper_pdf_b64": f"data:application/pdf;base64,{pdf_b64}",
+            "question_paper_pdf_name": "Lab_Midterm_Set_A.pdf",
+            "files": [{"file_path": "solution.py", "file_content": "print(1)\n", "read_only": False}],
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    qs = r_ok.json()["question_set"]
+    assert qs["paper_mode"] == "pdf" and qs["has_pdf"] is True
+    assert [f["file_path"] for f in qs["files"]] == ["solution.py"]
+
+    assert client.put(f"/api/faculty/slots/{sid}/papers/SET_B", headers=fac, json={"paper_mode": "pdf", "question_paper_pdf_b64": f"data:application/pdf;base64,{pdf_b64}"}).status_code == 200
+    r_man_pre = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_B",
+        headers=fac,
+        json={"description": "Manual prompt", "paper_mode": "manual", "files": [{"file_path": "main.py", "file_content": "", "read_only": False}]},
+    )
+    assert r_man_pre.status_code == 200 and r_man_pre.json()["question_set"]["paper_mode"] == "manual" and r_man_pre.json()["question_set"]["has_pdf"] is False
+
+    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "PDFSTU01", "full_name": "PDF Student", "year": "3rd Year", "password": "pw"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": "PDFSTU01", "full_name": "PDF Student", "password": "pw", "assigned_set": "SET_A"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
+    pws = client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=fac).json()
+
+    stu_tok = client.post(
+        "/api/student/login",
+        headers={"User-Agent": EXAMPROCTOR_UA},
+        json={"exam_lab_id": "PDF-PAPER-01", "entry_password": pws["entry_password"], "roll_number": "PDFSTU01", "password": "pw"},
+    ).json()["token"]
+    assert client.post("/api/student/start", headers=_stu_headers(stu_tok)).status_code == 200
+
+    p = client.get("/api/student/paper", headers=_stu_headers(stu_tok)).json()
+    assert p["paper_mode"] == "pdf" and p["has_pdf"] is True
+    assert p["workspace_paper_file"] == "Question_Paper_Set_A.pdf"
+    assert [f["file_path"] for f in p["files"]] == ["solution.py"]
+
+    pdf_resp = client.get("/api/student/paper/pdf", headers=_stu_headers(stu_tok))
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.headers["content-type"].startswith("application/pdf")
+    assert pdf_resp.content.startswith(b"%PDF-")
+
+    files_resp = client.get("/api/student/files", headers=_stu_headers(stu_tok)).json()
+    assert [f["file_path"] for f in files_resp["files"]] == ["solution.py"]
+    assert "Question_Paper_Set_A.pdf" in files_resp["read_only"]
+    assert client.post("/api/student/files/delete", headers=_stu_headers(stu_tok), json={"file_path": "Question_Paper_Set_A.pdf"}).status_code == 403
+
+    r_man = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_B",
+        headers=fac,
+        json={"description": "Manual prompt", "paper_mode": "manual", "files": [{"file_path": "main.py", "file_content": "", "read_only": False}]},
+    )
+    # Launched slots freeze paper edits (409)
+    assert r_man.status_code == 409
+
+
+def test_final_ui_zoom_sound_hover_and_alignment_contracts():
+    """Verify source-level contracts for question naming, zoom, hover overlay, alignment, chime, and lag fixes."""
+    sv_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
+    assert "Question Paper Set ${paperSetLetter}" in sv_src
+    assert "question-marks-badge" not in sv_src
+    assert "stu-paper-expand-win" in sv_src and "stu-paper-resize-handle" in sv_src
+    assert "variant=\"hover-overlay\"" in sv_src
+
+    anom_src = (ROOT / "frontend" / "src" / "components" / "Student" / "AnomalyListModal.jsx").read_text(encoding="utf-8")
+    stu_css = (ROOT / "frontend" / "src" / "styles" / "student.css").read_text(encoding="utf-8")
+    assert "stu-anomaly-blur-overlay" in anom_src and "backdrop-filter: blur(" in stu_css
+    assert "color: #000000" in stu_css and "color: #ffffff" in stu_css
+
+    zoom_src = (ROOT / "frontend" / "src" / "utils" / "appZoom.js").read_text(encoding="utf-8")
+    proctor_js = (ROOT / "frontend" / "src" / "hooks" / "useProctoring.js").read_text(encoding="utf-8")
+    posix_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    shell_py = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    sc_src = (ROOT / "frontend" / "src" / "components" / "Student" / "ShortcutsModal.jsx").read_text(encoding="utf-8")
+    assert "setZoomFactor" in zoom_src and "setZoomFactor" in shell_py
+    assert "PlaybackRequiresUserGesture" in shell_py
+    assert "Full-app zoom shortcuts" in proctor_js and "Digit0" in proctor_js
+    assert 'code == K["0"]' in posix_src
+    assert "Display & Screen Zoom" in sc_src and "macLiteral" in sc_src
+
+    mcq_rev_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "CandidateMCQReview.jsx").read_text(encoding="utf-8")
+    mcq_tab_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "PapersTab.jsx").read_text(encoding="utf-8")
+    mcq_stu_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentMCQView.jsx").read_text(encoding="utf-8")
+    assert "Upload Diagram Image" in mcq_tab_src and "image_b64" in mcq_tab_src
+    assert "currentQ.image_b64" in mcq_stu_src and "enlargedDiagram" in mcq_stu_src
+    assert "q.image_b64" in mcq_rev_src
+
+
+def test_mcq_diagram_image_upload_propagation_and_student_delivery(client, fac):
+    """Faculty can attach diagram images to MCQ questions, reject invalid types, propagate sets, and serve students."""
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    img_uri = f"data:image/png;base64,{png_b64}"
+
+    sl = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "MCQ-IMG-01",
+            "exam_title": "Diagram MCQ Exam",
+            "subject_name": "Digital Logic",
+            "faculty_in_charge": "Prof. Diagram",
+            "exam_type": "MCQ",
+            "entry_password": "entry-img1",
+            "viva_password": "viva-img1",
+            "finish_password": "fin-img1",
+            "num_sets": 2,
+        },
+    )
+    assert sl.status_code == 200, sl.text
+    sid = sl.json()["slot"]["id"]
+
+    # Non-raster / SVG rejected
+    r_bad = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "MCQ Diag",
+            "questions": [
+                {
+                    "id": "q1",
+                    "question": "Identify gate",
+                    "image_b64": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+                    "options": ["AND", "OR", "XOR", "NAND"],
+                    "correct_option": "A",
+                    "points": 2,
+                }
+            ],
+        },
+    )
+    assert r_bad.status_code == 400
+
+    # Valid PNG diagram uploaded & auto-propagated to SET_B
+    r_ok = client.put(
+        f"/api/faculty/slots/{sid}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "MCQ Diag",
+            "sync_all_sets": True,
+            "questions": [
+                {
+                    "id": "q1",
+                    "question": "Identify the logic gate in the diagram.",
+                    "image_b64": img_uri,
+                    "options": ["AND", "OR", "XOR", "NAND"],
+                    "correct_option": "A",
+                    "points": 2,
+                }
+            ],
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    all_sets = client.get(f"/api/faculty/slots/{sid}/papers", headers=fac).json()["question_sets"]
+    set_b = next(s for s in all_sets if s["set_code"] == "SET_B")
+    assert set_b["questions"][0]["image_b64"] == img_uri
+
+    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "IMGSTU01", "full_name": "Img Student", "year": "2nd Year", "password": "pw"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": "IMGSTU01", "full_name": "Img Student", "password": "pw", "assigned_set": "SET_B"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
+    pws = client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=fac).json()
+
+    stu_tok = client.post(
+        "/api/student/login",
+        headers={"User-Agent": EXAMPROCTOR_UA},
+        json={"exam_lab_id": "MCQ-IMG-01", "entry_password": pws["entry_password"], "roll_number": "IMGSTU01", "password": "pw"},
+    ).json()["token"]
+    assert client.post("/api/student/start", headers=_stu_headers(stu_tok)).status_code == 200
+    q_res = client.get("/api/student/mcq/questions", headers=_stu_headers(stu_tok)).json()
+    assert q_res["questions"][0]["image_b64"] == img_uri
+    assert "correct_option" not in q_res["questions"][0]
+
+    set_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "SettingsPage.jsx").read_text(encoding="utf-8")
+    fac_css = (ROOT / "frontend" / "src" / "styles" / "faculty.css").read_text(encoding="utf-8")
+    audio_src = (ROOT / "frontend" / "src" / "utils" / "facultyAudio.js").read_text(encoding="utf-8")
+    assert 'input[type="checkbox"]' in fac_css and "width: auto !important" in fac_css
+    assert "justifyContent: 'flex-start'" in set_src and "Test Alert Chime" in set_src
+    assert "playFacultyAnomalyBeep" in audio_src and "_buildGentleChimeWavDataUri" in audio_src
+
+    mon_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "MonitorTab.jsx").read_text(encoding="utf-8")
+    assert "SharedMonitorClockContext" in mon_src and "interval: 45000" in mon_src

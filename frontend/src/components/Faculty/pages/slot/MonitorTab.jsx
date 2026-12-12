@@ -30,22 +30,25 @@ const FILTERS = [
   ['SUBMITTED', 'Submitted'],
 ];
 
+const SharedMonitorClockContext = React.createContext(() => Date.now());
+
 function MonitorCardClock({ started, stopped, remainingSeconds, isPaused, fetchedAt }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!started || stopped || isPaused) return undefined;
-    const t = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(t);
-  }, [started, stopped, isPaused]);
+  const sharedNow = React.useContext(SharedMonitorClockContext);
   if (!started) return null;
-  const elapsed = Math.max(0, (now - fetchedAt) / 1000);
+  const elapsed = Math.max(0, (sharedNow - fetchedAt) / 1000);
   const remaining = stopped ? (remainingSeconds || 0) : Math.max(0, (remainingSeconds || 0) - (isPaused ? 0 : elapsed));
   return <span className={`f-cand-time ${remaining < 600 ? 'low' : ''}`}>{fmtClock(remaining)}</span>;
 }
 
 export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
   const toast = useToast();
-  const { data, reload, loading, fetchedAt } = useAsync(() => facultyApi.candidates(slot.id), [slot.id], { interval: 15000 });
+  const { data, reload, loading, fetchedAt } = useAsync(() => facultyApi.candidates(slot.id), [slot.id], { interval: 45000 });
+  const [sharedNow, setSharedNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (['COMPLETED', 'ARCHIVED', 'DELETED'].includes(slot?.status)) return undefined;
+    const t = setInterval(() => setSharedNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [slot?.status]);
   const [baseSnapTime, setBaseSnapTime] = useState(() => Date.now());
   const [snapTimes, setSnapTimes] = useState({});
   const [snapErrors, setSnapErrors] = useState({});
@@ -250,7 +253,7 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
 
     if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) {
       refresh();
-    } else if (['telemetry', 'presence', 'draft_saved'].includes(m.event)) {
+    } else if (m.event === 'telemetry') {
       bgRefresh();
     }
   }, [slot.id]);
@@ -496,7 +499,8 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
       ) : list.length === 0 ? (
         <Empty text="No candidates match the selected filters." />
       ) : (
-        <div className="f-cand-grid" style={viewMode === 'webcam' ? { gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' } : {}}>
+        <SharedMonitorClockContext.Provider value={sharedNow}>
+          <div className="f-cand-grid" style={viewMode === 'webcam' ? { gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))' } : {}}>
           {list.map((c) => {
             const stopped = slot?.status === 'COMPLETED' || c.status === 'SUBMITTED' || !!c.timing?.stopped;
             const hot = !!flash[c.roll_number];
@@ -646,7 +650,8 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
               </div>
             );
           })}
-        </div>
+          </div>
+        </SharedMonitorClockContext.Provider>
       )}
 
       {activeRoll && (

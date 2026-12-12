@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { Play, Square, Trash2, Terminal as TerminalIcon, Copy, Check } from 'lucide-react';
-import { tokens, wsUrl, studentApi } from '../../services/api';
+import { tokens, wsUrl, studentApi, isMac } from '../../services/api';
 
 const XTERM_THEMES = {
   light: {
@@ -510,7 +510,7 @@ const TerminalPanel = forwardRef(function TerminalPanel({
           {running ? (
             <button className="stu-mini danger" onClick={stop} title="Stop process (Ctrl+C)"><Square size={12} /> Stop</button>
           ) : (
-            <button className="stu-mini success" onClick={() => run()} disabled={!entryFile || disabled} title="Run active file (Ctrl+Enter)"><Play size={12} /> Run</button>
+            <button className="stu-mini success" onClick={() => run()} disabled={!entryFile || disabled} title={`Run active file (${isMac() ? 'Cmd' : 'Ctrl'}+Enter)`}><Play size={12} /> Run</button>
           )}
           <button className="stu-mini" onClick={copyOutput} title="Copy terminal output to clipboard">
             {copied ? <Check size={12} color="#4ade80" /> : <Copy size={12} />} {copied ? 'Copied' : 'Copy'}

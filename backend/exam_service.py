@@ -221,6 +221,79 @@ def _id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:16]}"
 
 
+PAPER_PDF_SENTINEL = "__uai_question_paper__.pdf"
+MAX_PAPER_PDF_BYTES = 10 * 1024 * 1024
+
+
+def _extract_question_paper_meta(
+    qrow: Optional[Dict[str, Any]],
+) -> tuple[List[Dict[str, Any]], str, str, str]:
+    """Separate starter files from embedded question paper PDF metadata."""
+    starter: List[Dict[str, Any]] = []
+    paper_mode = "manual"
+    pdf_b64 = ""
+    pdf_name = ""
+    if not qrow:
+        return starter, paper_mode, pdf_b64, pdf_name
+    for f in qrow.get("files") or []:
+        if not isinstance(f, dict):
+            continue
+        if f.get("is_question_paper") or f.get("file_path") == PAPER_PDF_SENTINEL:
+            content = str(f.get("file_content") or "").strip()
+            if content:
+                paper_mode = "pdf"
+                pdf_b64 = content
+                pdf_name = str(f.get("original_name") or "").strip()
+            continue
+        starter.append(f)
+    return starter, paper_mode, pdf_b64, pdf_name
+
+
+def _normalize_question_paper_pdf(raw_b64: str) -> tuple[str, bytes]:
+    """Validate and normalize uploaded PDF data URI for safe DB storage & streaming."""
+    txt = str(raw_b64 or "").strip()
+    if txt.lower().startswith("data:"):
+        m = re.match(
+            r"^data:application/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$",
+            txt,
+            re.IGNORECASE,
+        )
+        if not m:
+            raise ServiceError(400, "Question paper PDF must be a valid base64 PDF file.")
+        b64_part = re.sub(r"\s+", "", m.group(1))
+    else:
+        b64_part = re.sub(r"\s+", "", txt)
+    try:
+        pdf_bytes = base64.b64decode(b64_part, validate=True)
+    except Exception:
+        raise ServiceError(400, "Corrupted or invalid base64 PDF payload.")
+    if len(pdf_bytes) < 16 or not pdf_bytes.lstrip()[:5].startswith(b"%PDF-"):
+        raise ServiceError(400, "Uploaded file is not a valid PDF document.")
+    if len(pdf_bytes) > MAX_PAPER_PDF_BYTES:
+        raise ServiceError(413, "Question paper PDF exceeds the 10 MB maximum size limit.")
+    norm_b64 = base64.b64encode(pdf_bytes).decode("ascii")
+    return f"data:application/pdf;base64,{norm_b64}", pdf_bytes
+
+
+def _hydrate_question_set_row(
+    qrow: Optional[Dict[str, Any]], include_pdf_b64: bool = True
+) -> Dict[str, Any]:
+    if not qrow:
+        return {}
+    out = dict(qrow)
+    starter, paper_mode, pdf_b64, pdf_name = _extract_question_paper_meta(qrow)
+    letter = (str(out.get("set_code") or "SET_A").split("_")[-1] or "A").upper()
+    out["files"] = starter
+    out["paper_mode"] = paper_mode
+    out["has_pdf"] = bool(paper_mode == "pdf" and pdf_b64)
+    out["question_paper_pdf_name"] = pdf_name or (
+        f"Question_Paper_Set_{letter}.pdf" if out["has_pdf"] else ""
+    )
+    if include_pdf_b64:
+        out["question_paper_pdf_b64"] = pdf_b64
+    return out
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -1877,10 +1950,25 @@ class ExamService:
         )
 
     def _write_question_set(
-        self, slot_id, code, title, description, files, test_cases, questions=None
+        self,
+        slot_id,
+        code,
+        title,
+        description,
+        files,
+        test_cases,
+        questions=None,
+        paper_mode: Optional[str] = None,
+        question_paper_pdf_b64: Optional[str] = None,
+        question_paper_pdf_name: Optional[str] = None,
+        existing_files: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         clean_files = []
         for f in files or []:
+            if not isinstance(f, dict):
+                continue
+            if f.get("is_question_paper") or f.get("file_path") == PAPER_PDF_SENTINEL:
+                continue
             try:
                 path = safe_rel_path(f.get("file_path", ""))
             except ValueError:
@@ -1892,6 +1980,32 @@ class ExamService:
                     "read_only": bool(f.get("read_only", False)),
                 }
             )
+        mode_clean = str(paper_mode or "").strip().lower() if paper_mode is not None else None
+        if mode_clean == "pdf":
+            if not str(question_paper_pdf_b64 or "").strip():
+                raise ServiceError(400, "Please upload a PDF file when PDF question paper mode is selected.")
+            norm_uri, _ = _normalize_question_paper_pdf(str(question_paper_pdf_b64))
+            letter = (str(code or "SET_A").split("_")[-1] or "A").upper()
+            raw_pdf_name = str(question_paper_pdf_name or "").replace("\\", "/").strip().rsplit("/", 1)[-1]
+            if raw_pdf_name and raw_pdf_name.lower().endswith(".pdf"):
+                safe_pdf_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", raw_pdf_name)[:120]
+            else:
+                safe_pdf_name = f"Question_Paper_Set_{letter}.pdf"
+            clean_files.append(
+                {
+                    "file_path": PAPER_PDF_SENTINEL,
+                    "file_content": norm_uri,
+                    "read_only": True,
+                    "is_question_paper": True,
+                    "original_name": safe_pdf_name,
+                }
+            )
+        elif mode_clean is None and existing_files:
+            for ef in existing_files:
+                if isinstance(ef, dict) and (ef.get("is_question_paper") or ef.get("file_path") == PAPER_PDF_SENTINEL):
+                    if str(ef.get("file_content") or "").strip():
+                        clean_files.append(dict(ef))
+                        break
         tests = sanitize_test_cases(test_cases)
         clean_questions = []
         for q in questions or []:
@@ -1967,6 +2081,26 @@ class ExamService:
                             raise ValueError("non-finite or negative")
                     except (ValueError, TypeError):
                         raise ServiceError(400, f"Question {len(clean_questions) + 1} has invalid negative_points value.")
+                raw_img = str(q.get("image_b64") or "").strip()
+                clean_img = ""
+                if raw_img:
+                    m_img = re.match(
+                        r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$",
+                        raw_img,
+                        re.IGNORECASE,
+                    )
+                    if not m_img:
+                        raise ServiceError(
+                            400,
+                            f"Question {len(clean_questions) + 1} diagram image must be PNG, JPEG, WebP, or GIF.",
+                        )
+                    b64_clean = re.sub(r"\s+", "", m_img.group(2))
+                    if len(b64_clean) > 5 * 1024 * 1024:
+                        raise ServiceError(
+                            413,
+                            f"Question {len(clean_questions) + 1} diagram image exceeds size limit.",
+                        )
+                    clean_img = f"data:image/{m_img.group(1).lower()};base64,{b64_clean}"
                 clean_questions.append(
                     {
                         "id": str(q.get("id") or f"q{len(clean_questions)+1}").strip(),
@@ -1976,6 +2110,7 @@ class ExamService:
                         ).strip(),
                         "description": str(q.get("description", "")),
                         "code_snippet": str(q.get("code_snippet", "")),
+                        "image_b64": clean_img,
                         "options": clean_opts,
                         "correct_option": corr_opt_str,
                         "correct_options": corr_opts,
@@ -2083,7 +2218,7 @@ class ExamService:
         with self._cache_lock:
             cached = self._qsets_cache.get(clean_sid)
         if cached and (now_ts - cached[0]) < 30.0:
-            return [dict(r) for r in cached[1]]
+            return [_hydrate_question_set_row(r) for r in cached[1]]
         rows = repo.select(
             "question_sets", {"slot_id": clean_sid}, order=[("set_code", False)]
         )
@@ -2091,7 +2226,7 @@ class ExamService:
             if len(self._qsets_cache) >= 512:
                 self._qsets_cache.clear()
             self._qsets_cache[clean_sid] = (time.time(), [dict(r) for r in rows])
-        return rows
+        return [_hydrate_question_set_row(r) for r in rows]
 
     def get_question_set(
         self, slot_id: str, set_code: str = "SET_A"
@@ -2103,7 +2238,7 @@ class ExamService:
         if not rows:
             all_sets = self.get_question_sets(slot_id)
             return all_sets[0] if all_sets else {}
-        return rows[0]
+        return _hydrate_question_set_row(rows[0])
 
     def update_question_set(
         self, slot_id: str, code: str, data: Dict[str, Any], actor: Dict[str, Any]
@@ -2137,6 +2272,8 @@ class ExamService:
                     cur.get("files"),
                     new_tests,
                     cur.get("questions"),
+                    paper_mode=None,
+                    existing_files=cur.get("files"),
                 )
                 if str(slot.get("exam_type") or "LAB").upper() != "MCQ":
                     # Reset score, max_score, and evaluation on existing LAB submissions for this set to signal re-evaluation needed
@@ -2153,7 +2290,11 @@ class ExamService:
             else:
                 raw_files = data.get("files")
                 files = raw_files if raw_files is not None else (cur.get("files") or [])
-                if len(files) > 30:
+                visible_files = [
+                    f for f in files
+                    if not (isinstance(f, dict) and (f.get("is_question_paper") or f.get("file_path") == PAPER_PDF_SENTINEL))
+                ]
+                if len(visible_files) > 30:
                     raise ServiceError(400, "At most 30 starter files per set.")
                 self._write_question_set(
                     slot["id"],
@@ -2163,6 +2304,10 @@ class ExamService:
                     files,
                     data.get("test_cases", cur.get("test_cases") or []),
                     data.get("questions", cur.get("questions") or []),
+                    paper_mode=data.get("paper_mode"),
+                    question_paper_pdf_b64=data.get("question_paper_pdf_b64"),
+                    question_paper_pdf_name=data.get("question_paper_pdf_name"),
+                    existing_files=cur.get("files"),
                 )
                 with self._cache_lock:
                     self._ro_paths_cache.pop((slot["id"], code), None)
@@ -2179,7 +2324,8 @@ class ExamService:
             hub.publish_faculty(
                 "slot_changed", slot["id"], status=slot.get("status"), paper_set=code
             )
-            return repo.select("question_sets", {"id": f"{slot['id']}:{code}"}, limit=1)[0]
+            rows = repo.select("question_sets", {"id": f"{slot['id']}:{code}"}, limit=1)
+            return _hydrate_question_set_row(rows[0]) if rows else {}
 
     def propagate_mcq_sets(
         self,
@@ -2350,18 +2496,48 @@ class ExamService:
             quest_copy.pop("answer", None)
             sanitized_questions.append(quest_copy)
 
+        starter_files, paper_mode, pdf_b64, pdf_name = _extract_question_paper_meta(q)
+        set_code = str(q.get("set_code") or cand.get("assigned_set") or "SET_A").upper()
+        letter = (set_code.split("_")[-1] or "A").upper()
+        has_pdf = bool(paper_mode == "pdf" and pdf_b64)
+        workspace_paper_file = (
+            f"Question_Paper_Set_{letter}.pdf"
+            if has_pdf
+            else f"Question_Paper_Set_{letter}.txt"
+        )
+
         return {
             "set_code": q["set_code"],
             "title": q["title"],
             "description": q["description"],
+            "paper_mode": "pdf" if has_pdf else "manual",
+            "has_pdf": has_pdf,
+            "pdf_name": pdf_name or f"Question_Paper_Set_{letter}.pdf",
+            "workspace_paper_file": workspace_paper_file,
             "files": [
                 {"file_path": f["file_path"], "read_only": f.get("read_only", False)}
-                for f in q.get("files") or []
+                for f in starter_files
             ],
             "test_cases": public_view(q.get("test_cases") or []),
             "total_marks": q.get("total_marks", 0),
             "questions": sanitized_questions,
         }
+
+    def student_question_paper_pdf_bytes(
+        self, slot: Dict[str, Any], cand: Dict[str, Any]
+    ) -> tuple[bytes, str]:
+        rows = repo.select(
+            "question_sets", {"id": f"{slot['id']}:{cand['assigned_set']}"}, limit=1
+        )
+        if not rows:
+            raise ServiceError(404, "Question paper set not found.")
+        q = rows[0]
+        _, paper_mode, pdf_b64, pdf_name = _extract_question_paper_meta(q)
+        if paper_mode != "pdf" or not pdf_b64:
+            raise ServiceError(404, "No PDF question paper has been uploaded for this set.")
+        _, pdf_bytes = _normalize_question_paper_pdf(pdf_b64)
+        letter = (str(q.get("set_code") or cand.get("assigned_set") or "SET_A").split("_")[-1] or "A").upper()
+        return pdf_bytes, pdf_name or f"Question_Paper_Set_{letter}.pdf"
 
     def get_student_mcq_paper(
         self, slot: Dict[str, Any], cand: Dict[str, Any]
@@ -2436,6 +2612,7 @@ class ExamService:
                     "question": str(q.get("question") or q.get("title") or ""),
                     "description": str(q.get("description") or ""),
                     "code_snippet": str(q.get("code_snippet") or ""),
+                    "image_b64": str(q.get("image_b64") or ""),
                     "options": opts,
                     "points": self._q_points(q),
                     "negative_points": neg_pts,
@@ -5767,6 +5944,10 @@ th{{background:#f1f5f9;}}
         now = utcnow()
         rows = []
         for f in files:
+            if not isinstance(f, dict):
+                continue
+            if f.get("is_question_paper") or f.get("file_path") == PAPER_PDF_SENTINEL:
+                continue
             try:
                 path = safe_rel_path(f["file_path"])
             except (ValueError, KeyError):
@@ -5929,8 +6110,12 @@ th{{background:#f1f5f9;}}
         paths = {
             f["file_path"]
             for f in ((qs[0].get("files") if qs else None) or [])
-            if f.get("read_only")
+            if isinstance(f, dict) and f.get("read_only") and not f.get("is_question_paper") and f.get("file_path") != PAPER_PDF_SENTINEL
         }
+        letter = (str(cand.get("assigned_set") or "SET_A").split("_")[-1] or "A").upper()
+        paths.add(f"Question_Paper_Set_{letter}.pdf")
+        paths.add(f"Question_Paper_Set_{letter}.txt")
+        paths.add(PAPER_PDF_SENTINEL)
         with self._cache_lock:
             if len(self._ro_paths_cache) > 4000:
                 self._ro_paths_cache.clear()

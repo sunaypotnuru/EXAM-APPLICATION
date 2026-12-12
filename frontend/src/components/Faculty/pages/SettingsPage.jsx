@@ -11,6 +11,7 @@ import { facultyApi } from '../../../services/api';
 import { useLiveEvent } from '../../../hooks/useFacultySocket';
 import { compressImageToDataUrl } from '../../../utils/imageUpload';
 import { backdropDismissHandlers } from '../../../utils/backdropDismiss';
+import { playFacultyAnomalyBeep } from '../../../utils/facultyAudio';
 import ExamLogo from '../../Common/ExamLogo';
 import { useBranding } from '../../../hooks/useBranding';
 import SubjectsPage from './SubjectsPage';
@@ -569,13 +570,39 @@ function BrandingSection({ user }) {
 }
 
 function Notifications() {
+  const toast = useToast();
   const get = () => { try { return localStorage.getItem('uai_alert_sound') !== 'off'; } catch { return true; } };
   const [sound, setSound] = useState(get);
   return (
     <section className="f-card" style={{ maxWidth: 620, marginInline: 'auto' }}>
-      <div className="f-card-head"><h3>Real-time alerts</h3></div>
-      <p className="f-muted" style={{ marginBottom: 12 }}>Proctoring anomalies pop up in real time on every page of the portal.</p>
-      <Toggle checked={sound} onChange={(v) => { setSound(v); try { localStorage.setItem('uai_alert_sound', v ? 'on' : 'off'); } catch { /* ignore */ } }} label="Play a gentle beep for anomalies" hint="Emits a brief audio chime on the invigilator computer so you are notified immediately." />
+      <div className="f-card-head">
+        <h3>Real-time alerts</h3>
+        <button
+          type="button"
+          className="f-btn sm"
+          onClick={() => {
+            if (!sound) {
+              setSound(true);
+              try { localStorage.setItem('uai_alert_sound', 'on'); } catch { /* ignore */ }
+            }
+            playFacultyAnomalyBeep('HIGH', { force: true });
+            toast('Playing test anomaly alert chime.', 'info', 2500);
+          }}
+        >
+          Test Alert Chime
+        </button>
+      </div>
+      <p className="f-muted" style={{ marginBottom: 12 }}>Proctoring anomalies pop up in real time on every page of the portal (Faculty, Invigilator, Dean, Exam Dept &amp; Admin).</p>
+      <Toggle
+        checked={sound}
+        onChange={(v) => {
+          setSound(v);
+          try { localStorage.setItem('uai_alert_sound', v ? 'on' : 'off'); } catch { /* ignore */ }
+          if (v) playFacultyAnomalyBeep('MEDIUM', { force: true });
+        }}
+        label="Play a gentle beep for anomalies"
+        hint="Emits a brief audio chime on the invigilator and faculty workstation so you are notified immediately."
+      />
     </section>
   );
 }
@@ -763,13 +790,14 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
 
           {role === 'FACULTY' && (
             <Field label="Transcript Release Permission" hint="By default Faculty can only publish summary marks. Enable to allow full transcript publication.">
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '.86rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 10, cursor: 'pointer', fontSize: '.86rem', textAlign: 'left', width: '100%' }}>
                 <input
                   type="checkbox"
                   checked={canPublishTranscripts}
                   onChange={(e) => setCanPublishTranscripts(e.target.checked)}
+                  style={{ width: 'auto', flexShrink: 0, margin: 0 }}
                 />
-                <span>Allow this Faculty account to publish student transcripts</span>
+                <span style={{ textAlign: 'left' }}>Allow publishing student transcripts</span>
               </label>
             </Field>
           )}
@@ -1143,13 +1171,14 @@ function Access({ user, setUser }) {
           </Field>
           {f.role === 'FACULTY' && (
             <Field label="Transcript Permission">
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '.84rem' }}>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 10, cursor: 'pointer', fontSize: '.84rem', textAlign: 'left', width: '100%' }}>
                 <input
                   type="checkbox"
                   checked={!!f.can_publish_transcripts}
                   onChange={(e) => setF({ ...f, can_publish_transcripts: e.target.checked })}
+                  style={{ width: 'auto', flexShrink: 0, margin: 0 }}
                 />
-                <span>Allow publishing student transcripts</span>
+                <span style={{ textAlign: 'left' }}>Allow publishing student transcripts</span>
               </label>
             </Field>
           )}

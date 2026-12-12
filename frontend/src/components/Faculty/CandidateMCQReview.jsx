@@ -540,6 +540,17 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
                     </div>
                   )}
 
+                  {/* Question Diagram / Image if present */}
+                  {q.image_b64 && (
+                    <div style={{ marginBottom: 12, padding: 8, borderRadius: 6, border: '1px solid #cbd5e1', background: '#f8fafc', display: 'inline-block' }}>
+                      <img
+                        src={q.image_b64}
+                        alt={`Question ${idx + 1} diagram`}
+                        style={{ maxWidth: '100%', maxHeight: 240, objectFit: 'contain', display: 'block', borderRadius: 4 }}
+                      />
+                    </div>
+                  )}
+
                   {/* Options */}
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     {(q.options || []).map((opt) => {

@@ -15,6 +15,8 @@ export function compressImageToDataUrl(file, maxSide = 256) {
           canvas.height = h;
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           if (!ctx) return reject(new Error('Canvas 2D context unavailable.'));
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           resolve(canvas.toDataURL('image/jpeg', 0.84));
         } catch (err) {

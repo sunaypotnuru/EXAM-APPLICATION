@@ -519,6 +519,11 @@ export const studentApi = {
   state: () => s('GET', '/student/state'),
   start: (vm_hint = '') => s('POST', '/student/start', { vm_hint }),
   paper: () => s('GET', '/student/paper'),
+  fetchPaperPdfBlobUrl: async (v = '', signal) => {
+    const cleanPath = `/student/paper/pdf${v ? `?v=${enc(v)}` : ''}`;
+    const { blob } = await _fetchBlob('student', cleanPath, { signal, fallbackError: 'Question paper PDF fetch failed' });
+    return window.URL.createObjectURL(blob);
+  },
   files: () => s('GET', '/student/files'),
   save: (files, keystrokes = 0) => s('PUT', '/student/files', { files, keystrokes }),
   remove: (file_path) => s('POST', '/student/files/delete', { file_path }),

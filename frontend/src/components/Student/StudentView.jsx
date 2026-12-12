@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import {
-  AlertTriangle, BookOpen, CheckCircle, Clock, Database, FileCode, FilePlus, FileText, FlaskConical, Globe, Lock, Maximize2, MessageSquare,
+  AlertTriangle, BookOpen, CheckCircle, Clock, Database, FileCode, FilePlus, FileText, FlaskConical, Globe, Lock, Maximize2, Minimize2, MessageSquare,
   Pencil, Play, Save, ShieldAlert, ShieldCheck, Trash2, Wifi, WifiOff, X, Files, BarChart2, Image as ImageIcon,
   HelpCircle, Sparkles, Sun, Moon, ChevronUp, ChevronDown, Bookmark, RotateCcw, ChevronLeft, ChevronRight, Loader2,
   Folder, FolderPlus, FolderOpen, EyeOff, WrapText,
@@ -22,6 +22,7 @@ import { useBranding } from '../../hooks/useBranding';
 import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
 import useProctoring from '../../hooks/useProctoring';
 import { isExamFullscreen, isNativeKioskFs } from '../../utils/kioskFullscreen';
+import { installAppZoomHandler } from '../../utils/appZoom';
 import { studentApi, draftStore, isMac, syncDesktopChrome } from '../../services/api';
 import { voiceAnnouncer } from '../../services/voice';
 import { isPreviewable } from '../../services/webviewUtils';
@@ -166,6 +167,29 @@ export default function StudentView({
   const [visualizerRefresh, setVisualizerRefresh] = useState(0);
   const [showAnomaliesModal, setShowAnomaliesModal] = useState(false);
   const [anomaliesLoading, setAnomaliesLoading] = useState(false);
+  const anomalyHoverTimerRef = useRef(null);
+  const lastAnomalyFetchRef = useRef(0);
+  const openAnomalyOverlay = useCallback(() => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+    setShowAnomaliesModal(true);
+    const now = Date.now();
+    if (onRefreshAnomalies && now - lastAnomalyFetchRef.current > 2500) {
+      lastAnomalyFetchRef.current = now;
+      setAnomaliesLoading(true);
+      Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
+    }
+  }, [onRefreshAnomalies]);
+  const scheduleCloseAnomalyOverlay = useCallback(() => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+    anomalyHoverTimerRef.current = setTimeout(() => setShowAnomaliesModal(false), 180);
+  }, []);
+  useEffect(() => () => {
+    if (anomalyHoverTimerRef.current) clearTimeout(anomalyHoverTimerRef.current);
+  }, []);
+  const [paperPdfBlobUrl, setPaperPdfBlobUrl] = useState('');
+  const [paperPdfError, setPaperPdfError] = useState('');
+  const [paperExpandedWindow, setPaperExpandedWindow] = useState(false);
+  const [paperWinBox, setPaperWinBox] = useState(() => ({ width: 720, height: 480, x: null, y: null }));
   const [isFullscreen, setIsFullscreen] = useState(() => isExamFullscreen());
   const [assistant, setAssistant] = useState(null);
   const [preparingSubmit, setPreparingSubmit] = useState(false);
@@ -460,12 +484,32 @@ export default function StudentView({
           const art = artifactMap.get(p);
           return art ? { file_path: p, size: art.size, updated_at: art.updated_at } : { file_path: p };
         });
-        setFiles(list);
+        const vLetter = (String(pres?.set_code || state.assigned_set || 'SET_A').split('_').pop() || 'A').toUpperCase();
+        const vPath = pres
+          ? (pres.workspace_paper_file || (pres.has_pdf ? `Question_Paper_Set_${vLetter}.pdf` : `Question_Paper_Set_${vLetter}.txt`))
+          : null;
+        let finalList = list;
+        let finalReadOnly = fres.read_only || [];
+        if (vPath) {
+          if (!filePaths.has(vPath)) {
+            finalList = [...list, { file_path: vPath, isVirtualQuestionPaper: true }].sort((a, b) => a.file_path.localeCompare(b.file_path));
+          }
+          if (!pres.has_pdf && map[vPath] === undefined) {
+            const qBody = pres.questions?.length > 1
+              ? pres.questions.map((q, qi) => `Question ${qi + 1}\n${q.description || ''}`).join('\n\n---\n\n')
+              : (pres.description || 'Complete the tasks in the provided files.');
+            map[vPath] = `Question Paper Set ${vLetter}\n${'='.repeat(26)}\n\n${qBody}\n`;
+          }
+          finalReadOnly = Array.from(new Set([...finalReadOnly, vPath]));
+        }
+        setFiles(finalList);
         setContents(map);
         setDirty(restoredDirty);
-        setReadOnly(fres.read_only || []);
+        setReadOnly(finalReadOnly);
         setPaper(pres);
-        const first = list.find((f) => runLang(f.file_path)) || list[0];
+        const first = finalList.find((f) => f.file_path !== vPath && runLang(f.file_path))
+          || finalList.find((f) => f.file_path !== vPath)
+          || finalList[0];
         if (first) { setActiveFile(first.file_path); setTabs([first.file_path]); }
         if (Object.keys(restoredDirty).length) toast('Restored unsaved changes from this browser.', 'info');
       } catch (e) {
@@ -572,6 +616,56 @@ export default function StudentView({
     window.addEventListener('uai-save-code', handleSave);
     return () => window.removeEventListener('uai-save-code', handleSave);
   }, [workable, saveAll, toast]);
+
+  // Full-app zoom (Ctrl+/Ctrl- on Windows, Cmd+/Cmd- on macOS) & global Mod+Enter Run
+  useEffect(() => {
+    const uninstallZoom = installAppZoomHandler();
+    const onModEnter = (e) => {
+      const mac = isMac();
+      const hasMod = mac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+      if (hasMod && !e.altKey && e.key === 'Enter' && !e.target?.closest?.('.monaco-editor, .term')) {
+        e.preventDefault();
+        e.stopPropagation();
+        termRef.current?.run?.();
+      }
+    };
+    window.addEventListener('keydown', onModEnter, true);
+    return () => {
+      uninstallZoom();
+      window.removeEventListener('keydown', onModEnter, true);
+    };
+  }, []);
+
+  // Load Question Paper PDF Blob URL once when paper.has_pdf is true
+  useEffect(() => {
+    if (!paper?.has_pdf) return undefined;
+    let revoked = false;
+    let url = '';
+    const ac = new AbortController();
+    studentApi.fetchPaperPdfBlobUrl(paper.set_code || '', ac.signal)
+      .then((u) => {
+        if (revoked) {
+          window.URL.revokeObjectURL(u);
+          return;
+        }
+        url = u;
+        setPaperPdfError('');
+        setPaperPdfBlobUrl(u);
+      })
+      .catch((err) => {
+        if (!revoked && err?.name !== 'AbortError') {
+          setPaperPdfError(err?.message || 'Unable to load question paper PDF.');
+        }
+      });
+    return () => {
+      revoked = true;
+      ac.abort();
+      if (url) window.URL.revokeObjectURL(url);
+    };
+  }, [paper?.has_pdf, paper?.set_code]);
+
+  const effectivePaperPdfBlobUrl = paper?.has_pdf ? paperPdfBlobUrl : '';
+  const effectivePaperPdfError = paper?.has_pdf ? paperPdfError : '';
 
   // local backup of unsaved edits (debounced by 500ms so keystrokes stay 60fps)
   useEffect(() => {
@@ -1119,10 +1213,12 @@ export default function StudentView({
   // ---- actions ---------------------------------------------------------------------------
   const runTests = async (id) => {
     await saveAll();
-    const allDrafts = Object.keys(contentsRef.current).map((p) => ({
-      file_path: p,
-      file_content: contentsRef.current[p] ?? '',
-    }));
+    const allDrafts = Object.keys(contentsRef.current)
+      .filter((p) => p !== virtualPaperPath)
+      .map((p) => ({
+        file_path: p,
+        file_content: contentsRef.current[p] ?? '',
+      }));
     return studentApi.tests(id || null, allDrafts);
   };
   const reenterFs = async () => {
@@ -1288,9 +1384,17 @@ export default function StudentView({
     if (side === 'messages' && unreadMsgs) setMessages((ms) => ms.map((m) => ({ ...m, fresh: false })));
   }, [side, unreadMsgs, setMessages]);
 
+  const paperSetCode = paper?.set_code || state.assigned_set || 'SET_A';
+  const paperSetLetter = (String(paperSetCode).split('_').pop() || 'A').toUpperCase();
+  const paperHeaderTitle = `Question Paper Set ${paperSetLetter}`;
+  const virtualPaperPath = paper
+    ? (paper.workspace_paper_file || (paper.has_pdf ? `Question_Paper_Set_${paperSetLetter}.pdf` : `Question_Paper_Set_${paperSetLetter}.txt`))
+    : null;
+
+  const isVirtualPaperActive = Boolean(virtualPaperPath && activeFile === virtualPaperPath);
   const hasPreviewable = useMemo(() => files.some((f) => isPreviewable(f.file_path)) || isPreviewable(activeFile), [files, activeFile]);
   const showPreviewActivity = hasPreviewable || allowed.length === 0 || allowed.some((l) => ['html', 'css', 'react'].includes(l));
-  const canRun = !!runLang(activeFile) && workable && !timeOver;
+  const canRun = !!runLang(activeFile) && !isVirtualPaperActive && workable && !timeOver;
   const hasSql = (allowed.length === 0 || allowed.includes('sql'));
   const dirtyCount = Object.values(dirty).filter(Boolean).length;
   const vp = state.violation_points || 0;
@@ -1380,7 +1484,7 @@ export default function StudentView({
             className="stu-btn stu-btn-success sm"
             onClick={() => termRef.current && termRef.current.run()}
             disabled={!canRun || running}
-            title={runLang(activeFile) ? 'Run (Ctrl+Enter)' : 'Open a runnable source file'}
+            title={runLang(activeFile) ? `Run (${MOD}+Enter)` : 'Open a runnable source file'}
           >
             {running ? <Loader2 size={13} className="spin" /> : <Play size={13} fill="#fff" />} {running ? 'Running…' : 'Run'}
           </button>
@@ -1415,7 +1519,7 @@ export default function StudentView({
           >
             <WrapText size={13} /> Wrap
           </button>
-          <button className="stu-btn stu-btn-ghost sm" onClick={formatCode} disabled={!workable || !activeFile || isBinary(activeFile)} title="Format Document (Alt+Shift+F)"><Sparkles size={13} /> Format</button>
+          <button className="stu-btn stu-btn-ghost sm" onClick={formatCode} disabled={!workable || !activeFile || isBinary(activeFile) || isVirtualPaperActive} title={`Format Document (${isMac() ? '⌥+⇧+F' : 'Alt+Shift+F'})`}><Sparkles size={13} /> Format</button>
           <button className="stu-btn stu-btn-ghost sm" onClick={reenterFs} title="Fullscreen"><Maximize2 size={14} /></button>
           <div className="ide-user">
             {state.profile_pic_b64 ? (
@@ -1546,17 +1650,9 @@ export default function StudentView({
               <div className="ide-question-header">
                 <div className="ide-question-header-left">
                   <BookOpen size={14} className="question-header-icon" />
-                  <span className="question-header-title" title={activeQ?.title || paper.title || 'Question Paper'}>
-                    {activeQ ? `Q${curQuestionIdx + 1}: ${activeQ.title}` : (paper.title || 'Question Paper')}
+                  <span className="question-header-title" title={paperHeaderTitle}>
+                    {paperHeaderTitle}
                   </span>
-                  <span className={`set-badge set-badge-${(paper.set_code || state.assigned_set || 'SET_A').split('_')[1]?.toLowerCase() || 'a'}`}>
-                    {(paper.set_code || state.assigned_set || 'SET_A').replace('_', ' ')}
-                  </span>
-                  {(activeQ?.marks || paper.total_marks) ? (
-                    <span className="question-marks-badge">
-                      {activeQ?.marks || paper.total_marks} Marks
-                    </span>
-                  ) : null}
 
                   {/* Question Palette Buttons */}
                   {questions.length > 1 && (
@@ -1641,10 +1737,20 @@ export default function StudentView({
                   <button
                     className="question-collapse-btn"
                     onClick={() => setQuestionCollapsed((c) => !c)}
-                    title={questionCollapsed ? 'Expand Question Panel' : 'Collapse to Title Bar'}
+                    title={questionCollapsed ? 'Open Question Strip Inline' : 'Collapse Question Strip'}
                   >
                     {questionCollapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-                    <span>{questionCollapsed ? 'Expand' : 'Collapse'}</span>
+                    <span>{questionCollapsed ? 'Show Inline' : 'Collapse'}</span>
+                  </button>
+                  <button
+                    className="question-collapse-btn"
+                    onClick={() => {
+                      setPaperExpandedWindow((prev) => !prev);
+                    }}
+                    title="Open adjustable question paper window"
+                  >
+                    {paperExpandedWindow ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                    <span>{paperExpandedWindow ? 'Dock' : 'Expand'}</span>
                   </button>
                   <button
                     className="question-collapse-btn"
@@ -1658,35 +1764,58 @@ export default function StudentView({
               </div>
 
               {!questionCollapsed && (
-                <div className="ide-question-body" style={{ fontSize: `${questionZoom * 0.01 * 0.88}rem` }}>
-                  <div className="ide-question-content">
-                    {activeQ?.description || paper.description || 'Complete the tasks in the provided files.'}
-                  </div>
-                  {((activeQ?.test_cases?.length > 0) || (paper.test_cases?.length > 0)) && (
-                    <div className="ide-question-samples">
-                      <div className="sample-title">Sample Test Cases</div>
-                      <div className="sample-cards">
-                        {(activeQ?.test_cases?.length ? activeQ.test_cases : paper.test_cases).filter((tc) => !tc.hidden).slice(0, 3).map((tc, idx) => (
-                          <div key={idx} className="sample-card">
-                            <div className="sample-card-head">
-                              <b>Case #{idx + 1}</b> {tc.marks ? <span>({tc.marks} pts)</span> : null}
-                            </div>
-                            {(tc.stdin || tc.input) && (
-                              <div className="sample-card-sec">
-                                <small>Input:</small>
-                                <pre>{tc.stdin || tc.input}</pre>
-                              </div>
-                            )}
-                            {tc.expected_output && (
-                              <div className="sample-card-sec">
-                                <small>Output:</small>
-                                <pre>{tc.expected_output}</pre>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                <div className="ide-question-body" style={{ fontSize: `${questionZoom * 0.01 * 0.88}rem`, ...(paper?.has_pdf ? { display: 'flex', flexDirection: 'column', gap: 8 } : {}) }}>
+                  {paper?.has_pdf ? (
+                    <>
+                      {paper.description && (
+                        <div className="ide-question-content" style={{ flexShrink: 0 }}>
+                          {paper.description}
+                        </div>
+                      )}
+                      {effectivePaperPdfError ? (
+                        <div style={{ color: '#ef4444', fontSize: '.82rem', padding: 8 }}>{effectivePaperPdfError}</div>
+                      ) : effectivePaperPdfBlobUrl ? (
+                        <iframe
+                          src={`${effectivePaperPdfBlobUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                          title={paperHeaderTitle}
+                          style={{ width: '100%', flex: 1, minHeight: 160, border: 'none', borderRadius: 6, background: '#fff' }}
+                        />
+                      ) : (
+                        <div style={{ padding: 12, fontSize: '.82rem', opacity: 0.75 }}>Loading PDF question paper…</div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="ide-question-content">
+                        {activeQ?.description || paper.description || 'Complete the tasks in the provided files.'}
                       </div>
-                    </div>
+                      {((activeQ?.test_cases?.length > 0) || (paper.test_cases?.length > 0)) && (
+                        <div className="ide-question-samples">
+                          <div className="sample-title">Sample Test Cases</div>
+                          <div className="sample-cards">
+                            {(activeQ?.test_cases?.length ? activeQ.test_cases : paper.test_cases).filter((tc) => !tc.hidden).slice(0, 3).map((tc, idx) => (
+                              <div key={idx} className="sample-card">
+                                <div className="sample-card-head">
+                                  <b>Case #{idx + 1}</b>
+                                </div>
+                                {(tc.stdin || tc.input) && (
+                                  <div className="sample-card-sec">
+                                    <small>Input:</small>
+                                    <pre>{tc.stdin || tc.input}</pre>
+                                  </div>
+                                )}
+                                {tc.expected_output && (
+                                  <div className="sample-card-sec">
+                                    <small>Output:</small>
+                                    <pre>{tc.expected_output}</pre>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1750,13 +1879,76 @@ export default function StudentView({
               </div>
             )}
             <div className="ide-editor" style={{ width: '100%', display: activeFile === PREVIEW_TAB ? 'none' : undefined }}>
-              {activeFile && isImage(activeFile) && (
+              {isVirtualPaperActive && (
+                <div className={`stu-paper-readonly-sheet ${theme === 'dark' ? 'is-dark' : 'is-light'}`} style={{ fontSize: `${questionZoom * 0.01 * 0.94}rem` }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(148,163,184,0.28)', paddingBottom: 10, gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 750, fontSize: '1rem' }}>
+                      <BookOpen size={16} color="#38bdf8" />
+                      <span>{paperHeaderTitle}</span>
+                      <span style={{ fontSize: '.7rem', fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: 'rgba(148,163,184,0.18)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <Lock size={11} /> Read-Only
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="stu-btn stu-btn-ghost sm"
+                      onClick={() => setPaperExpandedWindow(true)}
+                      title="Open adjustable floating window"
+                    >
+                      <Maximize2 size={13} /> Expand
+                    </button>
+                  </div>
+                  {paper?.has_pdf ? (
+                    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {paper.description && (
+                        <div style={{ whiteSpace: 'pre-wrap', fontSize: '.88rem', lineHeight: 1.55 }}>{paper.description}</div>
+                      )}
+                      {effectivePaperPdfError ? (
+                        <div style={{ color: '#ef4444', fontSize: '.86rem' }}>{effectivePaperPdfError}</div>
+                      ) : effectivePaperPdfBlobUrl ? (
+                        <iframe
+                          src={`${effectivePaperPdfBlobUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                          title={paperHeaderTitle}
+                          style={{ width: '100%', flex: 1, minHeight: 360, border: '1px solid rgba(148,163,184,0.28)', borderRadius: 8, background: '#fff' }}
+                        />
+                      ) : (
+                        <div className="side-empty">Loading PDF question paper…</div>
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>
+                        {activeQ?.description || paper?.description || 'Complete the tasks in the provided files.'}
+                      </div>
+                      {((activeQ?.test_cases?.length > 0) || (paper?.test_cases?.length > 0)) && (
+                        <div className="ide-question-samples">
+                          <div className="sample-title">Sample Test Cases</div>
+                          <div className="sample-cards">
+                            {(activeQ?.test_cases?.length ? activeQ.test_cases : paper.test_cases).filter((tc) => !tc.hidden).slice(0, 3).map((tc, idx) => (
+                              <div key={idx} className="sample-card">
+                                <div className="sample-card-head"><b>Case #{idx + 1}</b></div>
+                                {(tc.stdin || tc.input) && (
+                                  <div className="sample-card-sec"><small>Input:</small><pre>{tc.stdin || tc.input}</pre></div>
+                                )}
+                                {tc.expected_output && (
+                                  <div className="sample-card-sec"><small>Output:</small><pre>{tc.expected_output}</pre></div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {!isVirtualPaperActive && activeFile && isImage(activeFile) && (
                 <ImageViewer key={`${activeFile}:${files.find((f) => f.file_path === activeFile)?.updated_at || ''}`} filePath={activeFile} fileInfo={files.find((f) => f.file_path === activeFile)} theme={theme} />
               )}
-              {activeFile && isPdf(activeFile) && (
+              {!isVirtualPaperActive && activeFile && isPdf(activeFile) && (
                 <PdfViewer key={activeFile} filePath={activeFile} fileInfo={files.find((f) => f.file_path === activeFile)} theme={theme} />
               )}
-              {activeFile && isDoc(activeFile) && (
+              {!isVirtualPaperActive && activeFile && isDoc(activeFile) && (
                 <div className="side-empty" style={{ padding: 24, textAlign: 'center' }}>
                   <div>
                     <p style={{ fontWeight: 600, marginBottom: 8 }}>Binary document: <code>{activeFile}</code></p>
@@ -1765,7 +1957,7 @@ export default function StudentView({
                 </div>
               )}
               {!activeFile && <div className="side-empty">Select a file from the explorer.</div>}
-              <div style={{ width: '100%', height: '100%', display: (activeFile && !isImage(activeFile) && !isPdf(activeFile) && !isDoc(activeFile) && activeFile !== PREVIEW_TAB) ? 'block' : 'none' }}>
+              <div style={{ width: '100%', height: '100%', display: (!isVirtualPaperActive && activeFile && !isImage(activeFile) && !isPdf(activeFile) && !isDoc(activeFile) && activeFile !== PREVIEW_TAB) ? 'block' : 'none' }}>
                 <Editor
                   path={activeFile && activeFile !== PREVIEW_TAB && !isBinary(activeFile) ? activeFile : '__idle_scratch__'}
                   language={inferMonacoLang(activeFile && activeFile !== PREVIEW_TAB && !isBinary(activeFile) ? activeFile : 'main.txt')}
@@ -1873,13 +2065,9 @@ export default function StudentView({
           <button
             type="button"
             className={`ide-status-btn ${vp === 0 ? 'ok' : vp >= vmax * 0.6 ? 'bad' : 'warn'}`}
-            onClick={() => {
-              setShowAnomaliesModal(true);
-              if (onRefreshAnomalies) {
-                setAnomaliesLoading(true);
-                Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
-              }
-            }}
+            onMouseEnter={openAnomalyOverlay}
+            onMouseLeave={scheduleCloseAnomalyOverlay}
+            onClick={openAnomalyOverlay}
             title="Click to inspect recorded anomaly descriptions"
             style={{
               fontWeight: 600,
@@ -1957,9 +2145,145 @@ export default function StudentView({
           onClose={() => setConfirmModal(null)}
         />
       )}
+      {!state.is_locked && paperExpandedWindow && paper && (
+        <div
+          role="dialog"
+          aria-label={paperHeaderTitle}
+          className={`stu-paper-expand-win ${theme === 'dark' ? 'is-dark' : 'is-light'}`}
+          style={{
+            width: `${paperWinBox.width}px`,
+            height: `${paperWinBox.height}px`,
+            left: paperWinBox.x != null ? `${paperWinBox.x}px` : `max(20px, calc(50vw - ${Math.round(paperWinBox.width / 2)}px))`,
+            top: paperWinBox.y != null ? `${paperWinBox.y}px` : `max(52px, calc(46vh - ${Math.round(paperWinBox.height / 2)}px))`,
+            maxWidth: '94vw',
+            maxHeight: '86vh',
+          }}
+        >
+          <div
+            className="stu-paper-expand-head"
+            onMouseDown={(e) => {
+              if (e.target.closest('button')) return;
+              e.preventDefault();
+              const rect = e.currentTarget.parentElement.getBoundingClientRect();
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const origX = rect.left;
+              const origY = rect.top;
+              const onMove = (mv) => {
+                setPaperWinBox((b) => ({
+                  ...b,
+                  x: Math.max(8, Math.min(window.innerWidth - 160, Math.round(origX + (mv.clientX - startX)))),
+                  y: Math.max(8, Math.min(window.innerHeight - 100, Math.round(origY + (mv.clientY - startY)))),
+                }));
+              };
+              const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 750, fontSize: '.92rem' }}>
+              <BookOpen size={15} color="#38bdf8" />
+              <span>{paperHeaderTitle}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {!paper.has_pdf && (
+                <div className="question-zoom-controls">
+                  <button type="button" className="question-zoom-btn" onClick={() => setQuestionZoom((z) => Math.max(80, z - 10))}>A-</button>
+                  <span className="question-zoom-label">{questionZoom}%</span>
+                  <button type="button" className="question-zoom-btn" onClick={() => setQuestionZoom((z) => Math.min(160, z + 10))}>A+</button>
+                </div>
+              )}
+              <button
+                type="button"
+                className="question-collapse-btn"
+                onClick={() => setPaperExpandedWindow(false)}
+                title="Close expanded window"
+              >
+                <X size={14} /> <span>Close</span>
+              </button>
+            </div>
+          </div>
+          <div className="stu-paper-expand-body" style={{ fontSize: `${questionZoom * 0.01 * 0.94}rem` }}>
+            {paper.has_pdf ? (
+              <>
+                {paper.description && (
+                  <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>{paper.description}</div>
+                )}
+                {effectivePaperPdfError ? (
+                  <div style={{ color: '#ef4444', fontSize: '.85rem' }}>{effectivePaperPdfError}</div>
+                ) : effectivePaperPdfBlobUrl ? (
+                  <iframe
+                    src={`${effectivePaperPdfBlobUrl}#toolbar=0&navpanes=0&scrollbar=1`}
+                    title={paperHeaderTitle}
+                    style={{ width: '100%', flex: 1, minHeight: 220, border: 'none', borderRadius: 6, background: '#fff' }}
+                  />
+                ) : (
+                  <div className="side-empty">Loading PDF question paper…</div>
+                )}
+              </>
+            ) : (
+              <>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.65 }}>
+                  {activeQ?.description || paper.description || 'Complete the tasks in the provided files.'}
+                </div>
+                {((activeQ?.test_cases?.length > 0) || (paper.test_cases?.length > 0)) && (
+                  <div className="ide-question-samples">
+                    <div className="sample-title">Sample Test Cases</div>
+                    <div className="sample-cards">
+                      {(activeQ?.test_cases?.length ? activeQ.test_cases : paper.test_cases).filter((tc) => !tc.hidden).slice(0, 3).map((tc, idx) => (
+                        <div key={idx} className="sample-card">
+                          <div className="sample-card-head"><b>Case #{idx + 1}</b></div>
+                          {(tc.stdin || tc.input) && (
+                            <div className="sample-card-sec"><small>Input:</small><pre>{tc.stdin || tc.input}</pre></div>
+                          )}
+                          {tc.expected_output && (
+                            <div className="sample-card-sec"><small>Output:</small><pre>{tc.expected_output}</pre></div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+          <div
+            className="stu-paper-resize-handle"
+            title="Drag to resize window"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const startW = paperWinBox.width;
+              const startH = paperWinBox.height;
+              const onMove = (mv) => {
+                setPaperWinBox((b) => ({
+                  ...b,
+                  width: Math.max(360, Math.min(Math.round(window.innerWidth * 0.94), Math.round(startW + (mv.clientX - startX)))),
+                  height: Math.max(240, Math.min(Math.round(window.innerHeight * 0.86), Math.round(startH + (mv.clientY - startY)))),
+                }));
+              };
+              const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', onUp);
+            }}
+          />
+        </div>
+      )}
       {!state.is_locked && showAnomaliesModal && (
         <AnomalyListModal
+          variant="hover-overlay"
+          theme={theme}
           open={showAnomaliesModal}
+          onMouseEnter={openAnomalyOverlay}
+          onMouseLeave={scheduleCloseAnomalyOverlay}
           onClose={() => setShowAnomaliesModal(false)}
           anomalies={anomalyHistory}
           violationPoints={vp}

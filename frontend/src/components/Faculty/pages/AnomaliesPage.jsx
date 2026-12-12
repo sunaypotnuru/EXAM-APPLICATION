@@ -1,7 +1,7 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AnomalyTable from '../AnomalyTable';
 import { Modal } from '../common';
-import { useAsync, useToast } from '../facultyUtils';
+import { useAsync, useToast, useThrottled } from '../facultyUtils';
 import { facultyApi } from '../../../services/api';
 import { LiveContext, useLiveEvent } from '../../../hooks/useFacultySocket';
 
@@ -11,6 +11,8 @@ export default function AnomaliesPage({ go }) {
   const live = useContext(LiveContext);
   const { data, error, loading, reload } = useAsync(() => facultyApi.telemetry({ limit: 500 }), []);
   const { data: slotsData, reload: reloadSlots } = useAsync(() => facultyApi.slots(), []);
+  const thReload = useThrottled(reload, 2500);
+  const thReloadSlots = useThrottled(reloadSlots, 2500);
   const [liveEvents, setLiveEvents] = useState([]);
   const [lockTarget, setLockTarget] = useState(null);
   const [lockReason, setLockReason] = useState('');
@@ -38,12 +40,12 @@ export default function AnomaliesPage({ go }) {
 
   useLiveEvent((m) => {
     if (m.event === 'slot_changed') {
-      reloadSlots();
-      reload();
+      thReloadSlots();
+      thReload();
       return;
     }
-    if (['candidate_changed', 'submission', 'submission_removed'].includes(m.event)) {
-      reload();
+    if (['submission', 'submission_removed'].includes(m.event)) {
+      thReload();
       return;
     }
     if (m.event === 'telemetry' && m.telemetry) {
@@ -57,7 +59,7 @@ export default function AnomaliesPage({ go }) {
         slot_status: m.telemetry.slot_status || s.status || '',
       }, ...r].slice(0, 1500));
     }
-  }, [slotMap, reload, reloadSlots]);
+  }, [slotMap, thReload, thReloadSlots]);
 
   const rows = useMemo(() => {
     const initial = data?.telemetry || [];

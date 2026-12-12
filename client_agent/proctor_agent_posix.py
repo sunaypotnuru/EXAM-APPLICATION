@@ -731,6 +731,9 @@ def mac_key_policy(code: int, flags: int, browser_fg: bool, char: str = "") -> B
     if cmd and shift and (code in (K["W"], K["B"], K["M"], K["H"], K["A"], K["G"], K["SLASH"], K["DELETE"], K["FWD_DEL"]) or ch in ("w", "b", "m", "h", "a", "g", "/", "?")):
         return (_BLK, "Cmd+Shift+browser/Finder shortcut blocked", "That shortcut is disabled.")
     if cmd and (code in _MAC_DIGITS or ch.isdigit()):
+        # Allow Cmd+0 (zoom reset) inside the exam window; digits 1-9 remain blocked as Chrome tab-switch shortcuts
+        if (code == K["0"] or ch == "0") and not ctrl and not opt and not shift and browser_fg:
+            return None
         return ("TAB_SWITCH_ATTEMPT", "Cmd+number tab switch blocked", "Switching tabs is not allowed.")
     if cmd and (code in (K["L"], K["R"], K["O"], K["P"], K["J"], K["COMMA"]) or ch in ("l", "r", "o", "p", "j", ",")):
         return (_BLK, "Cmd+browser dialog blocked", "Dialog shortcut is disabled.")

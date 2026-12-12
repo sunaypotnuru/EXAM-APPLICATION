@@ -12,6 +12,16 @@ const SHORTCUT_GROUPS = [
     shortcuts: [
       { keys: ['Ctrl', 'Enter'], desc: 'Run active file in interactive terminal' },
       { keys: ['Ctrl', 'S'], desc: 'Save all modified files to server' },
+      { keys: ['Ctrl', 'C'], macLiteral: ['Ctrl', 'C'], desc: 'Stop / interrupt running terminal process (SIGINT)' },
+    ],
+  },
+  {
+    title: 'Display & Screen Zoom',
+    shortcuts: [
+      { keys: ['Ctrl', '+'], desc: 'Increase full application screen zoom' },
+      { keys: ['Ctrl', '-'], desc: 'Decrease full application screen zoom' },
+      { keys: ['Ctrl', '0'], desc: 'Reset full application zoom to 100%' },
+      { keys: ['A- / A+'], macLiteral: ['A- / A+'], desc: 'Decrease or increase question / code text size only' },
     ],
   },
   {
@@ -20,6 +30,7 @@ const SHORTCUT_GROUPS = [
       { keys: ['Alt', 'Shift', 'F'], desc: 'Format active document' },
       { keys: ['Ctrl', 'F'], desc: 'Find in current editor' },
       { keys: ['Ctrl', 'H'], macKeys: ['Ctrl', 'Alt', 'F'], desc: 'Find and Replace' },
+      { keys: ['Ctrl', 'C'], desc: 'Copy selected code inside editor' },
       { keys: ['Ctrl', '/'], desc: 'Toggle line comment' },
       { keys: ['Alt', '↑ / ↓'], desc: 'Move current line up or down' },
       { keys: ['Ctrl', 'D'], desc: 'Select next matching word / occurrence' },
@@ -149,7 +160,7 @@ export default function ShortcutsModal({ onClose }) {
                   >
                     <span style={{ color: '#cbd5e1' }}>{sc.desc}</span>
                     <div style={{ display: 'flex', gap: '4px' }}>
-                      {(isMac() ? macKeys(sc.macKeys || sc.keys) : sc.keys).map((k, j) => (
+                      {(isMac() ? (sc.macLiteral || macKeys(sc.macKeys || sc.keys)) : sc.keys).map((k, j) => (
                         <kbd
                           key={j}
                           style={{

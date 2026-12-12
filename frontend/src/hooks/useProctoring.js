@@ -435,6 +435,11 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
         return;
       }
 
+      // 10c. Full-app zoom shortcuts (Ctrl/Cmd + / - / 0) pass through smoothly without triggering browser tab-switch violations
+      if (mod(e) && !e.altKey && (k === '=' || k === '+' || k === '-' || k === '0' || ['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract', 'Digit0', 'Numpad0'].includes(e.code))) {
+        return;
+      }
+
       // 11. Restricted browser & tab/window shortcuts (preserve Monaco IDE comments/indent/delete/redo shortcuts)
       const inMonaco = !!e.target?.closest?.('.monaco-editor');
       const inEditable = !!e.target?.closest?.('.monaco-editor, input, textarea, .term');

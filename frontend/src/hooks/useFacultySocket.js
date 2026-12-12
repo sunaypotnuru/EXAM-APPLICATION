@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { tokens, wsUrl } from '../services/api';
 
 export const LiveContext = createContext({ connected: false, subscribe: () => () => {}, feed: [] });
@@ -48,7 +48,12 @@ export default function useFacultySocket(enabled) {
           window.dispatchEvent(new CustomEvent('uai:faculty-unauthorized', { detail: m.detail }));
           return;
         }
-        if (m.event === 'telemetry' && m.telemetry) setFeed((f) => [m.telemetry, ...f].slice(0, 2000));
+        if (m.event === 'telemetry' && m.telemetry) {
+          const t = m.telemetry;
+          if (t.severity !== 'INFO' || Number(t.points || 0) > 0 || t.is_anomaly) {
+            setFeed((f) => [t, ...f].slice(0, 800));
+          }
+        }
         subs.current.forEach((fn) => { try { fn(m); } catch { /* ignore */ } });
       };
       sock.onclose = (ev) => {
@@ -78,7 +83,7 @@ export default function useFacultySocket(enabled) {
     };
   }, [enabled]);
 
-  return { connected, subscribe, feed, setFeed };
+  return useMemo(() => ({ connected, subscribe, feed, setFeed }), [connected, subscribe, feed]);
 }
 
 /** Subscribe to live events inside a component. */

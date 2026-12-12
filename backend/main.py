@@ -1111,6 +1111,9 @@ class PaperIn(BaseModel):
     questions: Optional[List[Dict[str, Any]]] = None
     sync_all_sets: Optional[bool] = True
     sections: Optional[List[Dict[str, Any]]] = None
+    paper_mode: Optional[str] = None
+    question_paper_pdf_b64: Optional[str] = None
+    question_paper_pdf_name: Optional[str] = None
 
 
 class MarksReq(BaseModel):
@@ -1644,6 +1647,33 @@ def student_paper(ctx: StudentCtx = Depends(student_auth)):
         )
     service.assert_can_work(fresh_slot, fresh_cand, "view paper")
     return service.student_question_paper(fresh_slot, fresh_cand)
+
+
+@app.get("/api/student/paper/pdf")
+def student_paper_pdf(ctx: StudentCtx = Depends(student_auth)):
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
+    fresh_cand = (
+        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
+        or ctx.cand
+    )
+    if fresh_cand["status"] == "SUBMITTED":
+        raise HTTPException(403, "Examination has already been submitted and sealed.")
+    if fresh_cand["status"] == "REGISTERED":
+        raise HTTPException(
+            403, "The question paper is shown after you start the exam."
+        )
+    service.assert_can_work(fresh_slot, fresh_cand, "view paper pdf")
+    pdf_bytes, pdf_name = service.student_question_paper_pdf_bytes(fresh_slot, fresh_cand)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'inline; filename="{pdf_name}"',
+            "Content-Security-Policy": "default-src 'self' data: blob: 'unsafe-inline'; object-src 'self'; frame-ancestors 'self';",
+        },
+    )
 
 
 @app.get("/api/student/files")
@@ -8318,6 +8348,7 @@ _LARGE_UPLOAD_HINTS = (
     "/snapshot",
     "/import",
     "/upload",
+    "/papers/",
     "/verify-evidence",
     "/bulk",
     "/student/save",
