@@ -188,7 +188,7 @@ create_dmg_with_retry() {
   for attempt in 1 2 3 4 5; do
     rm -f "$out_dmg"
     # Spotlight/diskimages-helper on macOS CI runners can transiently hold the volume busy during UDZO creation.
-    if hdiutil create -volname "$vol_name" -srcfolder "$src_dir" -ov -format UDZO "$out_dmg"; then
+    if hdiutil create -volname "$vol_name" -srcfolder "$src_dir" -ov -format UDZO -imagekey zlib-level=1 "$out_dmg"; then
       return 0
     fi
     echo "hdiutil create failed (attempt ${attempt}/5), detaching any stale mount and retrying..." >&2
@@ -199,6 +199,12 @@ create_dmg_with_retry() {
 }
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+NUITKA_JOBS="${NUITKA_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+if command -v ccache >/dev/null 2>&1; then
+  export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
+  mkdir -p "$CCACHE_DIR"
+  echo "Using ccache at $CCACHE_DIR (jobs=$NUITKA_JOBS)"
+fi
 
 # ==============================================================================
 # STUDENT APP + DAEMON (.pkg + .pkg-wrapped .dmg)
@@ -214,6 +220,8 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    --lto=no \
+    --jobs="$NUITKA_JOBS" \
     --macos-create-app-bundle \
     --macos-app-name="ExamProctor" \
     --macos-signed-app-name="in.universalai.examproctor" \
@@ -233,7 +241,11 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     --include-module=PySide6.QtQml \
     --include-module=certifi \
     --include-package=psutil \
+    --nofollow-import-to=unittest \
+    --nofollow-import-to=pytest \
     --noinclude-data-files="*.debug.*" \
+    --noinclude-data-files="*.debug.pak" \
+    --noinclude-data-files="*.debug.bin" \
     --output-dir="$WORK_DIR/nuitka_student" \
     --output-filename="ExamProctor" \
     "$REPO_ROOT/client_agent/app_main.py"
@@ -256,11 +268,15 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    --lto=no \
+    --jobs="$NUITKA_JOBS" \
     --include-module=logging_setup \
     --include-module=proctor_agent \
     --include-module=proctor_agent_posix \
     --include-module=certifi \
     --include-package=psutil \
+    --nofollow-import-to=unittest \
+    --nofollow-import-to=pytest \
     --noinclude-data-files="*.debug.*" \
     --output-dir="$DAEMON_STAGE" \
     --output-filename="examproctor-daemon" \
@@ -390,6 +406,8 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    --lto=no \
+    --jobs="$NUITKA_JOBS" \
     --macos-create-app-bundle \
     --macos-app-name="ExamProctor Faculty" \
     --macos-signed-app-name="in.universalai.examproctor.faculty" \
@@ -406,7 +424,11 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
     --include-module=PySide6.QtQml \
     --include-module=certifi \
     --include-package=psutil \
+    --nofollow-import-to=unittest \
+    --nofollow-import-to=pytest \
     --noinclude-data-files="*.debug.*" \
+    --noinclude-data-files="*.debug.pak" \
+    --noinclude-data-files="*.debug.bin" \
     --output-dir="$WORK_DIR/nuitka_faculty" \
     --output-filename="ExamProctor Faculty" \
     "$REPO_ROOT/client_agent/app_main.py"
