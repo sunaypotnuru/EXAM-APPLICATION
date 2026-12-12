@@ -140,20 +140,6 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
     setError('');
     setBusy(true);
     try {
-      const el = document.documentElement;
-      const requestFs = el.requestFullscreen || el.webkitRequestFullscreen;
-      const isMacNativeShell =
-        typeof window !== 'undefined' &&
-        window.ExamProctorShell?.isNative &&
-        typeof navigator !== 'undefined' &&
-        /Mac/i.test(navigator.userAgent || '');
-      if (!isMacNativeShell && !document.fullscreenElement && requestFs) {
-        // Never let a browser that stalls the fullscreen promise block the exam start; the lockdown overlay re-requests it.
-        await Promise.race([
-          Promise.resolve(requestFs.call(el)).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 1500)),
-        ]);
-      }
       if (isStudentNative) {
         let perms = await checkDesktopPermissions({ requireAgent: needAgent, needCamera: needCam, needMic });
         if (!perms.requiredReady) {
@@ -172,6 +158,20 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
             throw new Error(`Camera/Microphone permission is required before starting: ${warm.error}`);
           }
         }
+      }
+      const el = document.documentElement;
+      const requestFs = el.requestFullscreen || el.webkitRequestFullscreen;
+      const isMacNativeShell =
+        typeof window !== 'undefined' &&
+        window.ExamProctorShell?.isNative &&
+        typeof navigator !== 'undefined' &&
+        /Mac/i.test(navigator.userAgent || '');
+      if (!isMacNativeShell && !document.fullscreenElement && requestFs) {
+        // Never let a browser that stalls the fullscreen promise block the exam start; the lockdown overlay re-requests it.
+        await Promise.race([
+          Promise.resolve(requestFs.call(el)).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
       }
       voiceAnnouncer.unlockAudio();
       const st = await studentApi.start(detectVirtualMachine());

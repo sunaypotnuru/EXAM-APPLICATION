@@ -1371,6 +1371,7 @@ def launch_kiosk_shell(
                 "platform": plat,
                 "camera": "granted",
                 "microphone": "granted",
+                "bluetooth": "granted",
                 "accessibility": "granted",
                 "input_monitoring": "granted",
                 "screen_recording": "granted",
@@ -1388,6 +1389,7 @@ def launch_kiosk_shell(
                     snap["accessibility"] = "granted" if _pap.MacEventTap.trusted() else "denied"
                     snap["input_monitoring"] = "granted" if _pap.MacEventTap.input_monitoring_trusted() else "denied"
                     snap["screen_recording"] = "granted" if _pap.MacEventTap.screen_recording_trusted() else "denied"
+                    snap["bluetooth"] = _pap.MacEventTap.bluetooth_authorization_status()
                 if cam_cls is not None and hasattr(app, "checkPermission"):
                     try:
                         snap["camera"] = self._qt_perm_status_str(app.checkPermission(cam_cls()))
@@ -1408,6 +1410,11 @@ def launch_kiosk_shell(
                     m_st = _pa.Watchdog.get_windows_media_consent("microphone")
                     snap["camera"] = "denied" if c_st == "denied" else "granted"
                     snap["microphone"] = "denied" if m_st == "denied" else "granted"
+                    if hasattr(_pa.Watchdog, "get_windows_bluetooth_status"):
+                        bt_st = _pa.Watchdog.get_windows_bluetooth_status()
+                        if bt_st == "undetermined" and hasattr(_pa.Watchdog, "request_windows_bluetooth_consent"):
+                            bt_st = _pa.Watchdog.request_windows_bluetooth_consent()
+                        snap["bluetooth"] = bt_st
                 else:
                     if cam_cls is not None and hasattr(app, "checkPermission"):
                         snap["camera"] = self._qt_perm_status_str(app.checkPermission(cam_cls()))
@@ -1415,8 +1422,8 @@ def launch_kiosk_shell(
                         snap["microphone"] = self._qt_perm_status_str(app.checkPermission(mic_cls()))
 
             missing = [
-                k for k in ("accessibility", "input_monitoring", "camera", "microphone")
-                if snap.get(k) != "granted"
+                k for k in ("accessibility", "input_monitoring", "camera", "microphone", "bluetooth")
+                if snap.get(k) not in ("granted", "not_applicable")
             ]
             snap["missing"] = missing
             snap["ready"] = len(missing) == 0
@@ -1527,6 +1534,19 @@ def launch_kiosk_shell(
                     if norm == "screen_recording" and not _pap.MacEventTap.screen_recording_trusted():
                         if not _pap.MacEventTap.request_screen_recording_access():
                             _open_mac_settings("Privacy_ScreenCapture")
+                    if norm in ("bluetooth", "all") and _pap.MacEventTap.bluetooth_authorization_status() != "granted":
+                        bt_after = _pap.MacEventTap.request_bluetooth_access()
+                        if bt_after == "denied" or (bt_after != "granted" and norm == "bluetooth"):
+                            _open_mac_settings("Privacy_Bluetooth")
+            elif os.name == "nt":
+                try:
+                    import proctor_agent as _pa  # type: ignore
+                except Exception:
+                    _pa = None
+                if _pa is not None and norm in ("bluetooth", "all"):
+                    bt_win = _pa.Watchdog.request_windows_bluetooth_consent()
+                    if bt_win == "denied" or (bt_win not in ("granted", "not_applicable") and norm == "bluetooth"):
+                        _pa.Watchdog.open_windows_privacy_settings("bluetooth")
 
             media_steps: List[str] = []
             if norm in ("camera", "all"):

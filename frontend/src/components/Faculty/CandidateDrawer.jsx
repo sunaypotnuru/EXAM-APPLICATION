@@ -100,10 +100,18 @@ function DrawerClock({ timing, isExamConcluded, isCandidateConcluded, isPaused, 
   return <span style={{ fontWeight: 700, color: '#1d4ed8' }}>{fmtClock(drawerRemaining)} left</span>;
 }
 
-export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor, user, initialTab }) {
+export default function CandidateDrawer(props) {
+  const { slot, roll, initialTab } = props;
+  const resetKey = `${roll || ''}|${slot?.id || ''}|${slot?.exam_type || ''}|${initialTab || ''}`;
+  return <CandidateDrawerInner key={resetKey} {...props} />;
+}
+
+function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, initialTab }) {
   const isEditor = editor ?? (user?.role !== 'INVIGILATOR');
+  const roleUp = String(user?.role || '').toUpperCase();
+  const canPublishTranscripts = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
   const isOwner = user ? (
-    user.role === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
+    roleUp === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
       (e) => e && user.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
     )
   ) : isEditor;
@@ -136,39 +144,10 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
   const [showTerm, setShowTerm] = useState(false);
   const [tempPw, setTempPw] = useState('');
   const [copiedStdout, setCopiedStdout] = useState(false);
+  const [trBusy, setTrBusy] = useState(false);
   const [zoomSnap, setZoomSnap] = useState(null);
   const drawerTermRef = useRef(null);
-
-  const resetKey = `${roll || ''}|${slot?.id || ''}|${slot?.exam_type || ''}|${initialTab || ''}`;
-  const [prevResetKey, setPrevResetKey] = useState(resetKey);
-  if (resetKey !== prevResetKey) {
-    setPrevResetKey(resetKey);
-    setTab(initialTab || (slot?.exam_type === 'MCQ' ? 'mcq' : 'code'));
-    setInfo(null);
-    setFile(null);
-    setTelemetry([]);
-    setSnaps([]);
-    setSnapIdx(0);
-    setSnapErrors({});
-    setEvalRes(null);
-    setMarks('');
-    setRemarks('');
-    setExecResult(null);
-    setShowConsole(false);
-    setShowTerm(false);
-    setDialog(null);
-    setText('');
-    setTempPw('');
-    setCustomStdin('');
-    setShowStdinBox(false);
-    setAnnounceAudio(false);
-    setIncidentRemarks('');
-    setZoomSnap(null);
-  }
-
-  useEffect(() => {
-    marksLoadedRef.current = false;
-  }, [roll, slot?.id, slot?.exam_type, initialTab]);
+  const fetchSeqRef = useRef(0);
 
   const handleCompileRun = async (overrideFile = null) => {
     const targetFile = overrideFile || file || files[0]?.file_path;
@@ -259,14 +238,22 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
   }, []);
 
   const load = async () => {
+    const seq = fetchSeqRef.current;
     try {
       const r = await facultyApi.candFiles(slot.id, roll);
+      if (fetchSeqRef.current !== seq) return;
       setInfo(r);
       syncMarks(r.submission, r.candidate);
       setFile((f) => f || r.files?.find((x) => !x.is_directory)?.file_path || null);
     } catch (e) { toast(e.message, 'error'); }
   };
-  const loadTelemetry = async () => { try { setTelemetry((await facultyApi.candTelemetry(slot.id, roll)).telemetry || []); } catch { /* ignore */ } };
+  const loadTelemetry = async () => {
+    const seq = fetchSeqRef.current;
+    try {
+      const res = await facultyApi.candTelemetry(slot.id, roll);
+      if (fetchSeqRef.current === seq) setTelemetry(res.telemetry || []);
+    } catch { /* ignore */ }
+  };
 
   const saveMarks = async () => {
     setBusy(true);
@@ -285,22 +272,23 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
 
   useEffect(() => {
     let active = true;
+    const seq = ++fetchSeqRef.current;
     const fetchInfo = async () => {
       try {
         const r = await facultyApi.candFiles(slot.id, roll);
-        if (!active) return;
+        if (!active || fetchSeqRef.current !== seq) return;
         setFetchedAt(Date.now());
         setInfo(r);
         syncMarks(r.submission, r.candidate);
         setFile((f) => f || r.files?.find((x) => !x.is_directory)?.file_path || null);
       } catch (e) {
-        if (active) toast(e.message, 'error');
+        if (active && fetchSeqRef.current === seq) toast(e.message, 'error');
       }
     };
     const fetchTelem = async () => {
       try {
         const r = await facultyApi.candTelemetry(slot.id, roll);
-        if (active) setTelemetry(r.telemetry || []);
+        if (active && fetchSeqRef.current === seq) setTelemetry(r.telemetry || []);
       } catch { /* ignore */ }
     };
     fetchInfo();
@@ -725,17 +713,17 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
         {(slot?.exam_type === 'MCQ' ? [
           ['mcq', CheckCircle, 'MCQ Responses'],
           ['identity', Camera, 'Webcam / Identity'],
-          ...(isOwner ? [['grading', Award, 'Grading']] : []),
+          ...((isOwner || canPublishTranscripts) ? [['grading', Award, 'Grading & Transcript']] : []),
           ['anomalies', ShieldAlert, `Anomalies (${telemetry.filter(isAnomalyEvent).length})`],
           ['session', Info, 'Session & device'],
         ] : [
           ['code', Code2, 'Live code'],
           ['timeline', History, 'Code timeline'],
           ['identity', Camera, 'Webcam / Identity'],
-          ...(isOwner ? [['grading', Award, 'Grading & Viva']] : []),
+          ...((isOwner || canPublishTranscripts) ? [['grading', Award, 'Grading & Viva']] : []),
           ['anomalies', ShieldAlert, `Anomalies (${telemetry.filter(isAnomalyEvent).length})`],
           ['session', Info, 'Session & device'],
-          ...(isEditor && activeEval ? [['eval', FlaskConical, 'Evaluation']] : []),
+          ...(isOwner && activeEval ? [['eval', FlaskConical, 'Evaluation']] : []),
         ]).map(([k, Icon, l]) => (
           <button key={k} className={tab === k ? 'on' : ''} onClick={() => setTab(k)}><Icon size={14} /> {l}</button>
         ))}
@@ -1140,7 +1128,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               </div>
             </div>
 
-            {slot?.exam_type !== 'MCQ' && (
+            {isOwner && slot?.exam_type !== 'MCQ' && (
               <div style={{ border: '1px solid var(--d-border, #e2e8f0)', borderRadius: 8, padding: '12px 14px', background: 'var(--d-panel-2, #f8fafc)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
                 <div>
                   <div style={{ fontWeight: 600, fontSize: '.9rem', display: 'flex', alignItems: 'center', gap: 6, color: 'var(--d-text, #0f172a)' }}>
@@ -1166,7 +1154,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
               </div>
             )}
 
-            {!info?.submission && (
+            {!info?.submission && slot?.status !== 'COMPLETED' && (
               <div className="f-alert" style={{ marginBottom: 16 }}>
                 Candidate has not submitted their final workspace yet. Live draft code is viewable in the "Live code" tab. To seal and evaluate now, click "Force submit" above or evaluate test cases.
               </div>
@@ -1182,7 +1170,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                   onChange={(e) => setMarks(e.target.value)}
                   placeholder="e.g. 18"
                   style={{ fontSize: '1rem', fontWeight: 700 }}
-                  disabled={!info?.submission}
+                  disabled={!isOwner || (!info?.submission && slot?.status !== 'COMPLETED')}
                 />
                 <small>Numeric marks (out of total)</small>
               </label>
@@ -1194,7 +1182,7 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                   value={remarks}
                   onChange={(e) => setRemarks(e.target.value)}
                   placeholder="Enter comprehensive viva feedback, code structure evaluation, algorithmic reasoning comments..."
-                  disabled={!info?.submission}
+                  disabled={!isOwner || (!info?.submission && slot?.status !== 'COMPLETED')}
                 />
                 <small>Visible in final faculty reports and student transcripts</small>
               </label>
@@ -1211,9 +1199,36 @@ export default function CandidateDrawer({ slot, roll, onClose, onChanged, editor
                   <span>Marks not yet recorded in database.</span>
                 )}
               </div>
-              <button className="f-btn f-btn-primary" disabled={busy || !info?.submission} onClick={saveMarks}>
-                <Save size={15} /> Save Final Marks & Remarks
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {canPublishTranscripts && slot?.status === 'COMPLETED' && (
+                  <button
+                    type="button"
+                    className={`f-btn ${(c?.transcript_published || slot?.results_published) ? '' : 'f-btn-primary'}`}
+                    disabled={trBusy}
+                    onClick={async () => {
+                      const nextTr = !(c?.transcript_published || slot?.results_published);
+                      setTrBusy(true);
+                      try {
+                        await facultyApi.publishCandidateTranscript(slot.id, roll, nextTr);
+                        toast(nextTr ? `Transcript published for ${roll}.` : `Transcript unpublished for ${roll}.`, nextTr ? 'success' : 'info');
+                        await load();
+                        if (onChanged) onChanged();
+                      } catch (e) {
+                        toast(e.message, 'error');
+                      } finally {
+                        setTrBusy(false);
+                      }
+                    }}
+                  >
+                    {(c?.transcript_published || slot?.results_published) ? 'Unpublish Student Transcript' : 'Publish Student Transcript'}
+                  </button>
+                )}
+                {isOwner && (
+                  <button className="f-btn f-btn-primary" disabled={busy || (!info?.submission && slot?.status !== 'COMPLETED')} onClick={saveMarks}>
+                    <Save size={15} /> Save Final Marks & Remarks
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

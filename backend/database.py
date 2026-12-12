@@ -78,11 +78,17 @@ BOOL_COLUMNS = {
     "shuffle_questions",
     "shuffle_options",
     "negative_marking",
+    "marks_published",
     "results_published",
+    "transcript_published",
+    "can_publish_transcripts",
+    "is_active",
     "is_locked",
     "is_paused",
     "is_directory",
     "has_submitted",
+    "has_first_snapshot",
+    "has_latest_snapshot",
 }
 VALID_OPS = {"eq", "neq", "gt", "gte", "lt", "lte", "in", "is", "ilike", "like"}
 
@@ -214,9 +220,13 @@ class SupabaseBackend:
             "late_entry_mins",
             "scheduled_start",
             "status",
+            "marks_published",
+            "marks_published_at",
+            "marks_published_by",
             "results_published",
             "results_published_at",
             "results_published_by",
+            "results_publish_mode",
             "exam_type",
             "allow_viva_pause",
             "shuffle_questions",
@@ -261,6 +271,9 @@ class SupabaseBackend:
             "latest_snapshot_b64",
             "first_snapshot_at",
             "latest_snapshot_at",
+            "transcript_published",
+            "transcript_published_at",
+            "transcript_published_by",
             "created_at",
             "updated_at",
         },
@@ -433,7 +446,7 @@ class SupabaseBackend:
         with self._lock:
             cached_table = {
                 k: dict(v)
-                for k, v in self._fallback_cache.get(lookup_table, {}).items()
+                for k, v in (getattr(self, "_fallback_cache", None) or {}).get(lookup_table, {}).items()
             }
         for r in rows:
             matched_cache = None
@@ -452,6 +465,7 @@ class SupabaseBackend:
                         pass
             if table == "faculty_users":
                 r.setdefault("designation", "Assistant Professor")
+                r.setdefault("can_publish_transcripts", False)
             if table in ("exam_slots", "v_slot_overview"):
                 r.setdefault("assigned_invigilators", [])
                 r.setdefault("block_vm", True)
@@ -466,11 +480,19 @@ class SupabaseBackend:
                 r.setdefault("negative_factor", 0.25)
                 r.setdefault("results_published", False)
                 r.setdefault("results_published_by", "")
+                r.setdefault("marks_published", bool(r.get("results_published")))
+                r.setdefault("marks_published_by", str(r.get("results_published_by") or ""))
+                r.setdefault(
+                    "results_publish_mode",
+                    "MARKS_AND_TRANSCRIPTS" if r.get("results_published") else ("MARKS_ONLY" if r.get("marks_published") else "NONE"),
+                )
                 if not isinstance(r.get("assigned_invigilators"), list):
                     r["assigned_invigilators"] = []
             elif table in ("candidates", "v_candidate_summary"):
                 r.setdefault("first_snapshot_b64", "")
                 r.setdefault("latest_snapshot_b64", "")
+                r.setdefault("transcript_published", False)
+                r.setdefault("transcript_published_by", "")
                 r.setdefault("mcq_responses", {})
                 if not isinstance(r.get("mcq_responses"), dict):
                     r["mcq_responses"] = {}
@@ -776,11 +798,13 @@ class SupabaseBackend:
                 tbl_records = self._fallback_cache.setdefault(clean_table, {})
                 out = []
                 for r in data:
-                    rec_id = str(r.get("id") or r.get("key") or len(tbl_records) + 1)
+                    fb_keys = self._fallback_keys(clean_table, r)
+                    rec_id = fb_keys[0] if fb_keys else str(len(tbl_records) + 1)
                     r_copy = dict(r)
-                    if "id" not in r_copy and "key" not in r_copy:
+                    if "id" not in r_copy and "key" not in r_copy and "email" not in r_copy and "roll_number" not in r_copy:
                         r_copy["id"] = rec_id
-                    tbl_records[rec_id] = r_copy
+                    for fk in fb_keys or [rec_id]:
+                        tbl_records[fk] = r_copy
                     out.append(r_copy)
                 self._fallback_dirty = True
                 self._save_fallback()
@@ -795,15 +819,16 @@ class SupabaseBackend:
             item = dict(r)
             if allowed:
                 item = {k: v for k, v in item.items() if k in allowed}
-            rec_id = str(r.get("id") or r.get("key") or "")
-            if rec_id:
+            fb_keys = self._fallback_keys(clean_table, r)
+            if fb_keys:
                 missing_vals = {
                     k: v
                     for k, v in r.items()
                     if k in known_missing or (allowed and k not in allowed)
                 }
                 if missing_vals:
-                    pending_missing.append((rec_id, missing_vals))
+                    for fk in fb_keys:
+                        pending_missing.append((fk, missing_vals))
             item = {k: v for k, v in item.items() if k not in known_missing}
             curr_data.append(item)
 
@@ -820,11 +845,30 @@ class SupabaseBackend:
             )
             if resp.status_code < 400:
                 rows = resp.json()
-                if pending_missing:
-                    with self._lock:
+                with self._lock:
+                    tbl_cache = self._fallback_cache.get(clean_table)
+                    changed_cache = False
+                    if tbl_cache:
+                        for row_in, row_sent in zip(data, curr_data):
+                            synced_cols = set(row_sent.keys())
+                            if not synced_cols:
+                                continue
+                            for fk in self._fallback_keys(clean_table, row_in):
+                                cached_entry = tbl_cache.get(fk)
+                                if not cached_entry:
+                                    continue
+                                for sc in synced_cols:
+                                    if sc in cached_entry:
+                                        cached_entry.pop(sc, None)
+                                        changed_cache = True
+                                if not cached_entry:
+                                    tbl_cache.pop(fk, None)
+                    if pending_missing:
                         tbl_cache = self._fallback_cache.setdefault(clean_table, {})
                         for rec_id, mvals in pending_missing:
                             tbl_cache.setdefault(rec_id, {}).update(mvals)
+                        changed_cache = True
+                    if changed_cache:
                         self._fallback_dirty = True
                         self._save_fallback(force=True)
                 return self._enrich_rows(clean_table, rows)
@@ -839,9 +883,10 @@ class SupabaseBackend:
                             missing_col
                         )
                         for idx, r in enumerate(curr_data):
-                            rec_id = str(data[idx].get("id") or data[idx].get("key") or "")
-                            if missing_col in data[idx] and rec_id:
-                                pending_missing.append((rec_id, {missing_col: data[idx][missing_col]}))
+                            fb_keys = self._fallback_keys(clean_table, data[idx])
+                            if missing_col in data[idx] and fb_keys:
+                                for fk in fb_keys:
+                                    pending_missing.append((fk, {missing_col: data[idx][missing_col]}))
                             r.pop(missing_col, None)
                     continue
             if "PGRST205" in resp.text:
@@ -940,12 +985,31 @@ class SupabaseBackend:
             )
             if resp.status_code < 400:
                 rows = resp.json()
-                if pending_missing_upsert:
-                    with self._lock:
+                with self._lock:
+                    tbl_cache = self._fallback_cache.get(clean_table)
+                    changed_cache = False
+                    if tbl_cache:
+                        for row_in, row_sent in zip(data, curr_data):
+                            synced_cols = set(row_sent.keys())
+                            if not synced_cols:
+                                continue
+                            for fk in self._fallback_keys(clean_table, row_in, on_conflict=on_conflict):
+                                cached_entry = tbl_cache.get(fk)
+                                if not cached_entry:
+                                    continue
+                                for sc in synced_cols:
+                                    if sc in cached_entry:
+                                        cached_entry.pop(sc, None)
+                                        changed_cache = True
+                                if not cached_entry:
+                                    tbl_cache.pop(fk, None)
+                    if pending_missing_upsert:
                         tbl_cache = self._fallback_cache.setdefault(clean_table, {})
                         for rids, mvals in pending_missing_upsert:
                             for rid in rids:
                                 tbl_cache.setdefault(rid, {}).update(mvals)
+                        changed_cache = True
+                    if changed_cache:
                         self._fallback_dirty = True
                         self._save_fallback(force=True)
                 return self._enrich_rows(clean_table, rows)
@@ -1060,21 +1124,41 @@ class SupabaseBackend:
         for k in stripped_values.keys():
             _check_ident(k)
 
-        def _commit_update_fallback(extra_vals: Dict[str, Any], returned_rows: Optional[List[Dict[str, Any]]] = None) -> None:
-            if not extra_vals:
-                return
+        def _commit_update_fallback(
+            extra_vals: Dict[str, Any],
+            returned_rows: Optional[List[Dict[str, Any]]] = None,
+            synced_cols: Optional[Iterable[str]] = None,
+        ) -> None:
             rids = list(target_ids)
             if returned_rows:
                 for rr in returned_rows:
                     rids.extend(self._fallback_keys(clean_table, rr))
             if not rids:
                 return
+            synced_set = set(synced_cols or ())
+            if not extra_vals and not synced_set:
+                return
             with self._lock:
-                tbl_cache = self._fallback_cache.setdefault(clean_table, {})
-                for rid in rids:
-                    tbl_cache.setdefault(rid, {}).update(extra_vals)
-                self._fallback_dirty = True
-                self._save_fallback(force=True)
+                tbl_cache = self._fallback_cache.get(clean_table)
+                changed = False
+                if synced_set and tbl_cache:
+                    for rid in rids:
+                        rec_fb = tbl_cache.get(rid)
+                        if rec_fb:
+                            for col in synced_set:
+                                if col in rec_fb:
+                                    del rec_fb[col]
+                                    changed = True
+                            if not rec_fb:
+                                tbl_cache.pop(rid, None)
+                if extra_vals:
+                    tbl_cache = self._fallback_cache.setdefault(clean_table, {})
+                    for rid in rids:
+                        tbl_cache.setdefault(rid, {}).update(extra_vals)
+                    changed = True
+                if changed:
+                    self._fallback_dirty = True
+                    self._save_fallback(force=True)
 
         if not stripped_values:
             _commit_update_fallback(missing_vals)
@@ -1091,7 +1175,7 @@ class SupabaseBackend:
             )
             if resp.status_code < 400:
                 rows = resp.json()
-                _commit_update_fallback(dynamic_missing, returned_rows=rows)
+                _commit_update_fallback(dynamic_missing, returned_rows=rows, synced_cols=stripped_values.keys())
                 return self._enrich_rows(clean_table, rows)
             if "PGRST204" in resp.text:
                 m = re.search(
@@ -1447,6 +1531,9 @@ class SQLiteBackend:
                 ("latest_snapshot_b64", "TEXT DEFAULT ''"),
                 ("first_snapshot_at", "TEXT"),
                 ("latest_snapshot_at", "TEXT"),
+                ("transcript_published", "INTEGER DEFAULT 0"),
+                ("transcript_published_at", "TEXT"),
+                ("transcript_published_by", "TEXT DEFAULT ''"),
                 ("updated_at", "TEXT"),
             ])
 
@@ -1473,9 +1560,13 @@ class SQLiteBackend:
                 ("shuffle_options", "INTEGER DEFAULT 1"),
                 ("negative_marking", "INTEGER DEFAULT 0"),
                 ("negative_factor", "REAL DEFAULT 0.25"),
+                ("marks_published", "INTEGER DEFAULT 0"),
+                ("marks_published_at", "TEXT"),
+                ("marks_published_by", "TEXT DEFAULT ''"),
                 ("results_published", "INTEGER DEFAULT 0"),
                 ("results_published_at", "TEXT"),
                 ("results_published_by", "TEXT DEFAULT ''"),
+                ("results_publish_mode", "TEXT DEFAULT 'NONE'"),
                 ("updated_at", "TEXT"),
             ])
 
@@ -1508,10 +1599,55 @@ class SQLiteBackend:
                 ("created_by", "TEXT DEFAULT ''"),
                 ("last_login_at", "TEXT"),
                 ("designation", "TEXT DEFAULT 'Assistant Professor'"),
+                ("can_publish_transcripts", "INTEGER DEFAULT 0"),
                 ("password_changed_at", "TEXT"),
                 ("profile_pic_b64", "TEXT DEFAULT ''"),
                 ("updated_at", "TEXT"),
             ])
+            cur.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='faculty_users'"
+            )
+            fu_row = cur.fetchone()
+            fu_sql = str(fu_row["sql"] if fu_row and "sql" in fu_row.keys() else "")
+            if fu_sql and "EXAM_DEPT" not in fu_sql:
+                cur.execute("ALTER TABLE faculty_users RENAME TO _faculty_users_legacy")
+                cur.execute(
+                    """
+                    CREATE TABLE faculty_users (
+                        email TEXT PRIMARY KEY,
+                        password_hash TEXT NOT NULL,
+                        full_name TEXT NOT NULL,
+                        designation TEXT NOT NULL DEFAULT 'Assistant Professor',
+                        department TEXT NOT NULL DEFAULT 'Computer Science & AI',
+                        role TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
+                        can_publish_transcripts INTEGER NOT NULL DEFAULT 0,
+                        profile_pic_b64 TEXT NOT NULL DEFAULT '',
+                        is_active INTEGER NOT NULL DEFAULT 1,
+                        token_version INTEGER NOT NULL DEFAULT 1,
+                        created_by TEXT,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        last_login_at TEXT,
+                        password_changed_at TEXT,
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT INTO faculty_users (
+                        email, password_hash, full_name, designation, department, role,
+                        can_publish_transcripts, profile_pic_b64, is_active, token_version,
+                        created_by, created_at, last_login_at, password_changed_at, updated_at
+                    )
+                    SELECT
+                        email, password_hash, full_name, designation, department, role,
+                        COALESCE(can_publish_transcripts, 0), COALESCE(profile_pic_b64, ''),
+                        COALESCE(is_active, 1), COALESCE(token_version, 1),
+                        created_by, created_at, last_login_at, password_changed_at, updated_at
+                    FROM _faculty_users_legacy
+                    """
+                )
+                cur.execute("DROP TABLE _faculty_users_legacy")
 
             cur.execute("PRAGMA table_info(academic_students)")
             _ensure_cols("academic_students", {r["name"] for r in cur.fetchall()}, [

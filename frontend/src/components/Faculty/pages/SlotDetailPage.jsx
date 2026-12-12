@@ -57,7 +57,11 @@ function Secret({ label, value, onReveal, revealing, field }) {
   );
 }
 
-export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
+export default function SlotDetailPage(props) {
+  return <SlotDetailPageInner key={props.slotId} {...props} />;
+}
+
+function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
   const toast = useToast();
   const deletingRef = useRef(false);
   const { data: slotRes, error, reload, setData } = useAsync(
@@ -72,7 +76,6 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
   const [deleting, setDeleting] = useState(false);
   const [passwords, setPasswords] = useState(null);
   const [revealing, setRevealing] = useState(false);
-  const [prevSlotId, setPrevSlotId] = useState(slotId);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [broadcastAudio, setBroadcastAudio] = useState(false);
@@ -80,11 +83,6 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
   const [cloneLabId, setCloneLabId] = useState('');
   const [archiving, setArchiving] = useState(false);
 
-  if (slotId !== prevSlotId) {
-    setPrevSlotId(slotId);
-    setPasswords(null);
-    setDeleting(false);
-  }
   useEffect(() => {
     deletingRef.current = false;
   }, [slotId]);
@@ -130,13 +128,13 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
     }
     if (['slot_changed', 'submission', 'submission_removed', 'candidate_changed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) refresh();
   }, [slotId]);
-  const editor = user?.role !== 'INVIGILATOR';
   const isInvigilator = user?.role === 'INVIGILATOR';
+  const isInstitutional = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(user?.role);
   const isOwner = user?.role === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
     (e) => e && user?.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
   );
 
-  const accessibleTabs = (isInvigilator || !isOwner)
+  const accessibleTabs = (isInvigilator || (!isOwner && !isInstitutional))
     ? [
         ['monitor', Activity, 'Live Monitor'],
         ['candidates', Users, 'Candidates'],
@@ -253,13 +251,15 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
             <span>Audio scan: {slot.audio_proctoring ? 'ON' : 'OFF'}</span>
             <span>{slot.launched_at ? `Launched ${fmtDateTime(slot.launched_at)}` : `Created ${fmtDateTime(slot.created_at)}`}</span>
           </div>
-          <div className="f-secrets">
-            <Secret key={`${slotId}-entry`} label="Entry" field="entry_password" value={passwords?.entry_password} onReveal={doReveal} revealing={revealing} />
-            {slot.exam_type !== 'MCQ' && slot.allow_viva_pause !== false && (
-              <Secret key={`${slotId}-viva`} label="Viva" field="viva_password" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
-            )}
-            <Secret key={`${slotId}-finish`} label="Finish" field="finish_password" value={passwords?.finish_password} onReveal={doReveal} revealing={revealing} />
-          </div>
+          {isOwner && (
+            <div className="f-secrets">
+              <Secret key={`${slotId}-entry`} label="Entry" field="entry_password" value={passwords?.entry_password} onReveal={doReveal} revealing={revealing} />
+              {slot.exam_type !== 'MCQ' && slot.allow_viva_pause !== false && (
+                <Secret key={`${slotId}-viva`} label="Viva" field="viva_password" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
+              )}
+              <Secret key={`${slotId}-finish`} label="Finish" field="finish_password" value={passwords?.finish_password} onReveal={doReveal} revealing={revealing} />
+            </div>
+          )}
         </div>
         <div className="f-slot-actions">
           {isOwner && slot.status === 'DRAFT' && <button className="f-btn f-btn-success" disabled={busy} onClick={() => setConfirm('launch')}><Rocket size={15} /> Launch exam</button>}
@@ -305,14 +305,15 @@ export default function SlotDetailPage({ slotId, tab, focusRoll, go, user }) {
           <div className="f-center-pad"><div className="spinner" /></div>
         ) : (
           <>
-            {activeTab === 'monitor' && <MonitorTab slot={slot} focusRoll={focusRoll} go={go} editor={editor} user={user} />}
-            {activeTab === 'candidates' && <CandidatesTab slot={slot} editor={editor} owner={isOwner} user={user} />}
+            {activeTab === 'monitor' && <MonitorTab slot={slot} focusRoll={focusRoll} go={go} editor={isOwner} user={user} />}
+            {activeTab === 'candidates' && <CandidatesTab slot={slot} editor={isOwner} owner={isOwner} user={user} />}
             {!isInvigilator && activeTab === 'papers' && <PapersTab slot={slot} editor={isOwner} onSaved={reload} user={user} />}
             {activeTab === 'anomalies' && <SlotAnomaliesTab slot={slot} go={go} />}
             {!isInvigilator && activeTab === 'results' && (
               <ResultsTab
                 slot={slot}
-                editor={isOwner}
+                editor={isOwner || isInstitutional}
+                isOwner={isOwner}
                 user={user}
                 onSlotUpdated={(updated) => {
                   if (updated && updated.id) {

@@ -1764,6 +1764,121 @@ def _mac_frontmost_bundle_id() -> str:
     return ""
 
 
+def _mac_frontmost_app_details(bid_hint: str = "") -> Tuple[str, str]:
+    """Return (friendly app name, top window title) for the current frontmost macOS app via CoreGraphics/AppKit."""
+    if not IS_MAC:
+        return "", ""
+    app_name = ""
+    win_title = ""
+    front_pid = 0
+    try:
+        objc, msg_addr = _mac_objc_runtime()
+        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+        send_int = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+        c_str_func = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
+        pool = None
+        if cls_pool:
+            pr = send_0(cls_pool, objc.sel_registerName(b"alloc"))
+            if pr:
+                pool = send_0(pr, objc.sel_registerName(b"init"))
+        try:
+            cls_ws = objc.objc_getClass(b"NSWorkspace")
+            ws = send_0(cls_ws, objc.sel_registerName(b"sharedWorkspace")) if cls_ws else None
+            fa = send_0(ws, objc.sel_registerName(b"frontmostApplication")) if ws else None
+            if fa:
+                try:
+                    front_pid = int(send_int(fa, objc.sel_registerName(b"processIdentifier")) or 0)
+                except Exception:
+                    front_pid = 0
+                lname = send_0(fa, objc.sel_registerName(b"localizedName"))
+                if lname:
+                    raw_b = c_str_func(lname, objc.sel_registerName(b"UTF8String"))
+                    if raw_b:
+                        app_name = raw_b.decode("utf-8", "ignore").strip()
+        finally:
+            if pool:
+                send_void(pool, objc.sel_registerName(b"drain"))
+    except Exception:
+        pass
+
+    cf_ref = None
+    try:
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+        cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+        cf.CFArrayGetCount.restype = ctypes.c_long
+        cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+        cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+        cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.argtypes = []
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
+
+        k_owner = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerName")
+        k_name = ctypes.c_void_p.in_dll(cg, "kCGWindowName")
+        k_pid = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerPID")
+        k_layer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
+        cf_ref = cg.CGWindowListCopyWindowInfo(17, 0)
+        str_tid = cf.CFStringGetTypeID()
+        if cf_ref:
+            cnt = cf.CFArrayGetCount(cf_ref)
+            for i in range(min(cnt, 256)):
+                d = cf.CFArrayGetValueAtIndex(cf_ref, i)
+                if not d:
+                    continue
+                lptr = cf.CFDictionaryGetValue(d, k_layer)
+                if lptr:
+                    lval = ctypes.c_int(0)
+                    if cf.CFNumberGetValue(lptr, 9, ctypes.byref(lval)) and lval.value != 0:
+                        continue
+                pid_ptr = cf.CFDictionaryGetValue(d, k_pid)
+                win_pid = 0
+                if pid_ptr:
+                    pval = ctypes.c_int(0)
+                    if cf.CFNumberGetValue(pid_ptr, 9, ctypes.byref(pval)):
+                        win_pid = pval.value
+                if front_pid and win_pid != front_pid:
+                    continue
+                optr = cf.CFDictionaryGetValue(d, k_owner)
+                nptr = cf.CFDictionaryGetValue(d, k_name)
+                if optr and cf.CFGetTypeID(optr) == str_tid and not app_name:
+                    obuf = ctypes.create_string_buffer(256)
+                    if cf.CFStringGetCString(optr, obuf, 256, 0x08000100):
+                        app_name = obuf.value.decode("utf-8", "ignore").strip()
+                if nptr and cf.CFGetTypeID(nptr) == str_tid:
+                    nbuf = ctypes.create_string_buffer(512)
+                    if cf.CFStringGetCString(nptr, nbuf, 512, 0x08000100):
+                        cand_title = nbuf.value.decode("utf-8", "ignore").strip()
+                        if cand_title:
+                            win_title = cand_title
+                            break
+                if app_name and win_title:
+                    break
+    except Exception:
+        pass
+    finally:
+        if cf_ref:
+            try:
+                cf.CFRelease(cf_ref)
+            except Exception:
+                pass
+    if not app_name and bid_hint:
+        app_name = bid_hint.rsplit(".", 1)[-1].replace("-", " ").strip().title() or bid_hint
+    return app_name, win_title
+
+
 def _mac_blacklisted_visible_window() -> Tuple[str, str]:
     """Scans visible on-screen macOS window titles/owners via CoreGraphics for blacklisted apps/overlays."""
     if not IS_MAC:
@@ -2811,6 +2926,84 @@ class MacEventTap:
         except Exception:
             return MacEventTap.screen_recording_trusted()
 
+    @staticmethod
+    def bluetooth_authorization_status() -> str:
+        """Return macOS CoreBluetooth TCC status ('granted', 'denied', or 'undetermined')."""
+        if not IS_MAC:
+            return "granted"
+        try:
+            ctypes.CDLL("/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth")
+            objc, msg_addr = _mac_objc_runtime()
+            send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            cls_cb = objc.objc_getClass(b"CBManager") or objc.objc_getClass(b"CBCentralManager")
+            if not cls_cb:
+                return "granted"
+            sel_auth = objc.sel_registerName(b"authorization")
+            auth_val = int(send_long(cls_cb, sel_auth))
+            # CBManagerAuthorization: 0=notDetermined, 1=restricted, 2=denied, 3=allowedAlways
+            if auth_val == 3:
+                return "granted"
+            if auth_val in (1, 2):
+                return "denied"
+            if auth_val == 0:
+                return "undetermined"
+        except Exception:
+            pass
+        return "granted"
+
+    @staticmethod
+    def request_bluetooth_access() -> str:
+        """Trigger the native macOS CoreBluetooth TCC permission prompt cleanly."""
+        if not IS_MAC:
+            return "granted"
+        cur = MacEventTap.bluetooth_authorization_status()
+        if cur != "undetermined":
+            return cur
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return cur
+        pool = None
+        inst = None
+        send_void = None
+        try:
+            ctypes.CDLL("/System/Library/Frameworks/CoreBluetooth.framework/CoreBluetooth")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            objc, msg_addr = _mac_objc_runtime()
+            send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
+            if cls_pool:
+                pr = send_0(cls_pool, objc.sel_registerName(b"alloc"))
+                if pr:
+                    pool = send_0(pr, objc.sel_registerName(b"init"))
+            cls_cm = objc.objc_getClass(b"CBCentralManager")
+            if cls_cm:
+                inst = send_0(send_0(cls_cm, objc.sel_registerName(b"alloc")), objc.sel_registerName(b"init"))
+                if inst:
+                    try:
+                        k_def = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
+                        cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+                        cf.CFRunLoopRunInMode.restype = ctypes.c_int32
+                        for _ in range(10):
+                            cf.CFRunLoopRunInMode(k_def, 0.2, False)
+                            if MacEventTap.bluetooth_authorization_status() != "undetermined":
+                                break
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            if inst and send_void:
+                try:
+                    send_void(inst, objc.sel_registerName(b"release"))
+                except Exception:
+                    pass
+            if pool and send_void:
+                try:
+                    send_void(pool, objc.sel_registerName(b"drain"))
+                except Exception:
+                    pass
+        return MacEventTap.bluetooth_authorization_status()
+
     def run(self, running, on_ready=None) -> str:
         """Blocks in the CFRunLoop until stop(). Returns '' on a clean stop or an error string."""
         try:
@@ -3591,6 +3784,8 @@ def _make_watchdog_class():
             detail: str,
             process: str = "",
             event_type: str = "FOREGROUND_APP_CHANGED",
+            app_name: str = "",
+            window_title: str = "",
         ) -> None:
             """Mac-only 3-warning tab/window switch escalation -> 4th-attempt system lock + speech."""
             if not IS_MAC or not self._is_exam_active():
@@ -3606,6 +3801,8 @@ def _make_watchdog_class():
                 self._mac_switch_strikes += 1
                 strikes = self._mac_switch_strikes
 
+            resolved_app = (app_name or process or "").strip()[:120]
+            resolved_title = (window_title or "").strip()[:180]
             if strikes <= 3:
                 if strikes < 3:
                     warn_msg = (
@@ -3622,6 +3819,8 @@ def _make_watchdog_class():
                     f"[{strikes}/3] {detail}",
                     throttle_s=0.4,
                     process=process,
+                    app_name=resolved_app,
+                    window_title=resolved_title,
                     platform="macos",
                     switch_warning_count=strikes,
                     warn_text=warn_msg,
@@ -3644,6 +3843,8 @@ def _make_watchdog_class():
                     lock_msg,
                     throttle_s=0.4,
                     process=process,
+                    app_name=resolved_app,
+                    window_title=resolved_title,
                     platform="macos",
                     switch_warning_count=strikes,
                     force_lock=True,
@@ -3976,12 +4177,15 @@ def _make_watchdog_class():
         def _foreground(self) -> Tuple[str, str]:
             """(process/app name lower-case, window title) of the focused window; ('', '') when unknown."""
             if IS_MAC:
+                app_label, win_title = _mac_frontmost_app_details()
+                if app_label:
+                    return app_label.lower(), win_title
                 rc, asn = _run(["lsappinfo", "front"])
                 if rc != 0 or not asn:
                     return "", ""
                 _rc, info = _run(["lsappinfo", "info", "-only", "name", asn])
                 m = re.search(r'"?(?:LSDisplayName|name)"?\s*=\s*"([^"]+)"', info)
-                return (m.group(1).lower() if m else ""), ""
+                return (m.group(1).lower() if m else ""), win_title
             if not self._fg_supported:
                 return "", ""
             _rc, wid = _run(["xdotool", "getwindowfocus"], as_user=True)
@@ -4178,10 +4382,23 @@ def _make_watchdog_class():
                 _call_mac_instant_activate(self._kiosk_chrome_pid)
                 self._mac_force_activate_async()
                 self.clear_clipboard_async()
-                self._record_mac_switch_strike("foreground_poll", f"'{name}' came to foreground ({title[:80]})", process=name)
+                self._record_mac_switch_strike(
+                    "foreground_poll",
+                    f"'{name}' came to foreground ({title[:80]})" if title else f"'{name}' came to foreground",
+                    process=name,
+                    app_name=name.title() if name else "",
+                    window_title=title[:180],
+                )
                 return
             self.clear_clipboard()
-            self.report("FOREGROUND_APP_CHANGED", f"'{name}' came to the foreground ({title[:80]})", throttle_s=8, process=name)
+            self.report(
+                "FOREGROUND_APP_CHANGED",
+                f"'{name}' came to the foreground ({title[:80]})" if title else f"'{name}' came to the foreground",
+                throttle_s=8,
+                process=name,
+                app_name=name.title() if name else "",
+                window_title=title[:180],
+            )
             self._speak("Return to the examination window.")
             self._focus_exam_window()
 
@@ -4276,8 +4493,10 @@ def _make_watchdog_class():
                                         self.clear_clipboard_async()
                                         self._record_mac_switch_strike(
                                             "overlay",
-                                            f"Floating overlay blocked; snapped back to Chrome ({cg_owner or cg_title})",
+                                            f"Floating overlay '{cg_owner or 'Overlay'}' blocked ({cg_title[:60]}); snapped back to ExamProctor",
                                             process=(cg_owner or "overlay").lower(),
+                                            app_name=cg_owner or "Overlay",
+                                            window_title=cg_title[:180],
                                         )
                                     elif (time.monotonic() - getattr(self, "_last_focus_warn_ts", 0.0)) >= 7.0:
                                         self._cancel_speech("focus")
@@ -4288,11 +4507,25 @@ def _make_watchdog_class():
                                 _call_mac_instant_activate(self._kiosk_chrome_pid)
                                 self._mac_force_activate_async()
                                 self.clear_clipboard_async()
-                                if bid and bid_low not in _MAC_NO_STRIKE_SYSTEM_BUNDLES:
+                                if (
+                                    bid
+                                    and bid_low not in _MAC_NO_STRIKE_SYSTEM_BUNDLES
+                                    and not self._mac_switch_locked
+                                    and (time.monotonic() - self._mac_switch_last_ts) >= 1.0
+                                ):
+                                    app_label, win_title = _mac_frontmost_app_details(bid)
+                                    _disp = app_label or bid
+                                    _msg = (
+                                        f"'{_disp}' came to the foreground ({win_title[:80]}); snapped back to ExamProctor"
+                                        if win_title
+                                        else f"'{_disp}' ({bid}) came to the foreground; snapped back to ExamProctor"
+                                    )
                                     self._record_mac_switch_strike(
                                         "app_switch",
-                                        f"Window/tab switch blocked; snapped back to Chrome ({bid})",
+                                        _msg,
                                         process=bid,
+                                        app_name=_disp,
+                                        window_title=win_title[:180],
                                     )
                         time.sleep(0.025)
                         continue

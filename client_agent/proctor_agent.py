@@ -1382,7 +1382,7 @@ def restore_topmost_windows() -> None:
                 # Never touch or force-display hidden background/system windows
                 if not user32.IsWindowVisible(hwnd):
                     return True
-                ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
                 if ex & WS_EX_TOPMOST:
                     buf = ctypes.create_unicode_buffer(256)
                     user32.GetClassNameW(hwnd, buf, 256)
@@ -1732,6 +1732,28 @@ if IS_WINDOWS:
     user32.CreateWindowExW.restype = wintypes.HWND
     user32.DestroyWindow.argtypes = [wintypes.HWND]
     user32.DestroyWindow.restype = wintypes.BOOL
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetProcessWindowStation.argtypes = []
+    user32.GetProcessWindowStation.restype = wintypes.HANDLE
+    user32.OpenWindowStationW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenWindowStationW.restype = wintypes.HANDLE
+    user32.SetProcessWindowStation.argtypes = [wintypes.HANDLE]
+    user32.SetProcessWindowStation.restype = wintypes.BOOL
+    user32.CloseWindowStation.argtypes = [wintypes.HANDLE]
+    user32.CloseWindowStation.restype = wintypes.BOOL
+    user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+    user32.RegisterClassW.restype = wintypes.ATOM
+    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+    user32.UnregisterClassW.restype = wintypes.BOOL
+    user32.GetDisplayConfigBufferSizes.argtypes = [wintypes.UINT, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.UINT)]
+    user32.GetDisplayConfigBufferSizes.restype = ctypes.c_long
+    user32.QueryDisplayConfig.argtypes = [wintypes.UINT, ctypes.POINTER(wintypes.UINT), ctypes.c_void_p, ctypes.POINTER(wintypes.UINT), ctypes.c_void_p, ctypes.c_void_p]
+    user32.QueryDisplayConfig.restype = ctypes.c_long
+    user32.MessageBoxW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
+    user32.MessageBoxW.restype = ctypes.c_int
 
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -1739,6 +1761,8 @@ if IS_WINDOWS:
     kernel32.CloseHandle.restype = wintypes.BOOL
     kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
     kernel32.GetLogicalDrives.argtypes = []
     kernel32.GetLogicalDrives.restype = wintypes.DWORD
     kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
@@ -2798,31 +2822,148 @@ class Watchdog:
                 time.sleep(wait_s)
 
     @staticmethod
+    def _friendly_app_label(proc_name: str, win_title: str = "") -> str:
+        low = (proc_name or "").strip().lower()
+        aliases = {
+            "chrome.exe": "Google Chrome",
+            "msedge.exe": "Microsoft Edge",
+            "firefox.exe": "Mozilla Firefox",
+            "brave.exe": "Brave Browser",
+            "opera.exe": "Opera Browser",
+            "code.exe": "VS Code",
+            "cursor.exe": "Cursor IDE",
+            "windsurf.exe": "Windsurf IDE",
+            "discord.exe": "Discord",
+            "slack.exe": "Slack",
+            "teams.exe": "Microsoft Teams",
+            "ms-teams.exe": "Microsoft Teams",
+            "whatsapp.exe": "WhatsApp",
+            "telegram.exe": "Telegram",
+            "notepad.exe": "Notepad",
+            "notepad++.exe": "Notepad++",
+            "winword.exe": "Microsoft Word",
+            "excel.exe": "Microsoft Excel",
+            "powerpnt.exe": "Microsoft PowerPoint",
+            "cmd.exe": "Command Prompt",
+            "powershell.exe": "PowerShell",
+            "windowsterminal.exe": "Windows Terminal",
+        }
+        if low in aliases:
+            return aliases[low]
+        clean = low[:-4] if low.endswith(".exe") else low
+        if clean:
+            return clean.replace("_", " ").replace("-", " ").title()
+        return (win_title or "Unknown App").strip()[:60]
+
+    @staticmethod
     def get_windows_media_consent(device_kind: str = "webcam") -> str:
         """Read Windows HKCU ConsentStore Value ('granted', 'denied', or 'undetermined')."""
         if not IS_WINDOWS:
             return "granted"
-        subkey = "microphone" if "mic" in (device_kind or "").lower() else "webcam"
+        kind_low = (device_kind or "").strip().lower()
+        if "mic" in kind_low:
+            subkey = "microphone"
+        elif "blue" in kind_low or "radio" in kind_low:
+            subkey = "radios"
+        else:
+            subkey = "webcam"
         try:
             import winreg
-            path = f"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{subkey}"
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as key:
-                val, _ = winreg.QueryValueEx(key, "Value")
-                low = str(val or "").strip().lower()
-                if low == "allow":
-                    return "granted"
-                if low == "deny":
-                    return "denied"
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                path = f"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{subkey}"
+                try:
+                    with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
+                        val, _ = winreg.QueryValueEx(key, "Value")
+                        low = str(val or "").strip().lower()
+                        if low == "allow":
+                            return "granted"
+                        if low == "deny":
+                            return "denied"
+                except OSError:
+                    continue
         except Exception:
             pass
         return "undetermined"
 
     @staticmethod
+    def get_windows_bluetooth_status() -> str:
+        """Check Windows Bluetooth / Radios access state via ConsentStore and cached WinRT status."""
+        if not IS_WINDOWS:
+            return "granted"
+        st = Watchdog.get_windows_media_consent("radios")
+        if st == "denied":
+            return "denied"
+        if st == "granted":
+            return "granted"
+        return getattr(Watchdog, "_win_bt_access_cache", "undetermined")
+
+    @staticmethod
+    def request_windows_bluetooth_consent() -> str:
+        """Trigger Windows WinRT Radio.RequestAccessAsync() and probe Bluetooth radio presence."""
+        if not IS_WINDOWS:
+            return "granted"
+        st = Watchdog.get_windows_media_consent("radios")
+        if st in ("granted", "denied"):
+            return st
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return st
+        try:
+            ps_script = (
+                "$ErrorActionPreference='Stop';"
+                "Add-Type -AssemblyName System.Runtime.WindowsRuntime;"
+                "$null=[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime];"
+                "$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod})[0];"
+                "$op=[Windows.Devices.Radios.Radio]::RequestAccessAsync();"
+                "$t=$asTask.MakeGenericMethod([Windows.Devices.Radios.RadioAccessStatus]).Invoke($null,@($op));"
+                "$t.Wait(6000)|Out-Null;"
+                "$acc=[string]$t.Result;"
+                "$btCount=0;"
+                "try{"
+                "$gop=[Windows.Devices.Radios.Radio]::GetRadiosAsync();"
+                "$gt=$asTask.MakeGenericMethod([Windows.Foundation.Collections.IVectorView[Windows.Devices.Radios.Radio]]).Invoke($null,@($gop));"
+                "$gt.Wait(4000)|Out-Null;"
+                "$btCount=@($gt.Result|Where-Object{$_.Kind -eq [Windows.Devices.Radios.RadioKind]::Bluetooth}).Count;"
+                "}catch{$btCount=-1};"
+                "Write-Output ($acc+'|'+$btCount)"
+            )
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=8.5,
+                **_hidden_spawn_kwargs(),
+            )
+            out_up = (r.stdout or "").strip().upper()
+            if "ALLOWED" in out_up:
+                Watchdog._win_bt_access_cache = "granted"
+                return "granted"
+            if "DENIED" in out_up:
+                Watchdog._win_bt_access_cache = "denied"
+                return "denied"
+            if out_up.endswith("|0"):
+                Watchdog._win_bt_access_cache = "not_applicable"
+                return "not_applicable"
+        except Exception as exc:
+            try:
+                sys.stderr.write(f"[BT Consent Probe] {exc}\n")
+            except Exception:
+                pass
+        return Watchdog.get_windows_bluetooth_status()
+
+    @staticmethod
     def open_windows_privacy_settings(device_kind: str = "webcam") -> bool:
-        """Open the Windows Privacy Settings page for webcam or microphone."""
+        """Open the Windows Privacy Settings page for webcam, microphone, or Bluetooth/radios."""
         if not IS_WINDOWS:
             return False
-        uri = "ms-settings:privacy-microphone" if "mic" in (device_kind or "").lower() else "ms-settings:privacy-webcam"
+        kind_low = (device_kind or "").strip().lower()
+        if "mic" in kind_low:
+            uri = "ms-settings:privacy-microphone"
+        elif "blue" in kind_low or "radio" in kind_low:
+            uri = "ms-settings:privacy-radios"
+        else:
+            uri = "ms-settings:privacy-webcam"
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return True
         try:
             os.startfile(uri)
             return True
@@ -3591,14 +3732,29 @@ class Watchdog:
                 user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
                 if pid.value != me and pid.value != getattr(self, "_exam_pid", 0):
                     _async_kill(pid.value, name)
-                self.report("BLACKLISTED_PROCESS_KILLED", f"Closed unauthorized browser window / secondary profile: {title[:60]}", throttle_s=5, process=name)
+                self.report(
+                    "BLACKLISTED_PROCESS_KILLED",
+                    f"Closed unauthorized browser window '{self._friendly_app_label(name, title)}': {title[:60]}",
+                    throttle_s=5,
+                    process=name,
+                    app_name=self._friendly_app_label(name, title),
+                    window_title=title[:180],
+                )
                 self._focus_exam_window()
                 return
 
         # 5. Check blacklisted / prohibited background applications
         if is_blacklisted_process(name) and pid.value != me:
             _async_kill(pid.value, name)
-            self.report("BLACKLISTED_PROCESS_KILLED", f"Instantly terminated prohibited application '{name}' (PID {pid.value})", throttle_s=15, process=name)
+            _app_lbl = self._friendly_app_label(name, title)
+            self.report(
+                "BLACKLISTED_PROCESS_KILLED",
+                f"Instantly terminated prohibited application '{_app_lbl}' (PID {pid.value})",
+                throttle_s=15,
+                process=name,
+                app_name=_app_lbl,
+                window_title=title[:180],
+            )
             self._focus_exam_window()
             return
 
@@ -3614,22 +3770,37 @@ class Watchdog:
                 return
 
         # 7. Any other non-permitted foreground application (wildcard strict lockdown *)
+        _is_protected = (
+            not pid.value
+            or pid.value == me
+            or pid.value == getattr(self, "_exam_pid", 0)
+            or name in SYSTEM_PROTECTED_PROCESSES
+            or name == "explorer.exe"
+            or self._is_verified_system_exe(pid.value, name)
+        )
         try:
-            user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            if not _is_protected:
+                user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
             user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE immediately so intruder window vanishes sub-millisecond
         except Exception:
             pass
-        if (
-            pid.value
-            and pid.value != me
-            and pid.value != getattr(self, "_exam_pid", 0)
-            and name not in SYSTEM_PROTECTED_PROCESSES
-            and name != "explorer.exe"
-            and not self._is_verified_system_exe(pid.value, name)
-        ):
+        if not _is_protected:
             _async_kill(pid.value, name)
         self._focus_exam_window()
-        self.report("FOREGROUND_APP_CHANGED", f"'{name}' came to the foreground and was terminated ({title[:80]})", throttle_s=15, process=name)
+        _fg_app_lbl = self._friendly_app_label(name, title)
+        _fg_detail = (
+            f"{_fg_app_lbl} ({name}) came to the foreground: {title[:80]}"
+            if title
+            else f"{_fg_app_lbl} ({name}) came to the foreground and was terminated"
+        )
+        self.report(
+            "FOREGROUND_APP_CHANGED",
+            _fg_detail,
+            throttle_s=15,
+            process=name,
+            app_name=_fg_app_lbl,
+            window_title=title[:180],
+        )
 
     def _check_foreground(self) -> None:
         hwnd = user32.GetForegroundWindow()

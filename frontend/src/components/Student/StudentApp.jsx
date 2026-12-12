@@ -32,6 +32,7 @@ export default function StudentApp() {
   const [activeWarning, setActiveWarning] = useState(null);
   const [broadcastToast, setBroadcastToast] = useState(null);
   const [anomalyAlerts, setAnomalyAlerts] = useState([]);
+  const [anomalyHistory, setAnomalyHistory] = useState([]);
   const [proctorToasts, setProctorToasts] = useState([]);
   const [submission, setSubmission] = useState(null);
   const [agentOnline, setAgentOnline] = useState(false);
@@ -57,6 +58,50 @@ export default function StudentApp() {
     setProctorToasts((prev) => [...prev.slice(-3), { id, text: String(text), kind }]);
     setTimeout(() => setProctorToasts((prev) => prev.filter((x) => x.id !== id)), 4800);
   }, []);
+  const recordAnomalyHistory = useCallback((items) => {
+    const arr = Array.isArray(items) ? items : [items];
+    if (!arr.length) return;
+    setAnomalyHistory((prev) => {
+      const seen = new Set();
+      const merged = [];
+      const addItem = (raw) => {
+        if (!raw || typeof raw !== 'object') return;
+        const ev = String(raw.event_type || raw.anomaly_type || '').toUpperCase();
+        const reason = String(raw.reason || raw.label || '').trim();
+        const ts = String(raw.timestamp || '');
+        const key = raw.id ? `id:${raw.id}` : `sig:${ev}|${ts}|${reason.slice(0, 60)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        merged.push({
+          id: raw.id || `hist-${merged.length}-${ev}`,
+          event_type: ev,
+          label: raw.label || ev.replace(/_/g, ' '),
+          severity: String(raw.severity || 'MEDIUM').toUpperCase(),
+          points: Number(raw.points ?? raw.points_added ?? 0),
+          app_name: String(raw.app_name || '').trim(),
+          window_title: String(raw.window_title || '').trim(),
+          reason: reason || raw.label || ev,
+          timestamp: ts || new Date().toISOString(),
+        });
+      };
+      for (const it of arr) addItem(it);
+      for (const it of prev) addItem(it);
+      return merged.slice(0, 120);
+    });
+  }, []);
+
+  const refreshAnomalies = useCallback(async () => {
+    try {
+      const res = await studentApi.anomalies(100);
+      if (Array.isArray(res?.anomalies)) {
+        setAnomalyHistory(res.anomalies);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }, []);
+
   const pushAnomalyAlert = useCallback((payload = {}) => {
     const ev = String(payload.event_type || payload.eventType || '').toUpperCase();
     const ptsAdded = Number(payload.points_added ?? payload.pointsAdded ?? 0);
@@ -98,8 +143,19 @@ export default function StudentApp() {
       ...prev.slice(-2),
       { id, title, message, scoreText, severity: String(payload.severity || 'HIGH').toUpperCase() },
     ]);
+    recordAnomalyHistory({
+      id: payload.id || id,
+      event_type: ev || 'VIOLATION',
+      label: payload.label || title,
+      severity: String(payload.severity || 'HIGH').toUpperCase(),
+      points: ptsAdded,
+      app_name: payload.app_name || '',
+      window_title: payload.window_title || '',
+      reason: message,
+      timestamp: payload.timestamp || new Date().toISOString(),
+    });
     setTimeout(() => setAnomalyAlerts((prev) => prev.filter((x) => x.id !== id)), 9500);
-  }, []);
+  }, [recordAnomalyHistory]);
 
   useEffect(() => {
     let alive = true;
@@ -171,6 +227,25 @@ export default function StudentApp() {
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
+
+  const stateAnomalies = state?.anomalies;
+  const mergedAnomalyHistory = React.useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    const addOne = (raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const ev = String(raw.event_type || raw.anomaly_type || '').toUpperCase();
+      const reason = String(raw.reason || raw.label || '').trim();
+      const ts = String(raw.timestamp || '');
+      const key = raw.id ? `id:${raw.id}` : `sig:${ev}|${ts}|${reason.slice(0, 60)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(raw);
+    };
+    for (const item of anomalyHistory) addOne(item);
+    for (const item of (Array.isArray(stateAnomalies) ? stateAnomalies : [])) addOne(item);
+    return out.slice(0, 120);
+  }, [anomalyHistory, stateAnomalies]);
 
   // Unified browser + agent proctoring notice listener (bottom-left regular) & anomaly alert listener (top-right important)
   useEffect(() => {
@@ -449,16 +524,23 @@ export default function StudentApp() {
             lock_reason: msg.is_locked ? (msg.lock_reason || prev.lock_reason || '') : '',
           };
         });
+        const anomalyPayload = {
+          id: msg.id,
+          event_type: msg.anomaly_type || msg.event_type,
+          points_added: msg.points_added,
+          violation_points: msg.violation_points,
+          max_violations: msg.max_violations,
+          severity: msg.severity,
+          label: msg.label,
+          app_name: msg.app_name,
+          window_title: msg.window_title,
+          reason: msg.reason,
+          timestamp: msg.timestamp,
+        };
         if (Number(msg.points_added || 0) > 0 && !msg.is_locked) {
-          pushAnomalyAlert({
-            event_type: msg.anomaly_type || msg.event_type,
-            points_added: msg.points_added,
-            violation_points: msg.violation_points,
-            max_violations: msg.max_violations,
-            severity: msg.severity,
-            label: msg.label,
-            reason: msg.reason,
-          });
+          pushAnomalyAlert(anomalyPayload);
+        } else if ((msg.anomaly_type || msg.event_type) && String(msg.severity || '').toUpperCase() !== 'INFO') {
+          recordAnomalyHistory(anomalyPayload);
         }
         if (unlockedTransition) {
           voiceAnnouncer.resetLockAnnouncement();
@@ -657,7 +739,7 @@ export default function StudentApp() {
       case 'session_revoked': setRevoked(msg.message || 'Session closed.'); tokens.setStudent(null); break;
       default: break;
     }
-  }, [applyPatch, pushProctorToast, pushAnomalyAlert, announceExamCompleteOnce]);
+  }, [applyPatch, pushProctorToast, pushAnomalyAlert, recordAnomalyHistory, announceExamCompleteOnce]);
 
   // Realtime channel with automatic reconnect + 5s heartbeat keepalive
   const { connected } = useStudentSocket({
@@ -781,6 +863,7 @@ export default function StudentApp() {
     setActiveWarning(null);
     setBroadcastToast(null);
     setAnomalyAlerts([]);
+    setAnomalyHistory([]);
     setProctorToasts([]);
     setCloseAttempted(false);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1271,6 +1354,8 @@ export default function StudentApp() {
           agentOnline={agentOnline}
           messages={messages}
           setMessages={setMessages}
+          anomalyHistory={mergedAnomalyHistory}
+          onRefreshAnomalies={refreshAnomalies}
           onSubmitted={(res) => { setSubmission(res); applyPatch({ status: 'SUBMITTED' }); announceExamCompleteOnce(); }}
         />
       ) : (
@@ -1281,6 +1366,8 @@ export default function StudentApp() {
           agentOnline={agentOnline}
           messages={messages}
           setMessages={setMessages}
+          anomalyHistory={mergedAnomalyHistory}
+          onRefreshAnomalies={refreshAnomalies}
           onSubmitted={(res) => { setSubmission(res); applyPatch({ status: 'SUBMITTED' }); announceExamCompleteOnce(); }}
         />
       )}

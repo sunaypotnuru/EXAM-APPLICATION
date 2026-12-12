@@ -35,6 +35,7 @@ import posixpath
 import re
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -42,7 +43,7 @@ import time
 import uuid
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from config import (
     COMPILE_TIMEOUT_SECONDS,
@@ -749,29 +750,54 @@ def _open_rel_dir_fd(root: Path, parts: Sequence[str], create: bool = False) -> 
         raise
 
 
-def _read_regular_bytes_nofollow(path: Path, root: Optional[Path] = None) -> bytes:
+def _read_regular_bytes_nofollow(
+    path: Path, root: Optional[Path] = None, max_bytes: Optional[int] = 16 * 1024 * 1024
+) -> bytes:
     if path.is_symlink():
         raise OSError("Refusing to follow symlink")
     if IS_POSIX and hasattr(os, "O_NOFOLLOW"):
+        open_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
         if root is not None:
-            rel_parts = path.relative_to(root).parts
-            dfd = _open_rel_dir_fd(root, rel_parts[:-1], create=False)
             try:
-                fd = os.open(rel_parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
-            finally:
-                if dfd is not None:
+                rel_parts = path.relative_to(root).parts
+            except ValueError as exc:
+                raise OSError("Path outside workspace root") from exc
+            if not rel_parts:
+                raise OSError("Refusing to read workspace root directory")
+            if hasattr(os, "O_DIRECTORY"):
+                dfd = _open_rel_dir_fd(root, rel_parts[:-1], create=False)
+                if dfd is None:
+                    raise OSError("Directory descriptor traversal unavailable")
+                try:
+                    fd = os.open(rel_parts[-1], open_flags, dir_fd=dfd)
+                finally:
                     os.close(dfd)
+            else:
+                fd = os.open(str(path), open_flags)
         else:
-            fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+            fd = os.open(str(path), open_flags)
         try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("Refusing non-regular file")
+            if max_bytes is not None and st.st_size > max_bytes:
+                raise OSError(f"File size {st.st_size} exceeds limit {max_bytes}")
             with os.fdopen(fd, "rb") as f:
-                return f.read()
+                data = f.read(max_bytes + 1 if max_bytes is not None else -1)
+                if max_bytes is not None and len(data) > max_bytes:
+                    raise OSError(f"File exceeds limit {max_bytes} bytes")
+                return data
         except Exception:
             try:
                 os.close(fd)
             except OSError:
                 pass
             raise
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise OSError("Refusing non-regular or symlink file")
+    if max_bytes is not None and st.st_size > max_bytes:
+        raise OSError(f"File size {st.st_size} exceeds limit {max_bytes}")
     return path.read_bytes()
 
 
@@ -812,8 +838,12 @@ def _write_regular_bytes_nofollow(path: Path, data: bytes, root: Optional[Path] 
     path.write_bytes(data)
 
 
-def _read_regular_text_nofollow(path: Path) -> str:
-    return _read_regular_bytes_nofollow(path).decode("utf-8", errors="replace")
+def _read_regular_text_nofollow(
+    path: Path, root: Optional[Path] = None, max_bytes: Optional[int] = 16 * 1024 * 1024
+) -> str:
+    return _read_regular_bytes_nofollow(path, root=root, max_bytes=max_bytes).decode(
+        "utf-8", errors="replace"
+    )
 
 
 _workspace_locks = [threading.Lock() for _ in range(1024)]
@@ -1891,7 +1921,7 @@ def _c_family_linked_siblings(
 ) -> List[str]:
     """Return sibling source files without main() only when entry_rel includes local headers."""
     try:
-        raw_src = (wdir / entry_rel).read_text(encoding="utf-8", errors="ignore")
+        raw_src = _read_regular_text_nofollow(wdir / entry_rel, root=wdir, max_bytes=4 * 1024 * 1024)
     except OSError:
         return []
     # Strip comments only (keep quote contents)
@@ -1921,7 +1951,7 @@ def _c_family_linked_siblings(
         for s in _sources(wdir, exts)
         if s != entry_rel
         and s not in direct_src_includes
-        and not _has_main(wdir / s)
+        and not _has_main(wdir / s, root=wdir)
     ]
 
 
@@ -1945,8 +1975,11 @@ def _sources(wdir: Path, exts: List[str]) -> List[str]:
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
             if os.path.splitext(f)[1] in exts:
+                p = Path(root) / f
+                if p.is_symlink() or not _contained(wdir, p):
+                    continue
                 out.append(
-                    os.path.relpath(os.path.join(root, f), wdir).replace("\\", "/")
+                    os.path.relpath(p, wdir).replace("\\", "/")
                 )
     return sorted(out)
 
@@ -2060,7 +2093,7 @@ def build_plan(
                 entry,
             ]
         ]
-        src = _read_regular_text_nofollow(Path(entry))
+        src = _read_regular_text_nofollow(Path(entry), root=wdir, max_bytes=4 * 1024 * 1024)
         main_cls = _detect_java_main_class(src, stem)
         java_bin = _sibling_binary(spec["bin"], "java") or "java"
         plan.clean_dirs = [out_dir]
@@ -2159,10 +2192,10 @@ def build_plan(
     return plan
 
 
-def _has_main(path: Path) -> bool:
+def _has_main(path: Path, root: Optional[Path] = None) -> bool:
     try:
         src = _strip_comments_and_strings(
-            path.read_text(encoding="utf-8", errors="ignore")
+            _read_regular_text_nofollow(path, root=root, max_bytes=4 * 1024 * 1024)
         )
         return bool(
             re.search(
@@ -2192,9 +2225,13 @@ def _compute_build_signature(wdir: Path, compile_cmds: List[List[str]]) -> str:
         h.update(rel.encode("utf-8"))
         h.update(b"\x00")
         try:
-            h.update(p.read_bytes())
+            h.update(_read_regular_bytes_nofollow(p, root=wdir, max_bytes=8 * 1024 * 1024))
         except OSError:
-            pass
+            try:
+                st = os.lstat(p)
+                h.update(f"size:{st.st_size}:mtime:{int(st.st_mtime_ns)}".encode("utf-8"))
+            except OSError:
+                pass
         h.update(b"\x00")
     return h.hexdigest()
 

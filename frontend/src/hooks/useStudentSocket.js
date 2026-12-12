@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { tokens, wsUrl } from '../services/api';
+import { isExamFullscreen } from '../utils/kioskFullscreen';
 
 /**
  * High-resilience student WebSocket hook.
@@ -46,7 +47,7 @@ export default function useStudentSocket({ enabled = true, onMessage }) {
                 type: 'hb',
                 visible: !document.hidden,
                 focus: document.hasFocus(),
-                fs: !!(document.fullscreenElement || document.webkitFullscreenElement),
+                fs: isExamFullscreen(),
               }));
             } catch {
               /* ignore */

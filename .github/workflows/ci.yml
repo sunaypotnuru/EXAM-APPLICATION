@@ -178,7 +178,7 @@ jobs:
       - name: Install backend requirements
         run: |
           pip install -r backend/requirements.txt
-          pip install pytest-xdist pytest-cov httpx
+          pip install pytest-xdist pytest-cov httpx pyyaml
 
       - name: Install platform-specific desktop test tooling (Windows)
         if: runner.os == 'Windows'

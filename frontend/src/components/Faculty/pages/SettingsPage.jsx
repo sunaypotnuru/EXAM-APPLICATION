@@ -111,7 +111,7 @@ function Profile({ user, setUser, onLogout }) {
   };
 
   const parsed = parseNamePrefix(user?.full_name || '');
-  const [prefix, setPrefix] = useState(user?.title_prefix ?? parsed.prefix);
+  const [prefix, setPrefix] = useState(parsed.prefix);
   const [form, setForm] = useState({
     full_name: parsed.clean,
     designation: user?.designation || 'Assistant Professor',
@@ -131,7 +131,7 @@ function Profile({ user, setUser, onLogout }) {
   const handleToggleEdit = () => {
     if (!editing) {
       const latestParsed = parseNamePrefix(user?.full_name || '');
-      setPrefix(user?.title_prefix ?? latestParsed.prefix);
+      setPrefix(latestParsed.prefix);
       setForm({
         full_name: latestParsed.clean,
         designation: user?.designation || 'Assistant Professor',
@@ -184,7 +184,7 @@ function Profile({ user, setUser, onLogout }) {
     setBusy(true);
     const trimmed = form.full_name.trim();
     const combinedName = prefix ? (trimmed.toLowerCase().startsWith(prefix.toLowerCase() + ' ') ? trimmed : `${prefix} ${trimmed}`) : trimmed;
-    const payload = { full_name: combinedName, title_prefix: prefix };
+    const payload = { full_name: combinedName };
     if (isSuperAdmin) {
       payload.designation = form.designation;
       payload.department = form.department;
@@ -198,7 +198,6 @@ function Profile({ user, setUser, onLogout }) {
           ...prev,
           ...(res?.user || {}),
           full_name: combinedName,
-          title_prefix: prefix,
           ...(isSuperAdmin ? { designation: form.designation, department: form.department } : {}),
         } : prev));
       }
@@ -598,6 +597,7 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
   const [designation, setDesignation] = useState(targetUser.designation || 'Assistant Professor');
   const [department, setDepartment] = useState(targetUser.department || 'Computer Science & AI');
   const [role, setRole] = useState(targetUser.role || 'FACULTY');
+  const [canPublishTranscripts, setCanPublishTranscripts] = useState(!!targetUser.can_publish_transcripts);
   const [isActive, setIsActive] = useState(targetUser.is_active !== false);
 
   useEffect(() => {
@@ -625,6 +625,11 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
         designation: designation.trim() || 'Assistant Professor',
         department: department.trim() || 'Computer Science & AI',
         role,
+        can_publish_transcripts: ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(role)
+          ? true
+          : role === 'FACULTY'
+            ? !!canPublishTranscripts
+            : false,
         is_active: isActive,
       };
       await facultyApi.updateUser(targetUser.email, payload);
@@ -748,11 +753,26 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
               onChange={(e) => setRole(e.target.value)}
               style={isSelf ? { background: '#f8fafc', cursor: 'not-allowed' } : {}}
             >
-              <option value="FACULTY">Faculty — full exam management & grading</option>
+              <option value="FACULTY">Faculty — manage own exams, marks only by default</option>
+              <option value="DEAN">Dean — oversight + publish marks & transcripts</option>
+              <option value="EXAM_DEPT">Exam Dept — oversight + publish marks & transcripts</option>
               <option value="INVIGILATOR">Invigilator — monitor, lock, viva pause, message</option>
               <option value="SUPER_ADMIN">Super admin — full access & account management</option>
             </select>
           </Field>
+
+          {role === 'FACULTY' && (
+            <Field label="Transcript Release Permission" hint="By default Faculty can only publish summary marks. Enable to allow full transcript publication.">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '.86rem' }}>
+                <input
+                  type="checkbox"
+                  checked={canPublishTranscripts}
+                  onChange={(e) => setCanPublishTranscripts(e.target.checked)}
+                />
+                <span>Allow this Faculty account to publish student transcripts</span>
+              </label>
+            </Field>
+          )}
 
           {/* Status */}
           <Field label="Account Status">
@@ -935,18 +955,28 @@ function Access({ user, setUser }) {
     role: 'FACULTY',
     designation: 'Assistant Professor',
     department: 'Computer Science & AI',
+    can_publish_transcripts: false,
   });
   const admin = user?.role === 'SUPER_ADMIN';
 
-  const roleBadge = (role) => {
+  const roleBadge = (role, canTr = false) => {
     switch (role) {
       case 'SUPER_ADMIN':
         return <span className="f-tag" style={{ background: '#ede9fe', color: '#6d28d9', borderColor: '#ddd6fe', fontWeight: 700 }}>SUPER ADMIN</span>;
+      case 'DEAN':
+        return <span className="f-tag" style={{ background: '#ecfeff', color: '#0e7490', borderColor: '#a5f3fc', fontWeight: 700 }}>DEAN</span>;
+      case 'EXAM_DEPT':
+        return <span className="f-tag" style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontWeight: 700 }}>EXAM DEPT</span>;
       case 'INVIGILATOR':
         return <span className="f-tag" style={{ background: '#fef3c7', color: '#92400e', borderColor: '#fde68a', fontWeight: 700 }}>INVIGILATOR</span>;
       case 'FACULTY':
       default:
-        return <span className="f-tag" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }}>FACULTY</span>;
+        return (
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+            <span className="f-tag" style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700 }}>FACULTY</span>
+            {canTr && <span className="f-tag" style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontWeight: 600 }}>+ Transcripts</span>}
+          </span>
+        );
     }
   };
 
@@ -960,7 +990,7 @@ function Access({ user, setUser }) {
       setData(await facultyApi.addUser({
         ...f,
         full_name: formattedName,
-        title_prefix: prefix,
+        can_publish_transcripts: ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(f.role) ? true : (f.role === 'FACULTY' ? !!f.can_publish_transcripts : false),
       }));
       toast(`Access granted to ${formattedName}`, 'success');
       setF({ ...f, email: '', full_name: '', password: '' });
@@ -1040,7 +1070,7 @@ function Access({ user, setUser }) {
                     </div>
                   </td>
                   <td>{u.email}</td>
-                  <td>{roleBadge(u.role)}</td>
+                  <td>{roleBadge(u.role, !!u.can_publish_transcripts)}</td>
                   <td><span style={{ fontSize: '.82rem' }}>{u.designation || 'Faculty'} · {u.department || 'General'}</span></td>
                   <td>{u.is_active ? <span className="badge badge-launched">active</span> : <span className="badge badge-locked">disabled</span>}</td>
                   <td className="nowrap">
@@ -1104,11 +1134,25 @@ function Access({ user, setUser }) {
           </Field>
           <Field label="Role">
             <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
-              <option value="FACULTY">Faculty — full exam management</option>
+              <option value="FACULTY">Faculty — own exams & marks only</option>
+              <option value="DEAN">Dean — oversight & transcript release</option>
+              <option value="EXAM_DEPT">Exam Dept — oversight & transcript release</option>
               <option value="INVIGILATOR">Invigilator — monitor, lock, pause, message</option>
               <option value="SUPER_ADMIN">Super admin — also manages accounts</option>
             </select>
           </Field>
+          {f.role === 'FACULTY' && (
+            <Field label="Transcript Permission">
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '.84rem' }}>
+                <input
+                  type="checkbox"
+                  checked={!!f.can_publish_transcripts}
+                  onChange={(e) => setF({ ...f, can_publish_transcripts: e.target.checked })}
+                />
+                <span>Allow publishing student transcripts</span>
+              </label>
+            </Field>
+          )}
           <Field label="Temporary password" hint="Min 8 characters; ask them to change it on first login.">
             <input required minLength={8} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
           </Field>

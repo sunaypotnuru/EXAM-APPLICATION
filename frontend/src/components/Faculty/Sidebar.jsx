@@ -62,7 +62,9 @@ export default function Sidebar({ page, go, user, connected, onLogout, mobileOpe
         ['anomalies', Radar, 'Live Anomalies'],
         ['students', Users, 'Student Directory'],
       ]
-    : NAV;
+    : user?.role === 'SUPER_ADMIN'
+    ? NAV
+    : NAV.filter(([k]) => k !== 'audit');
 
   const critical = page === 'anomalies'
     ? 0
@@ -82,7 +84,7 @@ export default function Sidebar({ page, go, user, connected, onLogout, mobileOpe
         <ExamLogo size={38} showText={false} isLight={false} />
         <div>
           <b>{branding?.portal_title || "Online Examination System"}</b>
-          <span>{branding?.institution_name ? `${branding.institution_name} • ` : ''}{user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : 'Faculty Command Center'}</span>
+          <span>{branding?.institution_name ? `${branding.institution_name} • ` : ''}{user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : user?.role === 'DEAN' ? 'Dean Office' : user?.role === 'EXAM_DEPT' ? 'Exam Department' : 'Faculty Command Center'}</span>
         </div>
       </div>
       <nav className="f-nav">

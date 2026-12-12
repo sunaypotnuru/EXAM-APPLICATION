@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS public.faculty_users (
     full_name        TEXT NOT NULL,
     designation      TEXT NOT NULL DEFAULT 'Assistant Professor',
     department       TEXT NOT NULL DEFAULT 'Computer Science & AI',
-    role             TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'FACULTY', 'INVIGILATOR')),
+    role             TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
+    can_publish_transcripts BOOLEAN NOT NULL DEFAULT FALSE,
+    profile_pic_b64  TEXT NOT NULL DEFAULT '',
     is_active        BOOLEAN NOT NULL DEFAULT TRUE,
     token_version    INTEGER NOT NULL DEFAULT 1,
     created_by       TEXT,
@@ -110,9 +112,13 @@ CREATE TABLE IF NOT EXISTS public.exam_slots (
     negative_marking   BOOLEAN NOT NULL DEFAULT FALSE,
     negative_factor    NUMERIC NOT NULL DEFAULT 0.25,
     status             TEXT NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'LAUNCHED', 'COMPLETED')),
+    marks_published    BOOLEAN NOT NULL DEFAULT FALSE,
+    marks_published_at TIMESTAMPTZ,
+    marks_published_by TEXT NOT NULL DEFAULT '',
     results_published  BOOLEAN NOT NULL DEFAULT FALSE,
     results_published_at TIMESTAMPTZ,
     results_published_by TEXT NOT NULL DEFAULT '',
+    results_publish_mode TEXT NOT NULL DEFAULT 'NONE',
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     launched_at        TIMESTAMPTZ,
     completed_at       TIMESTAMPTZ,
@@ -177,6 +183,9 @@ CREATE TABLE IF NOT EXISTS public.candidates (
     latest_snapshot_b64 TEXT NOT NULL DEFAULT '',
     first_snapshot_at   TIMESTAMPTZ,
     latest_snapshot_at  TIMESTAMPTZ,
+    transcript_published BOOLEAN NOT NULL DEFAULT FALSE,
+    transcript_published_at TIMESTAMPTZ,
+    transcript_published_by TEXT NOT NULL DEFAULT '',
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT uq_candidate_slot_roll UNIQUE (slot_id, roll_number)
@@ -332,8 +341,10 @@ ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS password_changed_at TI
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS profile_pic_b64 TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS can_publish_transcripts BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS profile_pic_b64 TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.faculty_users DROP CONSTRAINT IF EXISTS faculty_users_role_check;
-ALTER TABLE public.faculty_users ADD CONSTRAINT faculty_users_role_check CHECK (role IN ('SUPER_ADMIN', 'FACULTY', 'INVIGILATOR'));
+ALTER TABLE public.faculty_users ADD CONSTRAINT faculty_users_role_check CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR'));
 
 -- 2. Academic Registry
 ALTER TABLE public.academic_subjects ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT 'Computer Science & AI';
@@ -369,9 +380,13 @@ ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS auto_lock BOOLEAN NOT NUL
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS max_violations INTEGER NOT NULL DEFAULT 10 CHECK (max_violations BETWEEN 1 AND 1000);
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS enable_camera_proctoring BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS audio_proctoring BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS marks_published BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS marks_published_at TIMESTAMPTZ;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS marks_published_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published_at TIMESTAMPTZ;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_published_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS results_publish_mode TEXT NOT NULL DEFAULT 'NONE';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.exam_slots DROP CONSTRAINT IF EXISTS exam_slots_exam_type_check;
 ALTER TABLE public.exam_slots ADD CONSTRAINT exam_slots_exam_type_check CHECK (exam_type IN ('LAB', 'MCQ'));
@@ -402,6 +417,9 @@ ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS first_snapshot_b64 TEXT N
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS latest_snapshot_b64 TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS first_snapshot_at TIMESTAMPTZ;
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS latest_snapshot_at TIMESTAMPTZ;
+ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published_at TIMESTAMPTZ;
+ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 -- 5b. Code Drafts
@@ -459,6 +477,7 @@ SELECT c.id, c.slot_id, c.roll_number, c.full_name, c.password_plain, c.assigned
        (c.first_snapshot_b64 <> '')  AS has_first_snapshot,
        (c.latest_snapshot_b64 <> '') AS has_latest_snapshot,
        c.first_snapshot_at, c.latest_snapshot_at,
+       c.transcript_published, c.transcript_published_at, c.transcript_published_by,
        c.created_at, c.updated_at,
        COALESCE(d.files, 0)        AS total_draft_files,
        COALESCE(d.chars, 0)        AS total_draft_chars,

@@ -773,6 +773,7 @@ def _resolve_faculty(token: Optional[str]) -> Dict[str, Any]:
         "role": user["role"],
         "department": user.get("department", ""),
         "designation": user.get("designation") or "Assistant Professor",
+        "can_publish_transcripts": bool(user.get("can_publish_transcripts", False)),
         "profile_pic_b64": user.get("profile_pic_b64") or "",
     }
 
@@ -797,7 +798,7 @@ def faculty_auth(request: Request) -> Dict[str, Any]:
 
 
 def faculty_editor(user: Dict[str, Any] = Depends(faculty_auth)) -> Dict[str, Any]:
-    if user.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+    if user.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
         raise HTTPException(
             403, "Invigilators can monitor but not modify exam configuration."
         )
@@ -840,6 +841,16 @@ def _assert_slot_access(
         str(x).strip().lower() for x in (slot.get("assigned_invigilators") or [])
     ]
 
+    if role in ("DEAN", "EXAM_DEPT"):
+        created_by = str(slot.get("created_by") or "").strip().lower()
+        faculty_email = str(slot.get("faculty_email") or "").strip().lower()
+        if not require_owner or email in (created_by, faculty_email):
+            return
+        raise HTTPException(
+            403,
+            "Only the slot owner or Super Admin can alter exam configuration.",
+        )
+
     # INVIGILATOR: Must be in assigned_invigilators list
     if role == "INVIGILATOR":
         if require_owner:
@@ -853,7 +864,7 @@ def _assert_slot_access(
         return
 
     # FACULTY: Must be the creator/faculty_email, or assigned invigilator for non-owner access
-    if role == "FACULTY" or role == "FACULTY_EDITOR":
+    if role == "FACULTY":
         created_by = str(slot.get("created_by") or "").strip().lower()
         faculty_email = str(slot.get("faculty_email") or "").strip().lower()
 
@@ -1091,6 +1102,11 @@ class MarksReq(BaseModel):
 
 
 class PublishResultsReq(BaseModel):
+    published: Optional[bool] = True
+    mode: Optional[str] = None
+
+
+class PublishTranscriptReq(BaseModel):
     published: bool = True
 
 
@@ -1127,7 +1143,7 @@ class FacultyUserIn(BaseModel):
     role: str = "FACULTY"
     designation: Optional[str] = "Assistant Professor"
     department: str = "Computer Science & AI"
-    title_prefix: Optional[str] = None
+    can_publish_transcripts: Optional[bool] = False
 
 
 class FacultyUserUpdate(BaseModel):
@@ -1135,7 +1151,7 @@ class FacultyUserUpdate(BaseModel):
     role: Optional[str] = None
     designation: Optional[str] = None
     department: Optional[str] = None
-    title_prefix: Optional[str] = None
+    can_publish_transcripts: Optional[bool] = None
     is_active: Optional[bool] = None
 
 
@@ -1559,6 +1575,22 @@ def student_state(ctx: StudentCtx = Depends(student_auth)):
         or ctx.cand
     )
     return _student_payload(fresh_slot, fresh_cand)
+
+
+@app.get("/api/student/anomalies")
+def student_anomalies(limit: int = 100, ctx: StudentCtx = Depends(student_auth)):
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=True) or ctx.slot
+    fresh_cand = (
+        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
+        or ctx.cand
+    )
+    return {
+        "violation_points": int(fresh_cand.get("violation_points") or 0),
+        "max_violations": int(fresh_slot.get("max_violations") or 10),
+        "anomalies": service.get_student_anomalies(
+            fresh_slot["id"], fresh_cand["roll_number"], limit=limit
+        ),
+    }
 
 
 @app.post("/api/student/start")
@@ -3687,7 +3719,10 @@ def faculty_get_snapshot(
             return Response(
                 content=svg_placeholder,
                 media_type="image/svg+xml",
-                headers={"Cache-Control": "private, max-age=5"},
+                headers={
+                    "Cache-Control": "private, max-age=5",
+                    "X-Snapshot-Placeholder": "1",
+                },
             )
 
         import hashlib
@@ -4301,6 +4336,7 @@ def faculty_login(req: FacultyLogin, request: Request):
             "role": user["role"],
             "department": user.get("department", ""),
             "designation": user.get("designation") or "Assistant Professor",
+            "can_publish_transcripts": bool(user.get("can_publish_transcripts", False)),
             "profile_pic_b64": _get_faculty_avatar(
                 email, user.get("profile_pic_b64") or ""
             ),
@@ -4717,9 +4753,9 @@ def get_slot(slot_id: str, user=Depends(faculty_auth)):
 
 
 @app.post("/api/faculty/slots/{slot_id}/passwords/reveal")
-def reveal_passwords(slot_id: str, user=Depends(faculty_auth)):
+def reveal_passwords(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user)
+    _assert_slot_access(slot, user, require_owner=True)
     service.audit(
         user["email"],
         user["role"],
@@ -4742,7 +4778,7 @@ def reveal_passwords(slot_id: str, user=Depends(faculty_auth)):
 @app.put("/api/faculty/slots/{slot_id}")
 def update_slot(slot_id: str, req: SlotIn, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user)
+    _assert_slot_access(slot, user, require_owner=True)
     data = {
         k: v
         for k, v in req.model_dump(exclude_unset=True).items()
@@ -4756,7 +4792,7 @@ def update_slot(slot_id: str, req: SlotIn, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/launch")
 def launch_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user)
+    _assert_slot_access(slot, user, require_owner=True)
     service.launch_slot(slot_id, user)
     return _slot_detail(slot_id)
 
@@ -4777,7 +4813,7 @@ async def complete_slot(slot_id: str, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/reopen")
 def reopen_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user)
+    _assert_slot_access(slot, user, require_owner=True)
     service.reopen_slot(slot_id, user)
     return _slot_detail(slot_id)
 
@@ -4785,9 +4821,19 @@ def reopen_slot(slot_id: str, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/publish-results")
 def publish_slot_results(slot_id: str, req: PublishResultsReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
-    service.publish_slot_results(slot["id"], req.published, user)
+    _assert_slot_access(slot, user)
+    service.publish_slot_results(slot["id"], req.published, user, mode=req.mode)
     return _slot_detail(slot["id"])
+
+
+@app.post("/api/faculty/slots/{slot_id}/candidates/{roll}/publish-transcript")
+def publish_cand_transcript(
+    slot_id: str, roll: str, req: PublishTranscriptReq, user=Depends(faculty_editor)
+):
+    slot = service.require_slot(slot_id)
+    _assert_slot_access(slot, user)
+    cand = service.publish_candidate_transcript(slot["id"], roll, req.published, user)
+    return {"candidate": _public_candidate(cand)}
 
 
 @app.post("/api/faculty/slots/{slot_id}/clone")
@@ -4813,7 +4859,9 @@ def slot_candidates(slot_id: str, sort: str = "roll", user=Depends(faculty_auth)
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
     cands = service.candidate_summaries(slot["id"], sort_by=sort)
-    if user.get("role") == "INVIGILATOR":
+    role_up = str(user.get("role") or "").upper()
+    can_see_passwords = role_up in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
+    if not can_see_passwords:
         for c in cands:
             c.pop("password_plain", None)
     return {"candidates": cands}
@@ -5475,7 +5523,9 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
             raw_map = {str(q.get("id")): q for q in raw_qs}
 
             paper = service.get_student_mcq_paper(slot, cand)
-            if str(user.get("role") or "").upper() != "INVIGILATOR":
+            role_up = str(user.get("role") or "").upper()
+            can_see_keys = role_up in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
+            if can_see_keys:
                 for q in paper.get("questions") or []:
                     raw_q = raw_map.get(str(q.get("id"))) or {}
                     q["correct_options"] = raw_q.get("correct_options") or []
@@ -5499,7 +5549,8 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
         )
     except Exception:
         cand_pub.setdefault("profile_pic_b64", "")
-    if user.get("role") == "INVIGILATOR":
+    role_up_cand = str(user.get("role") or "").upper()
+    if role_up_cand not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") and not service.is_slot_owner(slot, user):
         cand_pub.pop("password_plain", None)
     return {
         "candidate": cand_pub,
@@ -5722,7 +5773,8 @@ def slot_messages(slot_id: str, user=Depends(faculty_auth)):
 @app.get("/api/faculty/slots/{slot_id}/papers")
 def slot_papers(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    require_owner = str(user.get("role") or "").upper() not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT")
+    _assert_slot_access(slot, user, require_owner=require_owner)
     return {"question_sets": service.get_question_sets(slot["id"])}
 
 
@@ -5822,7 +5874,7 @@ def all_telemetry(
         raise HTTPException(
             403, "Invigilators do not have access to global system telemetry."
         )
-    if user.get("role") == "SUPER_ADMIN":
+    if user.get("role") in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_slots = pool.submit(service.list_slots, user)
@@ -7313,7 +7365,8 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
     email = req.email.strip().lower()
     if "@" not in email:
         raise HTTPException(400, "Valid email required.")
-    if req.role not in ("FACULTY", "INVIGILATOR", "SUPER_ADMIN"):
+    clean_role = str(req.role or "").strip().upper()
+    if clean_role not in ("FACULTY", "DEAN", "EXAM_DEPT", "INVIGILATOR", "SUPER_ADMIN"):
         raise HTTPException(400, "Invalid role.")
 
     # MEDIUM-002: Validate password strength
@@ -7321,19 +7374,25 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
     if not is_valid:
         raise HTTPException(400, error_msg)
 
-    if email == user["email"] and req.role != "SUPER_ADMIN":
+    if email == user["email"] and clean_role != "SUPER_ADMIN":
         raise HTTPException(400, "You cannot demote your own account.")
 
     existing = repo.select("faculty_users", {"email": email}, limit=1)
     now_ts = utcnow()
+    can_pub_tr = (
+        True
+        if clean_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT")
+        else bool(req.can_publish_transcripts) if clean_role == "FACULTY" else False
+    )
     # Hash password with validation disabled (already validated above)
     row = {
         "email": email,
         "password_hash": hash_password(req.password, validate_strength=False),
         "full_name": req.full_name.strip() or email,
-        "role": req.role,
+        "role": clean_role,
         "designation": (req.designation or "Assistant Professor").strip(),
         "department": req.department,
+        "can_publish_transcripts": can_pub_tr,
         "is_active": True,
         "token_version": (
             int(existing[0].get("token_version") or 0) + 1 if existing else 1
@@ -7342,14 +7401,22 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
         "created_at": existing[0]["created_at"] if existing else now_ts,
         "updated_at": now_ts,
     }
-    repo.upsert("faculty_users", row, "email")
+    try:
+        repo.upsert("faculty_users", row, "email")
+    except DatabaseError as db_exc:
+        if "23514" in str(db_exc) or "faculty_users_role_check" in str(db_exc):
+            raise HTTPException(
+                400,
+                "Supabase faculty_users role constraint is outdated. Run the ALTER TABLE migration in supabase_schema.sql first.",
+            )
+        raise
     _invalidate_faculty_cache(email)
     service.audit(
         user["email"],
         user["role"],
         "FACULTY_USER_SAVED",
         target=email,
-        details={"role": req.role},
+        details={"role": clean_role, "can_publish_transcripts": can_pub_tr},
     )
     hub.publish_faculty("faculty_users_changed", email=email)
     return faculty_users(user)
@@ -7378,9 +7445,23 @@ def update_faculty_user(email: str, req: FacultyUserUpdate, user=Depends(super_a
         upd["full_name"] = clean_name
 
     if req.role is not None:
-        if req.role not in ("SUPER_ADMIN", "FACULTY", "INVIGILATOR"):
+        clean_role_upd = str(req.role).strip().upper()
+        if clean_role_upd not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "FACULTY", "INVIGILATOR"):
             raise HTTPException(400, f"Invalid role: {req.role}")
-        upd["role"] = req.role
+        upd["role"] = clean_role_upd
+        if clean_role_upd in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+            upd["can_publish_transcripts"] = True
+        elif clean_role_upd == "INVIGILATOR":
+            upd["can_publish_transcripts"] = False
+
+    if req.can_publish_transcripts is not None:
+        effective_role = upd.get("role") or str(target_user.get("role") or "FACULTY").upper()
+        if effective_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+            upd["can_publish_transcripts"] = True
+        elif effective_role == "INVIGILATOR":
+            upd["can_publish_transcripts"] = False
+        else:
+            upd["can_publish_transcripts"] = bool(req.can_publish_transcripts)
 
     if req.designation is not None:
         clean_desig = req.designation.strip()
@@ -7402,7 +7483,15 @@ def update_faculty_user(email: str, req: FacultyUserUpdate, user=Depends(super_a
     ):
         upd["token_version"] = int(target_user.get("token_version") or 1) + 1
 
-    repo.update("faculty_users", upd, {"email": email})
+    try:
+        repo.update("faculty_users", upd, {"email": email})
+    except DatabaseError as db_exc:
+        if "23514" in str(db_exc) or "faculty_users_role_check" in str(db_exc):
+            raise HTTPException(
+                400,
+                "Supabase faculty_users role constraint is outdated. Run the ALTER TABLE migration in supabase_schema.sql first.",
+            )
+        raise
     _invalidate_faculty_cache(email)
 
     service.audit(
@@ -7584,7 +7673,7 @@ async def ws_faculty(websocket: WebSocket):
     user_email = str(user.get("email") or "").strip().lower()
 
     def _ws_slot_ok(slot_obj: Optional[Dict[str, Any]]) -> bool:
-        if user_role == "SUPER_ADMIN":
+        if user_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
             return True
         if not slot_obj:
             return False
@@ -7594,7 +7683,7 @@ async def ws_faculty(websocket: WebSocket):
         ]
         if user_role == "INVIGILATOR":
             return user_email in invigs
-        if user_role in ("FACULTY", "FACULTY_EDITOR"):
+        if user_role == "FACULTY":
             return (
                 user_email == str(slot_obj.get("created_by") or "").strip().lower()
                 or user_email == str(slot_obj.get("faculty_email") or "").strip().lower()

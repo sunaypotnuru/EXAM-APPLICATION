@@ -9,6 +9,7 @@ export const PERMISSION_LABELS = {
   screen_recording: 'Screen Recording (Overlay Title Guard)',
   camera: 'Camera Access',
   microphone: 'Microphone Access',
+  bluetooth: 'Bluetooth Access (Audio & Peripheral Guard)',
 };
 
 export async function probeMediaDevicesSummary() {
@@ -64,6 +65,7 @@ export async function checkDesktopPermissions({
     platform: typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent || '') ? 'macos' : 'windows',
     camera: 'undetermined',
     microphone: 'undetermined',
+    bluetooth: 'undetermined',
     accessibility: 'granted',
     input_monitoring: 'granted',
     screen_recording: 'granted',
@@ -83,7 +85,9 @@ export async function checkDesktopPermissions({
 
   const requiredKeys = [];
   if (snap.platform === 'macos' && requireAgent) {
-    requiredKeys.push('accessibility', 'input_monitoring');
+    requiredKeys.push('accessibility', 'input_monitoring', 'bluetooth');
+  } else if (snap.platform === 'windows' && requireAgent) {
+    requiredKeys.push('bluetooth');
   }
   if (needCamera && media.hasVideoInput) {
     requiredKeys.push('camera');
@@ -92,7 +96,7 @@ export async function checkDesktopPermissions({
     requiredKeys.push('microphone');
   }
 
-  const requiredMissing = requiredKeys.filter((k) => snap[k] !== 'granted');
+  const requiredMissing = requiredKeys.filter((k) => !['granted', 'not_applicable'].includes(snap[k]));
   return {
     ...snap,
     media,

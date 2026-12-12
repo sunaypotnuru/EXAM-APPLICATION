@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import {
-  BookOpen, CheckCircle, Clock, Database, FileCode, FilePlus, FileText, FlaskConical, Globe, Lock, Maximize2, MessageSquare,
+  AlertTriangle, BookOpen, CheckCircle, Clock, Database, FileCode, FilePlus, FileText, FlaskConical, Globe, Lock, Maximize2, MessageSquare,
   Pencil, Play, Save, ShieldAlert, ShieldCheck, Trash2, Wifi, WifiOff, X, Files, BarChart2, Image as ImageIcon,
   HelpCircle, Sparkles, Sun, Moon, ChevronUp, ChevronDown, Bookmark, RotateCcw, ChevronLeft, ChevronRight, Loader2,
   Folder, FolderPlus, FolderOpen, EyeOff, WrapText,
@@ -15,7 +15,8 @@ import ImageViewer from './ImageViewer';
 import PdfViewer from './PdfViewer';
 import ShortcutsModal from './ShortcutsModal';
 import ConfirmModal from './ConfirmModal';
-import { QuestionPanel, TestsPanel, DatabasePanel, MessagesPanel, PreviewPanel } from './SidePanels';
+import AnomalyListModal from './AnomalyListModal';
+import { TestsPanel, DatabasePanel, MessagesPanel, PreviewPanel } from './SidePanels';
 import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
 import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
@@ -138,7 +139,17 @@ function StudentIdeTimer({ timing, isPaused }) {
 }
 const BULK_INSERT_CHARS = 160;
 
-export default function StudentView({ state, setState, connected, agentOnline, messages, setMessages, onSubmitted }) {
+export default function StudentView({
+  state,
+  setState,
+  connected,
+  agentOnline,
+  messages,
+  setMessages,
+  anomalyHistory = [],
+  onRefreshAnomalies,
+  onSubmitted,
+}) {
   const { branding } = useBranding();
   const clippedHeight = useViewportHeightClip();
   const roll = state.roll_number;
@@ -153,6 +164,8 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   const [paper, setPaper] = useState(null);
   const [side, setSide] = useState('files');
   const [visualizerRefresh, setVisualizerRefresh] = useState(0);
+  const [showAnomaliesModal, setShowAnomaliesModal] = useState(false);
+  const [anomaliesLoading, setAnomaliesLoading] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(() => isExamFullscreen());
   const [assistant, setAssistant] = useState(null);
   const [preparingSubmit, setPreparingSubmit] = useState(false);
@@ -696,11 +709,11 @@ export default function StudentView({ state, setState, connected, agentOnline, m
   const openFile = (p) => { setActiveFile(p); setTabs((t) => (t.includes(p) ? t : [...t, p])); };
   const closeTab = (p, e) => {
     if (e && e.stopPropagation) e.stopPropagation();
-    setTabs((t) => {
-      const n = t.filter((x) => x !== p);
-      if (activeFile === p) setActiveFile(n[n.length - 1] || null);
-      return n;
-    });
+    const nextTabs = tabs.filter((x) => x !== p);
+    setTabs(nextTabs);
+    if (activeFile === p) {
+      setActiveFile(nextTabs[nextTabs.length - 1] || null);
+    }
   };
   const lastCodeTabRef = useRef(null);
   useEffect(() => {
@@ -1501,7 +1514,6 @@ export default function StudentView({ state, setState, connected, agentOnline, m
               isDark={theme === 'dark'}
             />
           )}
-          {side === 'question' && <QuestionPanel paper={paper} />}
           {side === 'tests' && <TestsPanel paper={paper} question={activeQ} onRunTests={runTests} disabled={!workable} />}
           {side === 'db' && <DatabasePanel dialect={state.slot?.sql_dialect} />}
           {side === 'visualizer' && (
@@ -1858,9 +1870,24 @@ export default function StudentView({ state, setState, connected, agentOnline, m
         </div>
 
         <div className="ide-status-center">
-          <span className={vp === 0 ? 'ok' : vp >= vmax * 0.6 ? 'bad' : 'warn'}>
-            <ShieldAlert size={13} /> Violations {vp}/{vmax}
-          </span>
+          <button
+            type="button"
+            className={`ide-status-btn ${vp === 0 ? 'ok' : vp >= vmax * 0.6 ? 'bad' : 'warn'}`}
+            onClick={() => {
+              setShowAnomaliesModal(true);
+              if (onRefreshAnomalies) {
+                setAnomaliesLoading(true);
+                Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
+              }
+            }}
+            title="Click to inspect recorded anomaly descriptions"
+            style={{
+              fontWeight: 600,
+              borderColor: vp === 0 ? 'rgba(16, 185, 129, 0.35)' : vp >= vmax * 0.6 ? 'rgba(239, 68, 68, 0.45)' : 'rgba(245, 158, 11, 0.45)',
+            }}
+          >
+            <AlertTriangle size={13} /> Violations {vp}/{vmax}
+          </button>
           <span title="Editor Font Size" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
             <button
               style={{ background: 'transparent', border: '1px solid var(--d-border, rgba(148,163,184,0.35))', color: 'inherit', borderRadius: '3px', padding: '0 5px', fontSize: '10px', cursor: 'pointer' }}
@@ -1928,6 +1955,16 @@ export default function StudentView({ state, setState, connected, agentOnline, m
           icon={confirmModal.icon}
           onConfirm={confirmModal.onConfirm}
           onClose={() => setConfirmModal(null)}
+        />
+      )}
+      {!state.is_locked && showAnomaliesModal && (
+        <AnomalyListModal
+          open={showAnomaliesModal}
+          onClose={() => setShowAnomaliesModal(false)}
+          anomalies={anomalyHistory}
+          violationPoints={vp}
+          maxViolations={vmax}
+          loading={anomaliesLoading}
         />
       )}
     </div>

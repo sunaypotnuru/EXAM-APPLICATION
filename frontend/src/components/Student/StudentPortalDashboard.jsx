@@ -288,7 +288,7 @@ export default function StudentPortalDashboard() {
             if (!prev) return null;
             const sid = prev.examination?.slot_id;
             const match = completed.find((x) => x.slot_id === sid);
-            if (!match || !match.results_published) return null;
+            if (!match || !(match.transcript_published || match.results_published)) return null;
             return prev;
           });
         })
@@ -746,9 +746,9 @@ export default function StudentPortalDashboard() {
         {item.submission && (
           <span className="stu-tag" style={{ color: '#059669', borderColor: '#a7f3d0', background: '#ecfdf5' }}>
             <CheckCircle size={11} /> Submitted
-            {item.results_published && item.submission.faculty_marks != null
+            {(item.marks_published || item.results_published) && item.submission.faculty_marks != null
               ? ` · ${item.submission.faculty_marks}`
-              : item.results_published && item.submission.score != null
+              : (item.marks_published || item.results_published) && item.submission.score != null
                 ? ` · ${item.submission.score}`
                 : ''}
           </span>
@@ -1103,7 +1103,8 @@ export default function StudentPortalDashboard() {
                     </thead>
                     <tbody>
                       {exams.completed.map((item) => {
-                        const isPub = !!item.results_published;
+                        const marksPub = !!(item.marks_published || item.results_published);
+                        const transcriptPub = !!(item.transcript_published || item.results_published);
                         const sub = item.submission;
                         const finalScore = sub?.faculty_marks != null ? sub.faculty_marks : sub?.score;
                         return (
@@ -1113,7 +1114,7 @@ export default function StudentPortalDashboard() {
                             <td><span className="stu-tag">{item.candidate_status}</span></td>
                             <td>{sub?.submitted_at ? fmtWhen(sub.submitted_at) : '—'}</td>
                             <td>
-                              {!isPub ? (
+                              {!marksPub ? (
                                 <span className="stu-portal-muted">Awaiting publication</span>
                               ) : finalScore != null ? (
                                 <b>{finalScore}{sub?.max_score ? ` / ${sub.max_score}` : ''}</b>
@@ -1121,9 +1122,9 @@ export default function StudentPortalDashboard() {
                                 'Evaluated'
                               )}
                             </td>
-                            <td>{isPub ? (sub?.faculty_remarks || '—') : '—'}</td>
+                            <td>{marksPub ? (sub?.faculty_remarks || '—') : '—'}</td>
                             <td>
-                              {isPub ? (
+                              {transcriptPub ? (
                                 <button
                                   type="button"
                                   className="stu-pbtn sm primary"
@@ -1143,6 +1144,8 @@ export default function StudentPortalDashboard() {
                                 >
                                   <FileText size={13} /> View Transcript
                                 </button>
+                              ) : marksPub ? (
+                                <span className="stu-portal-muted" style={{ fontSize: '.78rem' }}>Marks Only (Transcript Pending)</span>
                               ) : (
                                 <span className="stu-portal-muted" style={{ fontSize: '.8rem' }}>Not Published</span>
                               )}
@@ -1190,12 +1193,12 @@ export default function StudentPortalDashboard() {
                   </div>
                   <div style={{ display: 'grid', gap: 8 }}>
                     {(permState?.platform === 'macos'
-                      ? ['accessibility', 'input_monitoring', 'camera', 'microphone']
-                      : ['camera', 'microphone']
+                      ? ['accessibility', 'input_monitoring', 'camera', 'microphone', 'bluetooth']
+                      : ['camera', 'microphone', 'bluetooth']
                     ).map((pkey) => {
                       const status = permState?.[pkey] || 'undetermined';
-                      const noHw = (pkey === 'camera' && permState?.media && !permState.media.hasVideoInput) || (pkey === 'microphone' && permState?.media && !permState.media.hasAudioInput);
-                      const ok = status === 'granted' || noHw;
+                      const noHw = (pkey === 'camera' && permState?.media && !permState.media.hasVideoInput) || (pkey === 'microphone' && permState?.media && !permState.media.hasAudioInput) || (pkey === 'bluetooth' && status === 'not_applicable');
+                      const ok = status === 'granted' || status === 'not_applicable' || noHw;
                       return (
                         <div key={pkey} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(148,163,184,0.28)' }}>
                           <div>

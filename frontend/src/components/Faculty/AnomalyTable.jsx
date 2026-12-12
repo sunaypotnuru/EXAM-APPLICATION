@@ -64,7 +64,17 @@ export default function AnomalyTable({ rows, showSlot = false, onLock, onView, l
                   <td><Sev s={t.severity} /></td>
                   <td>{t.points > 0 ? <b className="warn">+{t.points}</b> : <span className="f-muted">0</span>}</td>
                   <td><span className="f-tag">{t.source}</span></td>
-                  {!compact && <td className="f-detail">{t.details?.detail}{t.client_ip ? <span className="f-sub"> · {t.client_ip}</span> : null}</td>}
+                  {!compact && (
+                    <td className="f-detail">
+                      {(t.details?.app_name || t.details?.process) && (
+                        <div style={{ fontWeight: 700, fontSize: '.78rem', color: '#b45309', marginBottom: 2 }}>
+                          Foreground App: {t.details.app_name || t.details.process}
+                          {t.details.window_title ? ` — ${t.details.window_title}` : ''}
+                        </div>
+                      )}
+                      {t.details?.detail}{t.client_ip ? <span className="f-sub"> · {t.client_ip}</span> : null}
+                    </td>
+                  )}
                   <td className="nowrap">
                     {onView && <button className="f-icon-btn" title="Open candidate" onClick={() => onView(t)}><Eye size={15} /></button>}
                     {onLock && <button className="f-icon-btn danger" title="Lock workstation" onClick={() => onLock(t)}><Lock size={15} /></button>}

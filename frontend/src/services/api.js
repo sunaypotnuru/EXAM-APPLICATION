@@ -414,6 +414,9 @@ async function _fetchBlob(kind, path, { signal, fallbackError = 'Download failed
     if (res.status === 401) window.dispatchEvent(new CustomEvent(`uai:${kind}-unauthorized`, { detail }));
     throw new ApiError(res.status, detail);
   }
+  if (path.includes('/snapshot') && res.headers.get('X-Snapshot-Placeholder') === '1') {
+    throw new ApiError(404, 'Snapshot not recorded yet');
+  }
   return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') || '' };
 }
 
@@ -539,6 +542,7 @@ export const studentApi = {
   messages: () => s('GET', '/student/messages'),
   sqlInfo: () => s('GET', '/student/sql-info'),
   sqlReset: () => s('POST', '/student/sql/reset'),
+  anomalies: (limit = 100) => s('GET', `/student/anomalies?limit=${enc(limit)}`),
   artifacts: () => s('GET', '/student/artifacts'),
   artifactUrl: (filePath) => `${API}/student/artifacts/${encodeURIComponent(filePath).replace(/%2F/g, '/')}?token=${enc(tokens.student() || '')}`,
   fetchArtifactBlobUrl: async (filePath, v = '', signal) => {
@@ -551,49 +555,7 @@ export const studentApi = {
     const { blob, disposition } = await _fetchBlob('student', cleanPath, { fallbackError: 'Artifact download failed' });
     return _triggerBlobDownload(blob, disposition, fallbackName || filePath.split('/').pop() || 'artifact');
   },
-  kioskUrl: (os = 'windows') => `${API}/student/kiosk-launcher?os=${enc(os)}&token=${enc(tokens.student() || '')}`,
-  kioskZipUrl: (os = 'windows') => `${API}/student/kiosk-zip?os=${enc(os)}&token=${enc(tokens.student() || '')}`,
   platforms: () => request(null, 'GET', '/public/platforms'),
-  downloadKioskFile: async (type = 'zip', os = 'windows') => {
-    const token = tokens.student();
-    const endpoint = type === 'zip' ? '/student/kiosk-zip' : '/student/kiosk-launcher';
-    const url = `${API}${endpoint}?os=${enc(os)}&token=${enc(token || '')}`;
-    const headers = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-
-    let res;
-    try {
-      res = await fetch(url, { headers });
-    } catch {
-      throw new ApiError(0, 'Network error — cannot download installer.');
-    }
-    if (!res.ok) {
-      let detail = `Download failed (${res.status})`;
-      try {
-        const text = await res.text();
-        const json = JSON.parse(text);
-        if (json.detail) detail = typeof json.detail === 'string' ? json.detail : JSON.stringify(json.detail);
-      } catch { /* ignore */ }
-      if (res.status === 401) window.dispatchEvent(new CustomEvent('uai:student-unauthorized', { detail }));
-      throw new ApiError(res.status, detail);
-    }
-
-    const blob = await res.blob();
-    const disposition = res.headers.get('Content-Disposition') || '';
-    let filename = type === 'zip' ? 'UAI_Exam_Kiosk.zip' : `UAI_Exam_Kiosk.${(PLATFORM_META[os] || PLATFORM_META.windows).ext}`;
-    const match = disposition.match(/filename="?([^";]+)"?/i);
-    if (match && match[1]) filename = match[1].trim();
-
-    const blobUrl = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => window.URL.revokeObjectURL(blobUrl), 15000);
-    return filename;
-  },
   uploadSnapshot: async (blob) => {
     const fd = new FormData();
     fd.append('file', blob, 'snapshot.jpg');
@@ -654,7 +616,8 @@ export const facultyApi = {
   launch: (id) => f('POST', `/faculty/slots/${enc(id)}/launch`),
   complete: (id) => f('POST', `/faculty/slots/${enc(id)}/complete`),
   reopen: (id) => f('POST', `/faculty/slots/${enc(id)}/reopen`),
-  publishResults: (id, published = true) => f('POST', `/faculty/slots/${enc(id)}/publish-results`, { published: !!published }),
+  publishResults: (id, published = true, mode = undefined) => f('POST', `/faculty/slots/${enc(id)}/publish-results`, mode ? { published: !!published, mode } : { published: !!published }),
+  publishCandidateTranscript: (id, roll, published = true) => f('POST', `/faculty/slots/${enc(id)}/candidates/${enc(roll)}/publish-transcript`, { published: !!published }),
   clone: (id, exam_lab_id) => f('POST', `/faculty/slots/${enc(id)}/clone`, { exam_lab_id }),
   deleteSlot: (id) => f('DELETE', `/faculty/slots/${enc(id)}`),
   removeSlot: (id) => f('DELETE', `/faculty/slots/${enc(id)}`),

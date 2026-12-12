@@ -10,6 +10,7 @@ import { useBranding } from '../../hooks/useBranding';
 import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
 import LockdownOverlay from './LockdownOverlay';
 import AssistantModal from './AssistantModal';
+import AnomalyListModal from './AnomalyListModal';
 import useProctoring from '../../hooks/useProctoring';
 import { isExamFullscreen, isNativeKioskFs } from '../../utils/kioskFullscreen';
 import { studentApi, syncDesktopChrome, draftStore } from '../../services/api';
@@ -35,11 +36,15 @@ export default function StudentMCQView({
   agentOnline,
   messages = [],
   setMessages,
+  anomalyHistory = [],
+  onRefreshAnomalies,
   onSubmitted,
 }) {
   const { branding } = useBranding();
   const clippedHeight = useViewportHeightClip();
   const [showMessages, setShowMessages] = useState(false);
+  const [showAnomaliesModal, setShowAnomaliesModal] = useState(false);
+  const [anomaliesLoading, setAnomaliesLoading] = useState(false);
   const [vivaResumeOpen, setVivaResumeOpen] = useState(false);
   const unreadMsgs = messages.filter((m) => m.fresh).length;
   useEffect(() => {
@@ -265,6 +270,7 @@ export default function StudentMCQView({
         ...prev,
         violation_points: res.violation_points !== undefined ? res.violation_points : prev.violation_points,
         total_violations: res.total_violations !== undefined ? res.total_violations : prev.total_violations,
+        max_violations: res.max_violations !== undefined ? res.max_violations : prev.max_violations,
         ...(res.is_locked ? {
           is_locked: true,
           lock_reason: res.lock_reason || prev.lock_reason || 'Automated lockdown: maximum proctoring violation threshold reached.',
@@ -664,19 +670,44 @@ export default function StudentMCQView({
           gap: 8,
           padding: '6px 14px',
           borderRadius: 20,
-          background: mcqColors.timerBg,
-          border: `1px solid ${mcqColors.timerBorder}`,
-          color: mcqColors.timerColor,
+          background: state.is_paused ? 'rgba(217, 119, 6, 0.14)' : mcqColors.timerBg,
+          border: `1px solid ${state.is_paused ? '#d97706' : mcqColors.timerBorder}`,
+          color: state.is_paused ? '#d97706' : mcqColors.timerColor,
           fontWeight: 700,
           fontSize: '1rem',
           letterSpacing: '0.04em',
           flexShrink: 0
         }}>
           <Clock size={16} />
-          <span ref={timerSpanRef}>{fmtTimer(computeMcqRemaining(state.timing, state.is_paused))}</span>
+          <span ref={timerSpanRef}>{state.is_paused ? 'PAUSED ' : ''}{fmtTimer(computeMcqRemaining(state.timing, state.is_paused))}</span>
         </div>
 
         <div className="mcq-header-right" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <button
+            type="button"
+            className="stu-btn stu-btn-ghost sm"
+            onClick={() => {
+              setShowAnomaliesModal(true);
+              if (onRefreshAnomalies) {
+                setAnomaliesLoading(true);
+                Promise.resolve(onRefreshAnomalies()).finally(() => setAnomaliesLoading(false));
+              }
+            }}
+            title="Click to inspect recorded anomaly descriptions"
+            style={{
+              fontSize: '.74rem',
+              padding: '4px 9px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              fontWeight: 600,
+              color: (state.violation_points ?? 0) === 0 ? '#10b981' : (state.violation_points ?? 0) >= (state.max_violations ?? state.slot?.max_violations ?? 10) * 0.6 ? '#ef4444' : '#f59e0b',
+              borderColor: (state.violation_points ?? 0) === 0 ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.45)',
+            }}
+          >
+            <AlertTriangle size={13} />
+            <span>Violations {state.violation_points ?? 0}/{state.max_violations ?? state.slot?.max_violations ?? 10}</span>
+          </button>
           <span
             title={connected ? 'Live exam connection active' : 'Connection lost — attempting reconnect'}
             style={{
@@ -1494,6 +1525,16 @@ export default function StudentMCQView({
             setVivaResumeOpen(false);
           }}
           onClose={() => setVivaResumeOpen(false)}
+        />
+      )}
+      {!state.is_locked && showAnomaliesModal && (
+        <AnomalyListModal
+          open={showAnomaliesModal}
+          onClose={() => setShowAnomaliesModal(false)}
+          anomalies={anomalyHistory}
+          violationPoints={state.violation_points ?? 0}
+          maxViolations={state.max_violations ?? state.slot?.max_violations ?? 10}
+          loading={anomaliesLoading}
         />
       )}
     </div>

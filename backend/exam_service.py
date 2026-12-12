@@ -861,7 +861,7 @@ class ExamService:
             r.pop("viva_password", None)
             r.pop("finish_password", None)
 
-            if not user or user_role == "SUPER_ADMIN":
+            if not user or user_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
                 out.append(r)
                 continue
 
@@ -1049,7 +1049,7 @@ class ExamService:
         """
         if not actor:
             return
-        role = actor.get("role")
+        role = str(actor.get("role") or "").strip().upper()
         if role in ("SUPER_ADMIN", "SERVER"):
             return
 
@@ -1058,6 +1058,16 @@ class ExamService:
             str(x).strip().lower()
             for x in (slot.get("assigned_invigilators") or [])
         ]
+
+        if role in ("DEAN", "EXAM_DEPT"):
+            created_by = str(slot.get("created_by") or "").strip().lower()
+            faculty_email = str(slot.get("faculty_email") or "").strip().lower()
+            if not require_owner or actor_email in (created_by, faculty_email):
+                return
+            raise ServiceError(
+                403,
+                f"Only the slot owner ({slot.get('created_by', 'faculty')}) or Super Admin can alter exam configuration.",
+            )
 
         if role == "FACULTY":
             created_by = str(slot.get("created_by") or "").strip().lower()
@@ -1090,7 +1100,7 @@ class ExamService:
     def create_slot(
         self, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot create exam slots.")
         lab_id = re.sub(
             r"[^A-Z0-9\-_]", "", str(data.get("exam_lab_id", "")).strip().upper()
@@ -1236,7 +1246,7 @@ class ExamService:
         actor: Dict[str, Any],
         entry_password: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot clone exam slots.")
         src = self.require_slot(slot_id)
         data = {
@@ -1307,7 +1317,7 @@ class ExamService:
     def update_slot(
         self, slot_id: str, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot modify exam configuration.")
         slot = self.require_slot(slot_id)
 
@@ -1444,7 +1454,7 @@ class ExamService:
         return updated_slot
 
     def launch_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot launch exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1493,7 +1503,7 @@ class ExamService:
         return self.require_slot(slot["id"])
 
     def complete_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot conclude exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1600,7 +1610,7 @@ class ExamService:
         }
 
     def reopen_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot reopen exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1613,13 +1623,29 @@ class ExamService:
                 {
                     "status": "LAUNCHED",
                     "completed_at": None,
+                    "marks_published": False,
+                    "marks_published_at": None,
+                    "marks_published_by": "",
                     "results_published": False,
                     "results_published_at": None,
                     "results_published_by": "",
+                    "results_publish_mode": "NONE",
                     "updated_at": utcnow(),
                 },
                 {"id": slot["id"]},
             )
+            try:
+                repo.update(
+                    "candidates",
+                    {
+                        "transcript_published": False,
+                        "transcript_published_at": None,
+                        "transcript_published_by": "",
+                    },
+                    {"slot_id": slot["id"]},
+                )
+            except Exception:
+                pass
             self._invalidate_slot(slot)
         self.audit(
             actor["email"],
@@ -1629,12 +1655,17 @@ class ExamService:
             slot["exam_lab_id"],
         )
         hub.publish_faculty(
-            "slot_changed", slot["id"], status="LAUNCHED", results_published=False
+            "slot_changed",
+            slot["id"],
+            status="LAUNCHED",
+            marks_published=False,
+            results_published=False,
+            results_publish_mode="NONE",
         )
         return self.require_slot(slot["id"])
 
     def delete_slot(self, slot_id: str, actor: Dict[str, Any]) -> None:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot delete slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -2020,7 +2051,7 @@ class ExamService:
     def update_question_set(
         self, slot_id: str, code: str, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot alter question papers.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -3022,7 +3053,7 @@ class ExamService:
                     "security_telemetry",
                     [("slot_id", "eq", clean_sid), ("severity", "neq", "INFO")],
                     order=[("timestamp", True)],
-                    limit=5000,
+                    limit=50000,
                     columns="roll_number,severity,event_type,timestamp,points",
                 )
                 for t in telemetry_batch:
@@ -4026,10 +4057,21 @@ class ExamService:
             "EVALUATED",
             "GRADED",
         )
-        results_published = bool(slot.get("results_published", False))
+        slot_results_published = bool(slot.get("results_published", False))
+        cand_transcript_published = bool(cand.get("transcript_published", False))
+        transcript_available = bool(slot_results_published or cand_transcript_published)
+        marks_available = bool(
+            slot.get("marks_published", False)
+            or slot_results_published
+            or cand_transcript_published
+        )
+        publish_mode = str(
+            slot.get("results_publish_mode")
+            or ("MARKS_AND_TRANSCRIPTS" if slot_results_published else ("MARKS_ONLY" if marks_available else "NONE"))
+        )
         sub_info = None
         if submission:
-            if results_published:
+            if marks_available:
                 sub_info = {
                     "submitted_at": submission.get("submitted_at"),
                     "submit_mode": submission.get("submit_mode"),
@@ -4039,7 +4081,8 @@ class ExamService:
                     "faculty_remarks": submission.get("faculty_remarks") or "",
                     "graded_at": submission.get("graded_at"),
                     "graded_by": submission.get("graded_by") or "",
-                    "transcript_available": True,
+                    "marks_available": True,
+                    "transcript_available": transcript_available,
                 }
             else:
                 sub_info = {
@@ -4051,6 +4094,7 @@ class ExamService:
                     "faculty_remarks": "",
                     "graded_at": None,
                     "graded_by": "",
+                    "marks_available": False,
                     "transcript_available": False,
                 }
         # Never expose entry_password, viva_password, finish_password, or question_sets
@@ -4068,8 +4112,13 @@ class ExamService:
             "duration_mins": int(slot.get("duration_mins") or 0),
             "extra_mins": int(cand.get("extra_mins") or 0),
             "status": slot.get("status") or "DRAFT",
-            "results_published": results_published,
-            "results_published_at": slot.get("results_published_at") if results_published else None,
+            "marks_published": marks_available,
+            "marks_published_at": slot.get("marks_published_at") if marks_available else None,
+            "results_published": transcript_available,
+            "slot_results_published": slot_results_published,
+            "transcript_published": transcript_available,
+            "results_publish_mode": publish_mode,
+            "results_published_at": (cand.get("transcript_published_at") or slot.get("results_published_at")) if transcript_available else None,
             "exam_type": slot.get("exam_type") or "LAB",
             "allowed_languages": list(slot.get("allowed_languages") or []),
             "require_agent": bool(slot.get("require_agent", True)),
@@ -4108,9 +4157,13 @@ class ExamService:
         cands = repo.select("candidates", {"roll_number": clean_roll})
         if not cands:
             return {"student": student_profile, "live": [], "upcoming": [], "completed": []}
-        slots_by_id = {
-            s["id"]: s for s in repo.select("exam_slots") if s.get("id")
-        }
+        slot_ids = list({str(c.get("slot_id") or "").strip() for c in cands if c.get("slot_id")})
+        slots_by_id: Dict[str, Dict[str, Any]] = {}
+        if slot_ids:
+            slot_where: Any = {"id": slot_ids[0]} if len(slot_ids) == 1 else [("id", "in", slot_ids)]
+            slots_by_id = {
+                s["id"]: s for s in repo.select("exam_slots", slot_where) if s.get("id")
+            }
         subs_by_slot = {
             sub["slot_id"]: sub
             for sub in repo.select("final_submissions", {"roll_number": clean_roll})
@@ -4173,47 +4226,285 @@ class ExamService:
             return "C"
         return "F"
 
+    @staticmethod
+    def is_slot_owner(slot: Dict[str, Any], actor: Optional[Dict[str, Any]]) -> bool:
+        if not actor:
+            return True
+        role = str(actor.get("role") or "").strip().upper()
+        if role in ("SUPER_ADMIN", "SERVER"):
+            return True
+        email = str(actor.get("email") or "").strip().lower()
+        return email in (
+            str(slot.get("created_by") or "").strip().lower(),
+            str(slot.get("faculty_email") or "").strip().lower(),
+        )
+
+    @staticmethod
+    def can_user_publish_transcripts(actor: Optional[Dict[str, Any]]) -> bool:
+        if not actor:
+            return True
+        role = str(actor.get("role") or "").strip().upper()
+        if role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "SERVER"):
+            return True
+        if role == "FACULTY":
+            return bool(actor.get("can_publish_transcripts", False))
+        return False
+
+    @classmethod
+    def can_user_publish_marks(cls, slot: Dict[str, Any], actor: Optional[Dict[str, Any]]) -> bool:
+        if not actor:
+            return True
+        role = str(actor.get("role") or "").strip().upper()
+        if role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "SERVER"):
+            return True
+        if role == "FACULTY":
+            return cls.is_slot_owner(slot, actor)
+        return False
+
     def publish_slot_results(
         self,
         slot_id: str,
-        published: bool,
-        actor: Dict[str, Any],
+        published: Optional[bool] = True,
+        actor: Optional[Dict[str, Any]] = None,
+        mode: Optional[str] = None,
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
             slot = self.require_slot(slot["id"])
-            self._assert_actor_slot_access(slot, actor, require_owner=True)
-            if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
-                raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
-            if published and str(slot.get("status") or "").upper() != "COMPLETED":
+            if not self.can_user_publish_marks(slot, actor):
+                role = str((actor or {}).get("role") or "").upper()
+                if role == "INVIGILATOR":
+                    raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
+                raise ServiceError(403, "Only the slot owner, Dean, Exam Dept, or Super Admin can publish marks.")
+
+            raw_mode = str(mode or "").strip().upper()
+            if raw_mode:
+                if raw_mode not in ("NONE", "MARKS_ONLY", "MARKS_AND_TRANSCRIPTS"):
+                    raise ServiceError(400, f"Invalid publish mode: {raw_mode}")
+                resolved_mode = raw_mode
+            else:
+                if published:
+                    resolved_mode = (
+                        "MARKS_AND_TRANSCRIPTS"
+                        if self.can_user_publish_transcripts(actor)
+                        else "MARKS_ONLY"
+                    )
+                else:
+                    resolved_mode = "NONE"
+
+            if resolved_mode == "MARKS_AND_TRANSCRIPTS" and not self.can_user_publish_transcripts(actor):
+                raise ServiceError(
+                    403,
+                    "Transcript publishing is restricted to Dean, Exam Dept, Super Admin, or Admin-authorized faculty. You may publish 'Marks Only'.",
+                )
+            if resolved_mode in ("NONE", "MARKS_ONLY") and not self.can_user_publish_transcripts(actor):
+                slot_has_tr = bool(slot.get("results_published"))
+                cand_has_tr = False
+                if not slot_has_tr:
+                    try:
+                        tr_rows = repo.select(
+                            "candidates",
+                            {"slot_id": slot["id"], "transcript_published": True},
+                            columns="roll_number",
+                            limit=1,
+                        )
+                        cand_has_tr = bool(tr_rows)
+                    except Exception:
+                        cand_has_tr = False
+                if slot_has_tr or cand_has_tr:
+                    raise ServiceError(
+                        403,
+                        "Published student transcripts can only be withdrawn or downgraded by Dean, Exam Dept, Super Admin, or Admin-authorized faculty.",
+                    )
+
+            if resolved_mode != "NONE" and str(slot.get("status") or "").upper() != "COMPLETED":
                 raise ServiceError(
                     400,
                     "Cannot publish marks or transcripts while the examination slot is still open or in draft. Conclude the exam first.",
                 )
+
             now_ts = utcnow()
             actor_email = (actor.get("email") or "") if actor else ""
-            patch = {
-                "results_published": bool(published),
-                "results_published_at": now_ts if published else None,
-                "results_published_by": actor_email if published else "",
-                "updated_at": now_ts,
-            }
+            if resolved_mode == "MARKS_AND_TRANSCRIPTS":
+                patch = {
+                    "marks_published": True,
+                    "marks_published_at": slot.get("marks_published_at") or now_ts,
+                    "marks_published_by": slot.get("marks_published_by") or actor_email,
+                    "results_published": True,
+                    "results_published_at": now_ts,
+                    "results_published_by": actor_email,
+                    "results_publish_mode": "MARKS_AND_TRANSCRIPTS",
+                    "updated_at": now_ts,
+                }
+                cand_patch = {
+                    "transcript_published": True,
+                    "transcript_published_at": now_ts,
+                    "transcript_published_by": actor_email,
+                    "updated_at": now_ts,
+                }
+            elif resolved_mode == "MARKS_ONLY":
+                patch = {
+                    "marks_published": True,
+                    "marks_published_at": now_ts,
+                    "marks_published_by": actor_email,
+                    "results_published": False,
+                    "results_published_at": None,
+                    "results_published_by": "",
+                    "results_publish_mode": "MARKS_ONLY",
+                    "updated_at": now_ts,
+                }
+                cand_patch = (
+                    {
+                        "transcript_published": False,
+                        "transcript_published_at": None,
+                        "transcript_published_by": "",
+                        "updated_at": now_ts,
+                    }
+                    if bool(slot.get("results_published"))
+                    else None
+                )
+            else:
+                patch = {
+                    "marks_published": False,
+                    "marks_published_at": None,
+                    "marks_published_by": "",
+                    "results_published": False,
+                    "results_published_at": None,
+                    "results_published_by": "",
+                    "results_publish_mode": "NONE",
+                    "updated_at": now_ts,
+                }
+                cand_patch = {
+                    "transcript_published": False,
+                    "transcript_published_at": None,
+                    "transcript_published_by": "",
+                    "updated_at": now_ts,
+                }
+
             updated_rows = repo.update("exam_slots", patch, {"id": slot["id"]})
+            if cand_patch:
+                try:
+                    repo.update("candidates", cand_patch, {"slot_id": slot["id"]})
+                except Exception as exc:
+                    logger.warning(f"Failed syncing candidate transcript_published for {slot['id']}: {exc}")
+            with self._cache_lock:
+                self._summary_cache.pop(str(slot["id"]).strip(), None)
             self._invalidate_slot(slot)
         self.audit(
             actor_email,
-            actor.get("role") or "FACULTY",
-            "RESULTS_PUBLISHED" if published else "RESULTS_UNPUBLISHED",
+            (actor or {}).get("role") or "FACULTY",
+            "RESULTS_PUBLISHED" if resolved_mode != "NONE" else "RESULTS_UNPUBLISHED",
             slot["id"],
             slot.get("exam_lab_id") or slot["id"],
-            {"results_published": bool(published), "published_at": now_ts if published else None},
+            {
+                "mode": resolved_mode,
+                "marks_published": patch["marks_published"],
+                "results_published": patch["results_published"],
+                "published_at": now_ts if resolved_mode != "NONE" else None,
+            },
         )
         hub.publish_faculty(
             "slot_changed",
             slot["id"],
-            results_published=bool(published),
+            marks_published=patch["marks_published"],
+            results_published=patch["results_published"],
+            results_publish_mode=resolved_mode,
         )
         return updated_rows[0] if updated_rows else {**slot, **patch}
+
+    def publish_candidate_transcript(
+        self,
+        slot_id: str,
+        roll: str,
+        published: bool,
+        actor: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        if not self.can_user_publish_transcripts(actor):
+            raise ServiceError(
+                403,
+                "Only Dean, Exam Dept, Super Admin, or Admin-authorized faculty can publish individual student transcripts.",
+            )
+        slot = self.require_slot(slot_id)
+        clean_roll = (roll or "").strip().upper()
+        with self.slot_lock_for(slot["id"]):
+            slot = self.require_slot(slot["id"])
+            if published and str(slot.get("status") or "").upper() != "COMPLETED":
+                raise ServiceError(
+                    400,
+                    "Cannot publish a student transcript while the examination slot is not completed.",
+                )
+            with self.lock_for(slot["id"], clean_roll):
+                cand = self.get_candidate(slot["id"], clean_roll, fresh=True)
+                if not cand:
+                    raise ServiceError(404, f"Candidate {clean_roll} not found in slot.")
+                now_ts = utcnow()
+                actor_email = (actor.get("email") or "") if actor else ""
+                updated = self._update_candidate(
+                    slot["id"],
+                    clean_roll,
+                    {
+                        "transcript_published": bool(published),
+                        "transcript_published_at": now_ts if published else None,
+                        "transcript_published_by": actor_email if published else "",
+                    },
+                )
+                # If slot previously had slot-wide transcripts ON and we revoke 1 student,
+                # preserve transcripts for all OTHER students while switching slot flag to selective/MARKS_ONLY.
+                if not published and bool(slot.get("results_published")):
+                    try:
+                        all_cands = repo.select(
+                            "candidates",
+                            {"slot_id": slot["id"]},
+                            columns="roll_number,transcript_published",
+                        )
+                        for other in all_cands:
+                            oroll = str(other.get("roll_number") or "").upper()
+                            if oroll and oroll != clean_roll and not other.get("transcript_published"):
+                                repo.update(
+                                    "candidates",
+                                    {
+                                        "transcript_published": True,
+                                        "transcript_published_at": slot.get("results_published_at") or now_ts,
+                                        "transcript_published_by": slot.get("results_published_by") or actor_email,
+                                        "updated_at": now_ts,
+                                    },
+                                    {"slot_id": slot["id"], "roll_number": oroll},
+                                )
+                        repo.update(
+                            "exam_slots",
+                            {
+                                "marks_published": True,
+                                "marks_published_at": slot.get("marks_published_at") or slot.get("results_published_at") or now_ts,
+                                "marks_published_by": slot.get("marks_published_by") or slot.get("results_published_by") or actor_email,
+                                "results_published": False,
+                                "results_published_at": None,
+                                "results_published_by": "",
+                                "results_publish_mode": "MARKS_ONLY",
+                                "updated_at": now_ts,
+                            },
+                            {"id": slot["id"]},
+                        )
+                        self._invalidate_slot(slot)
+                    except Exception as exc:
+                        logger.warning(f"Selective transcript revoke adjustment warning: {exc}")
+                with self._cache_lock:
+                    self._summary_cache.pop(str(slot["id"]).strip(), None)
+                    self._slots_overview_cache = None
+        self.audit(
+            actor_email,
+            (actor or {}).get("role") or "DEAN",
+            "CANDIDATE_TRANSCRIPT_PUBLISHED" if published else "CANDIDATE_TRANSCRIPT_UNPUBLISHED",
+            slot["id"],
+            clean_roll,
+            {"transcript_published": bool(published)},
+        )
+        hub.publish_faculty(
+            "candidate_changed",
+            slot["id"],
+            roll_number=clean_roll,
+            transcript_published=bool(published),
+        )
+        return updated
 
     def get_student_portal_transcript(
         self, roll_number: str, slot_id: str
@@ -4223,7 +4514,12 @@ class ExamService:
         cand = self.get_candidate(slot["id"], clean_roll, fresh=True) if slot else None
         if not slot or not cand:
             raise ServiceError(404, "Examination slot enrollment not found.")
-        if not bool(slot.get("results_published", False)):
+        if not (bool(slot.get("results_published", False)) or bool(cand.get("transcript_published", False))):
+            if bool(slot.get("marks_published", False)):
+                raise ServiceError(
+                    403,
+                    "Only summary marks have been published so far. Official detailed transcript release is pending approval from Dean / Exam Dept.",
+                )
             raise ServiceError(
                 403, "Marks and transcript have not been published by faculty yet."
             )
@@ -4450,8 +4746,8 @@ class ExamService:
                 "duration_mins": int(slot.get("duration_mins") or 0),
                 "scheduled_start": slot.get("scheduled_start"),
                 "completed_at": slot.get("completed_at"),
-                "results_published_at": slot.get("results_published_at"),
-                "results_published_by": slot.get("results_published_by") or "",
+                "results_published_at": cand.get("transcript_published_at") or slot.get("results_published_at"),
+                "results_published_by": cand.get("transcript_published_by") or slot.get("results_published_by") or "",
                 "question_title": str(qs.get("title") or "") if qs else "",
                 "question_description": str(qs.get("description") or "")[:1200] if qs else "",
             },
@@ -5276,7 +5572,47 @@ th{{background:#f1f5f9;}}
                 "negative_factor": float(slot.get("negative_factor", 0.25) or 0.25),
             },
             "mcq_responses": cand.get("mcq_responses") or {},
+            "anomalies": self.get_student_anomalies(slot["id"], cand["roll_number"], limit=100),
         }
+
+    def get_student_anomalies(
+        self, slot_id: str, roll_number: str, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        clean_roll = (roll_number or "").strip().upper()
+        rows = repo.select(
+            "security_telemetry",
+            [("slot_id", "eq", slot_id), ("roll_number", "eq", clean_roll)],
+            order=[("timestamp", True)],
+            limit=min(max(int(limit or 100), 1), 500),
+        )
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            sev = str(r.get("severity") or "INFO").upper()
+            pts = int(r.get("points") or 0)
+            if sev == "INFO" and pts <= 0:
+                continue
+            det = r.get("details") if isinstance(r.get("details"), dict) else {}
+            ev = str(r.get("event_type") or "")
+            lbl = str(det.get("label") or EVENT_RULES.get(ev, (sev, pts, ev.replace("_", " ").title()))[2] or ev)
+            app_name = str(det.get("app_name") or det.get("process") or "").strip()[:120]
+            win_title = str(det.get("window_title") or "").strip()[:180]
+            reason = str(det.get("detail") or det.get("reason") or lbl).strip()[:240]
+            out.append(
+                {
+                    "id": r.get("id") or "",
+                    "event_type": ev,
+                    "label": lbl,
+                    "severity": sev,
+                    "points": pts,
+                    "app_name": app_name,
+                    "window_title": win_title,
+                    "reason": reason,
+                    "timestamp": r.get("timestamp") or "",
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
 
     # ------------------------------------------------------------------ guards
     def _assert_can_work_row(self, slot, fresh: Dict[str, Any], action: str = "edit") -> None:
@@ -5812,8 +6148,26 @@ th{{background:#f1f5f9;}}
             for k, v in list(details.items())[:20]
         }
         details["label"] = label
+        _fg_app_raw = str(
+            details.get("app_name")
+            or details.get("process")
+            or ""
+        ).strip()
+        _fg_title_raw = str(details.get("window_title") or "").strip()
+        if _fg_app_raw:
+            details["app_name"] = _fg_app_raw[:120]
+        if _fg_title_raw:
+            details["window_title"] = _fg_title_raw[:200]
         roll = cand["roll_number"]
-        tkey = (slot["id"], roll, event_type)
+        if event_type in (
+            "FOREGROUND_APP_CHANGED",
+            "BLACKLISTED_WINDOW_DETECTED",
+            "BLACKLISTED_PROCESS_DETECTED",
+        ):
+            _fg_key_sig = f"{_fg_app_raw}|{_fg_title_raw}".strip().lower()[:60]
+            tkey = (slot["id"], roll, event_type, _fg_key_sig)
+        else:
+            tkey = (slot["id"], roll, event_type)
         now = time.time()
         _POINT_EVENT_COOLDOWN_SEC = {
             "WINDOW_BLUR": 10.0,
@@ -6394,10 +6748,14 @@ th{{background:#f1f5f9;}}
             hub.publish_faculty("telemetry", slot["id"], telemetry=row)
         if row["is_anomaly"]:
             _reason_text = str((details.get("detail") if isinstance(details, dict) else "") or label or event_type).strip()[:240]
+            _app_name = str((details.get("app_name") or details.get("process") or "") if isinstance(details, dict) else "").strip()[:120]
+            _win_title = str((details.get("window_title") or "") if isinstance(details, dict) else "").strip()[:180]
             hub.send_student(
                 slot["id"],
                 roll,
                 "violation_update",
+                id=row.get("id") or "",
+                timestamp=row.get("timestamp") or now_ts,
                 violation_points=current_points,
                 max_violations=max_v,
                 total_violations=total_anomalies,
@@ -6407,6 +6765,8 @@ th{{background:#f1f5f9;}}
                 points_added=int(effective_points or 0),
                 severity=effective_severity,
                 label=label,
+                app_name=_app_name,
+                window_title=_win_title,
                 reason=_reason_text,
             )
         if locked_now:
@@ -7352,16 +7712,36 @@ th{{background:#f1f5f9;}}
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
         self._assert_actor_slot_access(slot, actor, require_owner=True)
-        if actor and actor.get("role") not in ("FACULTY", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(
                 403, "Invigilators cannot enter or alter candidate marks."
             )
         import math
 
+        clean_roll = (roll or "").strip().upper()
+        cand = self.get_candidate(slot["id"], clean_roll, fresh=True)
+        if not cand:
+            raise ServiceError(404, "Candidate not found in slot.")
+        slot_max = 1000.0
+        qs_total_marks: Optional[float] = None
+        try:
+            qs_rows = repo.select(
+                "question_sets",
+                {"id": f"{slot['id']}:{cand.get('assigned_set') or 'SET_A'}"},
+                columns="total_marks",
+                limit=1,
+            )
+            if qs_rows and float(qs_rows[0].get("total_marks") or 0) > 0:
+                qs_total_marks = float(qs_rows[0]["total_marks"])
+                if qs_total_marks > slot_max:
+                    slot_max = qs_total_marks
+        except Exception:
+            pass
+
         if marks is not None:
-            if math.isnan(marks) or math.isinf(marks) or marks < 0 or marks > 1000:
+            if math.isnan(marks) or math.isinf(marks) or marks < 0 or marks > slot_max:
                 raise ServiceError(
-                    400, "Faculty marks must be a valid number between 0 and 1000."
+                    400, f"Faculty marks must be a valid number between 0 and {int(slot_max)}."
                 )
         now_ts = utcnow()
         graded_by = (actor.get("email") or "") if actor else ""
@@ -7372,7 +7752,6 @@ th{{background:#f1f5f9;}}
             "graded_by": graded_by if marks is not None else "",
             "updated_at": now_ts,
         }
-        clean_roll = (roll or "").strip().upper()
         with self.lock_for(slot["id"], clean_roll):
             rows = repo.update(
                 "final_submissions",
@@ -7380,7 +7759,52 @@ th{{background:#f1f5f9;}}
                 {"slot_id": slot["id"], "roll_number": clean_roll},
             )
             if not rows:
-                raise ServiceError(404, "Submission not found.")
+                concluded = bool(
+                    str(slot.get("status") or "").upper() == "COMPLETED"
+                    or str(cand.get("status") or "").upper()
+                    in ("SUBMITTED", "COMPLETED", "FORCE_SUBMITTED", "EVALUATED", "GRADED", "ABSENT", "TERMINATED")
+                )
+                if not concluded:
+                    raise ServiceError(404, "Submission not found.")
+                info = {
+                    "slot_id": slot["id"],
+                    "exam_lab_id": slot.get("exam_lab_id") or "",
+                    "exam_title": slot.get("exam_title") or "",
+                    "roll_number": clean_roll,
+                    "student_name": cand.get("full_name") or clean_roll,
+                    "assigned_set": cand.get("assigned_set") or "SET_A",
+                    "submit_mode": "FORCED",
+                    "submitted_by": graded_by or "faculty",
+                    "note": "Manual faculty marks record (no digital code/MCQ submission recorded)",
+                }
+                evidence = package_draft_files([], info)
+                new_row = {
+                    "id": _id("f"),
+                    "slot_id": slot["id"],
+                    "roll_number": clean_roll,
+                    "exam_lab_id": slot.get("exam_lab_id") or "",
+                    "student_name": str(cand.get("full_name") or clean_roll).replace("\x00", ""),
+                    "assigned_set": str(cand.get("assigned_set") or "SET_A").replace("\x00", ""),
+                    "total_files": 0,
+                    "layer1_preview": str(evidence["layer1_preview"]).replace("\x00", ""),
+                    "layer2_zip_b64": str(evidence["layer2_zip_b64"]).replace("\x00", ""),
+                    "metadata_json": evidence["metadata_json"],
+                    "hmac_signature": str(evidence["hmac_signature"]).replace("\x00", ""),
+                    "raw_container": str(evidence["raw_container"]).replace("\x00", ""),
+                    "submit_mode": "FORCED",
+                    "submitted_by": str(graded_by).replace("\x00", ""),
+                    "status": "EVALUATED",
+                    "evaluation": {},
+                    "score": None,
+                    "max_score": qs_total_marks,
+                    "faculty_marks": marks,
+                    "faculty_remarks": (remarks or "")[:2000],
+                    "graded_at": now_ts if marks is not None else None,
+                    "graded_by": graded_by if marks is not None else "",
+                    "submitted_at": now_ts,
+                    "updated_at": now_ts,
+                }
+                rows = repo.upsert("final_submissions", new_row, "slot_id,roll_number")
             try:
                 repo.update(
                     "candidates",
@@ -7684,8 +8108,12 @@ th{{background:#f1f5f9;}}
                     print(f"[EVALUATE] Archive decode warning for {clean_roll}: {exc}")
                     files = []
             eval_cand = dict(cand, roll_number=f"EVAL_{cand['roll_number']}")
-            if not sub_row:
-                files = await _aio.to_thread(self.get_drafts, slot["id"], cand["roll_number"])
+            if not sub_row or (int(sub_row.get("total_files") or 0) == 0 and not files):
+                draft_files = await _aio.to_thread(self.get_drafts, slot["id"], cand["roll_number"])
+                if draft_files:
+                    files = draft_files
+            if sub_row and int(sub_row.get("total_files") or 0) == 0 and not files:
+                raise ServiceError(400, "No submitted or draft code files exist to evaluate for this absent/manual candidate.")
             result = await self.run_tests(slot, eval_cand, files, include_hidden=True)
             emit_eval = not bool(sub_row)
             if sub_row and sub_id and (result["max_score"] > 0 or result.get("results")):

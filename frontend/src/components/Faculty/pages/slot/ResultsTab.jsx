@@ -1,19 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, FlaskConical, FileSpreadsheet, ShieldCheck, ShieldX, Upload, Eye, Search, RotateCcw, Loader2, AlertTriangle, Award } from 'lucide-react';
+import { Download, FlaskConical, FileSpreadsheet, ShieldCheck, ShieldX, Upload, Eye, Search, RotateCcw, Loader2, AlertTriangle, Award, FileText, Lock } from 'lucide-react';
 import { CandidateStatus, SetBadge, Empty, Modal } from '../../common';
 import { useAsync, useToast, fmtDateTime } from '../../facultyUtils';
 import CandidateDrawer from '../../CandidateDrawer';
 import { facultyApi } from '../../../../services/api';
 import { useLiveEvent } from '../../../../hooks/useFacultySocket';
 
-export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
-  const isRestricted = user?.role === 'INVIGILATOR' || !editor;
+export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, onSlotUpdated }) {
+  const roleUp = String(user?.role || '').toUpperCase();
+  const isOwner = isOwnerProp ?? (roleUp === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
+    (e) => e && user?.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
+  ));
+  const isRestricted = roleUp === 'INVIGILATOR' || !editor;
+  const canPublishTranscripts = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
+  const canPublishMarks = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || !!isOwner;
   const toast = useToast();
   const { data, loading, error, reload } = useAsync(() => (isRestricted ? Promise.resolve({ candidates: [] }) : facultyApi.candidates(slot.id)), [slot.id, isRestricted]);
   const subs = useAsync(() => (isRestricted ? Promise.resolve({ submissions: [] }) : facultyApi.submissions(slot.id)), [slot.id, isRestricted]);
   const defaultTab = slot?.exam_type === 'MCQ' ? 'mcq' : 'code';
   const [busy, setBusy] = useState(false);
   const [savingRoll, setSavingRoll] = useState(null);
+  const [trRoll, setTrRoll] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [open, setOpen] = useState(null);
   const [openTab, setOpenTab] = useState(defaultTab);
@@ -22,6 +29,7 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
   const [q, setQ] = useState('');
   const [evaluatingRoll, setEvaluatingRoll] = useState(null);
   const [publishing, setPublishing] = useState(false);
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
   const fileRef = useRef(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -32,7 +40,7 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
   }, []);
   const subMap = useMemo(() => Object.fromEntries((subs.data?.submissions || []).map((s) => [s.roll_number, s])), [subs.data]);
   const rows = (data?.candidates || []).filter((c) => !q || `${c.roll_number} ${c.full_name}`.toLowerCase().includes(q.toLowerCase()));
-  const submitted = rows.filter((c) => c.status === 'SUBMITTED').length;
+  const submitted = rows.filter((c) => ['SUBMITTED', 'COMPLETED', 'EVALUATED', 'GRADED', 'FORCE_SUBMITTED'].includes(c.status)).length;
 
   useLiveEvent((m) => {
     if (isRestricted) return;
@@ -141,26 +149,53 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
     e.target.value = '';
   };
 
-  const togglePublishResults = async () => {
+  const executePublishMode = async (mode) => {
     if (publishing) return;
-    const nextPub = !slot.results_published;
     setPublishing(true);
     try {
-      const updated = await facultyApi.publishResults(slot.id, nextPub);
-      toast(
-        nextPub
-          ? 'Marks and official transcripts published to students.'
-          : 'Marks and transcripts unpublished from student portals.',
-        nextPub ? 'success' : 'info'
-      );
+      const nextPub = mode !== 'NONE';
+      const updated = await facultyApi.publishResults(slot.id, nextPub, mode);
+      const msg =
+        mode === 'MARKS_AND_TRANSCRIPTS'
+          ? 'Marks and official transcripts published to all students.'
+          : mode === 'MARKS_ONLY'
+            ? 'Summary marks published to students (transcripts withheld pending Dean / Exam Dept approval).'
+            : 'Marks and transcripts unpublished from student portals.';
+      toast(msg, nextPub ? 'success' : 'info');
+      setPublishModalOpen(false);
       onSlotUpdated?.(updated);
       reload();
+      subs.reload();
     } catch (ex) {
       toast(ex.message, 'error');
     } finally {
       if (mountedRef.current) setPublishing(false);
     }
   };
+
+  const toggleCandidateTranscript = async (cand) => {
+    if (trRoll) return;
+    const isPublished = !!(cand.transcript_published || slot.results_published);
+    setTrRoll(cand.roll_number);
+    try {
+      await facultyApi.publishCandidateTranscript(slot.id, cand.roll_number, !isPublished);
+      toast(
+        !isPublished
+          ? `Transcript published for ${cand.roll_number}.`
+          : `Transcript unpublished for ${cand.roll_number}.`,
+        !isPublished ? 'success' : 'info'
+      );
+      reload();
+      subs.reload();
+    } catch (ex) {
+      toast(ex.message, 'error');
+    } finally {
+      if (mountedRef.current) setTrRoll(null);
+    }
+  };
+
+  const marksPublished = !!(slot.marks_published || slot.results_published);
+  const fullTranscriptsPublished = !!slot.results_published;
 
   return (
     <div>
@@ -170,37 +205,51 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
           <span
             className="f-tag"
             style={{
-              background: slot.results_published ? '#dcfce7' : '#f1f5f9',
-              color: slot.results_published ? '#166534' : '#475569',
+              background: fullTranscriptsPublished ? '#dcfce7' : marksPublished ? '#dbeafe' : '#f1f5f9',
+              color: fullTranscriptsPublished ? '#166534' : marksPublished ? '#1e40af' : '#475569',
               fontWeight: 600,
             }}
           >
-            {slot.results_published
-              ? `Published${slot.results_published_at ? ` · ${fmtDateTime(slot.results_published_at)}` : ''}`
-              : 'Not Published to Students'}
+            {fullTranscriptsPublished
+              ? `Marks & Transcripts Published${slot.results_published_at ? ` · ${fmtDateTime(slot.results_published_at)}` : ''}`
+              : marksPublished
+                ? `Marks Only Published${slot.marks_published_at ? ` · ${fmtDateTime(slot.marks_published_at)}` : ''}`
+                : 'Not Published to Students'}
           </span>
         </div>
         <div className="f-toolbar-right">
-          {editor && (
-            <button
-              className={`f-btn sm ${slot.results_published ? '' : 'f-btn-primary'}`}
-              disabled={publishing || (!slot.results_published && slot.status !== 'COMPLETED')}
-              onClick={togglePublishResults}
-              title={
-                slot.results_published
-                  ? 'Hide marks and transcripts from students'
-                  : slot.status !== 'COMPLETED'
-                    ? 'Exam is still open or in draft — conclude the exam slot before publishing marks & transcripts'
-                    : 'Release finalized marks and official transcripts to Student Portal'
-              }
-            >
-              <Award size={14} /> {publishing ? 'Updating…' : (slot.results_published ? 'Unpublish Results' : 'Publish Marks & Transcripts')}
-            </button>
+          {canPublishMarks && (
+            <>
+              {!fullTranscriptsPublished && (
+                <button
+                  className="f-btn sm f-btn-primary"
+                  disabled={publishing || slot.status !== 'COMPLETED'}
+                  onClick={() => setPublishModalOpen(true)}
+                  title={
+                    slot.status !== 'COMPLETED'
+                      ? 'Exam is still open or in draft — conclude the exam slot before publishing marks & transcripts'
+                      : 'Choose whether to publish Marks Only or Both Marks & Transcripts'
+                  }
+                >
+                  <Award size={14} /> {publishing ? 'Updating…' : (marksPublished ? 'Update Publish Scope' : 'Publish Results')}
+                </button>
+              )}
+              {marksPublished && (!fullTranscriptsPublished || canPublishTranscripts) && (
+                <button
+                  className="f-btn sm"
+                  disabled={publishing}
+                  onClick={() => executePublishMode('NONE')}
+                  title="Hide published marks and transcripts from students"
+                >
+                  Unpublish Results
+                </button>
+              )}
+            </>
           )}
-          {editor && <button className="f-btn sm" onClick={evaluateAll} disabled={busy || !submitted}><FlaskConical size={14} /> {busy ? 'Evaluating…' : 'Evaluate all (incl. hidden tests)'}</button>}
+          {isOwner && <button className="f-btn sm" onClick={evaluateAll} disabled={busy || !submitted}><FlaskConical size={14} /> {busy ? 'Evaluating…' : 'Evaluate all (incl. hidden tests)'}</button>}
           <button className="f-btn sm" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.csv`, `${slot.exam_lab_id}_results.csv`).catch((e) => toast(e.message, 'error'))}><Download size={14} /> CSV</button>
           <button className="f-btn sm" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.xlsx`, `${slot.exam_lab_id}_results.xlsx`).catch((e) => toast(e.message, 'error'))}><FileSpreadsheet size={14} /> Excel</button>
-          <button className="f-btn sm" disabled={exporting} onClick={() => { if (exporting) return; setExporting(true); facultyApi.downloadArchive(slot.id, `${slot.exam_lab_id}_archive.zip`).catch((e) => toast(e.message, 'error')).finally(() => { if (mountedRef.current) setExporting(false); }); }}><Download size={14} /> {exporting ? 'Preparing ZIP…' : 'Full archive'}</button>
+          {isOwner && <button className="f-btn sm" disabled={exporting} onClick={() => { if (exporting) return; setExporting(true); facultyApi.downloadArchive(slot.id, `${slot.exam_lab_id}_archive.zip`).catch((e) => toast(e.message, 'error')).finally(() => { if (mountedRef.current) setExporting(false); }); }}><Download size={14} /> {exporting ? 'Preparing ZIP…' : 'Full archive'}</button>}
           <button className="f-btn sm" onClick={() => fileRef.current?.click()}><Upload size={14} /> Verify evidence file</button>
           <input ref={fileRef} type="file" accept=".py,.txt" hidden onChange={onVerify} />
           <div className="f-search"><Search size={15} /><input placeholder="Search…" value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -210,11 +259,13 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
       {loading && !data ? <div className="f-center-pad"><div className="spinner" /></div> : rows.length === 0 ? <Empty text="No candidates." /> : (
         <div className="f-table-wrap">
           <table className="f-table">
-            <thead><tr><th>Candidate</th><th>Set</th><th>Status</th><th>Submitted</th><th>Mode</th><th>Anomalies / Violations</th><th>Auto score</th><th>Faculty marks</th><th>Remarks</th><th>Seal</th><th /></tr></thead>
+            <thead><tr><th>Candidate</th><th>Set</th><th>Status</th><th>Submitted</th><th>Mode</th><th>Anomalies / Violations</th><th>Auto score</th><th>Faculty marks</th><th>Remarks</th><th>Transcript</th><th>Seal</th><th /></tr></thead>
             <tbody>
               {rows.map((c) => {
                 const s = subMap[c.roll_number];
                 const m = marks[c.roll_number] || {};
+                const canGradeRow = isOwner && (!!s || slot.status === 'COMPLETED' || ['SUBMITTED', 'COMPLETED', 'EVALUATED', 'GRADED', 'FORCE_SUBMITTED'].includes(c.status));
+                const isCandTrPub = !!(c.transcript_published || slot.results_published);
                 const totalAnom = Number(c.total_violations ?? c.total_anomalies ?? 0);
                 const activePts = Number(c.violation_points ?? 0);
                 return (
@@ -259,12 +310,12 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
                     </td>
                     <td>{c.score != null ? <b>{Number(c.score)}/{Number(c.max_score)}</b> : '—'}</td>
                     <td>
-                      {s ? (
+                      {canGradeRow ? (
                         <div>
-                          <input className="f-input sm" type="number" step="0.5" value={m.marks ?? (c.faculty_marks ?? '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, marks: e.target.value } })} style={{ width: 80 }} />
-                          {(s.graded_at || c.graded_at) && (
-                            <div style={{ fontSize: '.7rem', color: '#64748b', marginTop: 2 }} title={(s.graded_by || c.graded_by) ? `Graded by ${s.graded_by || c.graded_by}` : 'Graded'}>
-                              {fmtDateTime(s.graded_at || c.graded_at)}
+                          <input className="f-input sm" type="number" step="0.5" value={m.marks ?? (s?.faculty_marks ?? c.faculty_marks ?? '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, marks: e.target.value } })} style={{ width: 80 }} />
+                          {(s?.graded_at || c.graded_at) && (
+                            <div style={{ fontSize: '.7rem', color: '#64748b', marginTop: 2 }} title={(s?.graded_by || c.graded_by) ? `Graded by ${s?.graded_by || c.graded_by}` : 'Graded'}>
+                              {fmtDateTime(s?.graded_at || c.graded_at)}
                             </div>
                           )}
                         </div>
@@ -279,11 +330,36 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
                         </div>
                       ) : '—')}
                     </td>
-                    <td>{s ? <input className="f-input sm" style={{ minWidth: 150 }} value={m.remarks ?? (s.faculty_remarks || '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, remarks: e.target.value } })} /> : (s?.faculty_remarks || '—')}</td>
+                    <td>{canGradeRow ? <input className="f-input sm" style={{ minWidth: 150 }} value={m.remarks ?? (s?.faculty_remarks || '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, remarks: e.target.value } })} /> : (s?.faculty_remarks || '—')}</td>
+                    <td>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <span
+                          className="f-tag"
+                          style={{
+                            background: isCandTrPub ? '#dcfce7' : marksPublished ? '#dbeafe' : '#f1f5f9',
+                            color: isCandTrPub ? '#166534' : marksPublished ? '#1e40af' : '#64748b',
+                            fontSize: '.72rem',
+                          }}
+                        >
+                          {isCandTrPub ? 'Transcript Live' : marksPublished ? 'Marks Only' : 'Hidden'}
+                        </span>
+                        {canPublishTranscripts && slot.status === 'COMPLETED' && (
+                          <button
+                            type="button"
+                            className={`f-btn sm ${isCandTrPub ? '' : 'f-btn-primary'}`}
+                            disabled={trRoll === c.roll_number}
+                            onClick={() => toggleCandidateTranscript(c)}
+                            title={isCandTrPub ? `Unpublish transcript for ${c.roll_number}` : `Publish individual transcript for ${c.roll_number}`}
+                          >
+                            {trRoll === c.roll_number ? 'Saving…' : isCandTrPub ? 'Unpublish' : 'Publish'}
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="mono f-sub" title={s?.hmac_signature}>{s?.hmac_signature ? `${s.hmac_signature.slice(0, 10)}…` : '—'}</td>
                     <td className="nowrap">
-                      {s && (m.marks !== undefined || m.remarks !== undefined) && <button className="f-btn sm f-btn-primary" disabled={savingRoll === c.roll_number} onClick={() => saveMarks(c)}>{savingRoll === c.roll_number ? 'Saving…' : 'Save'}</button>}
-                      {c.status !== 'REGISTERED' && (
+                      {canGradeRow && (m.marks !== undefined || m.remarks !== undefined) && <button className="f-btn sm f-btn-primary" disabled={savingRoll === c.roll_number} onClick={() => saveMarks(c)}>{savingRoll === c.roll_number ? 'Saving…' : 'Save'}</button>}
+                      {isOwner && c.status !== 'REGISTERED' && (
                         <button
                           className="f-icon-btn"
                           title="Re-grade candidate submission"
@@ -293,8 +369,8 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
                           {evaluatingRoll === c.roll_number ? <Loader2 size={14} className="f-spin" /> : <RotateCcw size={14} />}
                         </button>
                       )}
-                      {c.status !== 'REGISTERED' && <button className="f-icon-btn" title="Open" onClick={() => { setOpenTab(defaultTab); setOpen(c.roll_number); }}><Eye size={15} /></button>}
-                      {s && slot.exam_type !== 'MCQ' && <button className="f-icon-btn" title="Download sealed evidence" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/candidates/${c.roll_number}/evidence`, `${c.roll_number}_evidence.py`).catch((e) => toast(e.message, 'error'))}><Download size={15} /></button>}
+                      <button className="f-icon-btn" title="Open" onClick={() => { setOpenTab(c.status === 'REGISTERED' ? 'grading' : defaultTab); setOpen(c.roll_number); }}><Eye size={15} /></button>
+                      {isOwner && s && slot.exam_type !== 'MCQ' && <button className="f-icon-btn" title="Download sealed evidence" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/candidates/${c.roll_number}/evidence`, `${c.roll_number}_evidence.py`).catch((e) => toast(e.message, 'error'))}><Download size={15} /></button>}
                     </td>
                   </tr>
                 );
@@ -303,7 +379,64 @@ export default function ResultsTab({ slot, editor, user, onSlotUpdated }) {
           </table>
         </div>
       )}
-      {open && <CandidateDrawer slot={slot} roll={open} initialTab={openTab} onClose={() => { setOpen(null); setOpenTab(defaultTab); }} onChanged={() => { reload(); subs.reload(); }} editor={editor} user={user} />}
+      {open && <CandidateDrawer slot={slot} roll={open} initialTab={openTab} onClose={() => { setOpen(null); setOpenTab(defaultTab); }} onChanged={() => { reload(); subs.reload(); }} editor={isOwner} user={user} />}
+      {publishModalOpen && (
+        <Modal
+          title="Publish Examination Results"
+          subtitle="Select what should be released to students in the Student Portal:"
+          onClose={() => !publishing && setPublishModalOpen(false)}
+          closeDisabled={publishing}
+          width={520}
+        >
+          <div style={{ display: 'grid', gap: 12 }}>
+            <button
+              type="button"
+              className="f-card"
+              disabled={publishing}
+              onClick={() => executePublishMode('MARKS_ONLY')}
+              style={{ textAlign: 'left', cursor: publishing ? 'not-allowed' : 'pointer', border: '1.5px solid #93c5fd', background: '#eff6ff', padding: 14, borderRadius: 10 }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#1e3a8a' }}>
+                  <Award size={16} /> Publish Marks Only
+                </strong>
+                <span className="f-tag" style={{ background: '#dbeafe', color: '#1e40af' }}>Option 1</span>
+              </div>
+              <div style={{ fontSize: '.82rem', color: '#334155' }}>
+                Releases scores, faculty marks, and grading remarks to students. Detailed downloadable transcripts remain withheld until released by Dean, Exam Dept, or Admin.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              className="f-card"
+              disabled={publishing || !canPublishTranscripts}
+              onClick={() => executePublishMode('MARKS_AND_TRANSCRIPTS')}
+              style={{
+                textAlign: 'left',
+                cursor: (publishing || !canPublishTranscripts) ? 'not-allowed' : 'pointer',
+                border: `1.5px solid ${canPublishTranscripts ? '#86efac' : '#cbd5e1'}`,
+                background: canPublishTranscripts ? '#f0fdf4' : '#f8fafc',
+                opacity: canPublishTranscripts ? 1 : 0.7,
+                padding: 14,
+                borderRadius: 10,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: canPublishTranscripts ? '#14532d' : '#64748b' }}>
+                  {canPublishTranscripts ? <FileText size={16} /> : <Lock size={15} />} Publish Marks & Transcripts
+                </strong>
+                <span className="f-tag" style={{ background: canPublishTranscripts ? '#dcfce7' : '#e2e8f0', color: canPublishTranscripts ? '#166534' : '#475569' }}>Option 2</span>
+              </div>
+              <div style={{ fontSize: '.82rem', color: '#475569' }}>
+                {canPublishTranscripts
+                  ? 'Releases finalized marks AND full verifiable examination transcripts (code / MCQ breakdown) for all candidates.'
+                  : 'Restricted to Dean, Exam Dept, Super Admin, or Faculty granted transcript approval by the Super Admin.'}
+              </div>
+            </button>
+          </div>
+        </Modal>
+      )}
       {verify && (
         <Modal title={verify.valid ? 'Evidence container is authentic' : 'Evidence verification FAILED'} onClose={() => setVerify(null)} width={560}>
           {verify.valid ? (
