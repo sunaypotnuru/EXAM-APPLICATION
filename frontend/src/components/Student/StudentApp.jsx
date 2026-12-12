@@ -1142,7 +1142,7 @@ export default function StudentApp() {
             textAlign: 'center',
           }}
         >
-          Server connection lost ({offlineSeconds}s) — reconnecting automatically… If unreachable for 2 minutes, ExamProctor will safely restore your workstation.
+          Server connection lost ({offlineSeconds}s) — reconnecting automatically… If unreachable for 5 minutes, ExamProctor will safely restore your workstation.
         </div>
       )}
       {(broadcastToast || activeWarning || (!state?.is_locked && anomalyAlerts.length > 0)) && (
