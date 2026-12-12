@@ -289,12 +289,16 @@ async def request_timing_middleware(request: Request, call_next):
     request_id = secrets.token_hex(4)
 
     # Extract key request info
-    client_ip = request.client.host if request.client else "unknown"
+    req_ip = client_ip(request)
+    req_mac = client_mac(request)
     method = request.method
     path = request.url.path
 
-    logger.debug(f"[REQ {request_id}] {method} {path} from {client_ip}")
+    logger.debug(f"[REQ {request_id}] {method} {path} from {req_ip}")
 
+    from exam_service import _REQ_IP_CTX, _REQ_MAC_CTX
+    _ip_tok = _REQ_IP_CTX.set(req_ip or "")
+    _mac_tok = _REQ_MAC_CTX.set(req_mac or "")
     try:
         response = await call_next(request)
         duration = time.monotonic() - start_time
@@ -333,6 +337,9 @@ async def request_timing_middleware(request: Request, call_next):
             exc_info=True,
         )
         raise
+    finally:
+        _REQ_IP_CTX.reset(_ip_tok)
+        _REQ_MAC_CTX.reset(_mac_tok)
 
 
 # Multi-level rate limiting to prevent brute-force attacks (HIGH-002 fix)
@@ -515,6 +522,16 @@ def client_ip(request: Request) -> str:
         if xreal:
             return xreal
     return peer
+
+
+def client_mac(request: Request) -> str:
+    if not request:
+        return ""
+    raw = request.headers.get("x-device-mac", "") or ""
+    if not raw:
+        return ""
+    from exam_service import clean_mac_address
+    return clean_mac_address(raw)
 
 
 def _token_from(request: Request, allow_query: bool = False) -> Optional[str]:
@@ -3246,6 +3263,10 @@ def agent_heartbeat(req: AgentBeat, request: Request):
             "is_locked": False,
         }
     info["ip"] = client_ip(request)
+    from exam_service import clean_mac_address, record_mac_on_agent_info
+    hb_mac = clean_mac_address(info.get("mac_address") or client_mac(request))
+    if hb_mac:
+        info["mac_address"] = hb_mac
     pinned_ip = str((cand.get("agent_info") or {}).get("pinned_ip") or "").strip()
     if (
         pinned_ip
@@ -3334,6 +3355,52 @@ def agent_heartbeat(req: AgentBeat, request: Request):
     prev_info = pres_before.get("agent_info") or {}
     was_sanitized = prev_info.get("sanitized", True)
     seen_info = info if (req.info or {}) else ({**prev_info, **info} if prev_info else info)
+    if hb_mac and not seen_info.get("mac_address"):
+        seen_info["mac_address"] = hb_mac
+    if hb_mac:
+        try:
+            with service.lock_for(slot["id"], cand["roll_number"]):
+                fresh_mac_c = service.get_candidate(slot["id"], cand["roll_number"], fresh=True) or cand
+                prev_db_mac = clean_mac_address(
+                    fresh_mac_c.get("mac_address")
+                    or ((fresh_mac_c.get("agent_info") or {}).get("mac_address") if isinstance(fresh_mac_c.get("agent_info"), dict) else "")
+                )
+                merged_ai, mac_ai_changed, changed_from = record_mac_on_agent_info(
+                    dict(fresh_mac_c.get("agent_info") or {}),
+                    hb_mac,
+                    via="reconnect" if not was_online else "heartbeat",
+                )
+                seen_info["mac_history"] = merged_ai.get("mac_history", [])
+                if (
+                    not was_online
+                    or mac_ai_changed
+                    or clean_mac_address(fresh_mac_c.get("mac_address") or "") != hb_mac
+                ):
+                    cand = service._update_candidate(
+                        slot["id"],
+                        cand["roll_number"],
+                        {"mac_address": hb_mac, "agent_info": merged_ai},
+                    )
+                if (
+                    changed_from
+                    and prev_db_mac
+                    and prev_db_mac != hb_mac
+                    and cand.get("status") == "ACTIVE"
+                ):
+                    service.log_event(
+                        slot,
+                        cand,
+                        "DEVICE_MAC_CHANGED",
+                        {
+                            "detail": f"Different device hardware MAC detected ({prev_db_mac} → {hb_mac})",
+                            "old_mac": prev_db_mac,
+                            "new_mac": hb_mac,
+                        },
+                        source="SERVER",
+                        ip=info["ip"],
+                    )
+        except Exception:
+            pass
     presence.agent_seen(slot["id"], cand["roll_number"], seen_info)
     presence.set_reported_agent(slot["id"], cand["roll_number"], True)
     now_sanitized = seen_info.get("sanitized", True)
@@ -3342,8 +3409,28 @@ def agent_heartbeat(req: AgentBeat, request: Request):
             slot,
             cand,
             "AGENT_ONLINE",
-            {"detail": f"Agent on {info.get('hostname', '?')} ({info.get('ip')})"},
+            {
+                "detail": f"Agent on {info.get('hostname', '?')} ({info.get('ip')})"
+                + (f" [MAC: {hb_mac}]" if hb_mac else ""),
+                "mac_address": hb_mac,
+                "reconnected": bool(info.get("reconnected_after_failures") or cand.get("status") == "ACTIVE"),
+            },
             source="SERVER",
+            ip=info["ip"],
+        )
+        service.audit(
+            cand["roll_number"],
+            "STUDENT",
+            "AGENT_ONLINE",
+            slot["id"],
+            cand["roll_number"],
+            {
+                "detail": "Security agent connected / reconnected cleanly (no anomaly counted)",
+                "hostname": info.get("hostname", ""),
+                "mac_address": hb_mac,
+            },
+            ip=info["ip"],
+            mac_address=hb_mac,
         )
         hub.publish_faculty(
             "presence", slot["id"], roll_number=cand["roll_number"], agent_online=True
@@ -5895,6 +5982,7 @@ def all_telemetry(
         s = slots.get(r["slot_id"], {})
         r["exam_lab_id"] = s.get("exam_lab_id", "")
         r["subject_name"] = s.get("subject_name", "")
+        r["slot_status"] = s.get("status", "")
     return {"telemetry": rows}
 
 
@@ -8162,6 +8250,16 @@ def _scope_client_ip(scope: Dict[str, Any]) -> str:
         if peer == "testclient":
             return "127.0.0.1"
     return peer
+
+
+def client_mac(request: Request) -> str:
+    if not request:
+        return ""
+    raw = request.headers.get("x-device-mac", "") or ""
+    if not raw:
+        return ""
+    from exam_service import clean_mac_address
+    return clean_mac_address(raw)
 
 
 class _WsConnectionGuard:

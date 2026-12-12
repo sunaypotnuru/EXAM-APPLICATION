@@ -39,31 +39,48 @@ export default function AnomaliesPage({ go }) {
   useLiveEvent((m) => {
     if (m.event === 'slot_changed') {
       reloadSlots();
+      reload();
+      return;
+    }
+    if (['candidate_changed', 'submission', 'submission_removed'].includes(m.event)) {
+      reload();
       return;
     }
     if (m.event === 'telemetry' && m.telemetry) {
       const sid = m.slot_id || m.telemetry.slot_id;
       const s = slotMap[sid] || {};
-      setLiveEvents((r) => [{ ...m.telemetry, slot_id: sid, exam_lab_id: s.exam_lab_id, subject_name: s.subject_name }, ...r].slice(0, 1500));
+      setLiveEvents((r) => [{
+        ...m.telemetry,
+        slot_id: sid,
+        exam_lab_id: s.exam_lab_id,
+        subject_name: s.subject_name,
+        slot_status: m.telemetry.slot_status || s.status || '',
+      }, ...r].slice(0, 1500));
     }
-  }, [slotMap]);
+  }, [slotMap, reload, reloadSlots]);
 
   const rows = useMemo(() => {
     const initial = data?.telemetry || [];
-    if (!liveEvents.length) return initial;
     const seen = new Set();
     return [...liveEvents, ...initial].filter((t) => {
       const id = t.id || `${t.timestamp}-${t.roll_number}-${t.event_type}`;
       return seen.has(id) ? false : seen.add(id);
+    }).map((t) => {
+      const s = slotMap[t.slot_id];
+      return s ? { ...t, slot_status: s.status || t.slot_status || '', exam_lab_id: t.exam_lab_id || s.exam_lab_id, subject_name: t.subject_name || s.subject_name } : t;
     });
-  }, [data, liveEvents]);
+  }, [data, liveEvents, slotMap]);
+
+  const isLockDisabledForEvent = (t) => {
+    const s = slotMap[t.slot_id];
+    const effSlot = String((s && s.status) || t.slot_status || '').toUpperCase();
+    if (effSlot !== 'LAUNCHED') return true;
+    const effCand = String(t.candidate_status || '').toUpperCase();
+    return !!(effCand && !['ACTIVE', 'IN_PROGRESS', 'PAUSED'].includes(effCand));
+  };
 
   const lock = (t) => {
-    const s = slotMap[t.slot_id];
-    if (s && s.status !== 'LAUNCHED') {
-      toast('Cannot lock candidate: slot is not currently LIVE.', 'warn');
-      return;
-    }
+    if (isLockDisabledForEvent(t)) return;
     setLockReason(`Locked for ${t.details?.label || t.event_type}`);
     setLockTarget(t);
   };
@@ -88,7 +105,7 @@ export default function AnomaliesPage({ go }) {
       {error && <div className="f-alert">{error}</div>}
       <section className="f-card">
         {loading && !data ? <div className="f-center-pad"><div className="spinner" /></div> : (
-          <AnomalyTable rows={rows} showSlot onLock={lock} onView={(t) => go('slots', t.slot_id, 'monitor', t.roll_number)} />
+          <AnomalyTable rows={rows} showSlot onLock={lock} isLockDisabled={isLockDisabledForEvent} onView={(t) => go('slots', t.slot_id, 'monitor', t.roll_number)} />
         )}
       </section>
       {lockTarget && (

@@ -366,23 +366,31 @@ def test_offline_failsafe_2min_auto_restore_and_sleep_guard(tmp_path, monkeypatc
     import proctor_agent as pa
     import app_main
 
-    monkeypatch.setenv("UAI_OFFLINE_RESTORE_SECONDS", "120")
+    # Default offline failsafe reconnect window is 5 minutes (300s)
+    monkeypatch.delenv("UAI_OFFLINE_RESTORE_SECONDS", raising=False)
+    wd_default = pa.Watchdog("http://127.0.0.1:8000", "slot-def", "ROLL_DEF", "agentkey", str(tmp_path))
+    try:
+        assert wd_default._offline_restore_timeout == 300.0
+    finally:
+        wd_default.stop()
+
+    monkeypatch.setenv("UAI_OFFLINE_RESTORE_SECONDS", "300")
     wd = pa.Watchdog("http://127.0.0.1:8000", "slot-off", "ROLL_OFF", "agentkey", str(tmp_path))
     try:
-        # Probe 1..3 under 120s do NOT trigger failsafe
+        # Probe 1..3 under 300s do NOT trigger failsafe
         assert wd._handle_offline_heartbeat_failure(1000.0, "Conn refused") is False
         assert wd._handle_offline_heartbeat_failure(1008.0, "Conn refused") is False
         assert wd._handle_offline_heartbeat_failure(1016.0, "Conn refused") is False
         assert wd._offline_probe_count == 3
 
-        # Laptop lid closed / sleep gap (> 25s): 200s sleep gap must NOT falsely satisfy 120s active wait
+        # Laptop lid closed / sleep gap (> 25s): 200s sleep gap must NOT falsely satisfy 300s active wait
         assert wd._handle_offline_heartbeat_failure(1250.0, "Wake timeout") is False
         # Elapsed active outage was shifted by the sleep gap (still only 16s active)
         assert (1250.0 - wd._offline_since) < 25.0
 
-        # Active probing continues cleanly up to >= 120s active elapsed
-        wd._offline_last_probe_ts = 1355.0
-        assert wd._handle_offline_heartbeat_failure(1365.0, "HTTP 503") is True
+        # Active probing continues cleanly up to >= 300s active elapsed
+        wd._offline_last_probe_ts = 1545.0
+        assert wd._handle_offline_heartbeat_failure(1555.0, "HTTP 503") is True
 
         # Reset restores baseline on any recovered probe
         wd._reset_offline_failsafe()

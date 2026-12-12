@@ -627,13 +627,16 @@ def test_direct_lab_login_removed_and_single_window_frontend_wiring():
     assert "Direct Lab Entry" not in stu_dash
     assert "StudentLoginModal" not in stu_app
 
-    # Single-window in-app ExamProctorShell bridge + persistent portal login (native only) + 3 dashboard KPIs only
+    # Single-window in-app ExamProctorShell bridge + ephemeral student portal session (re-auth on close) + 3 dashboard KPIs only
     assert "ExamProctorShell?.startExamSession" in stu_dash
     assert "ExamProctorShell?.finishExamSession" in stu_app
-    assert "localStorage.getItem('uai_portal_token')" in api_js
+    assert "localStorage.removeItem('uai_portal_token')" in api_js
+    assert "localStorage.setItem('uai_portal_token'" not in api_js
     assert "_isNativeAppRuntime" in api_js
     assert "lockControls: Boolean(launchModal || launchBusy)" in stu_dash
-    assert "set_window_controls_locked" in (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
+    ws_src = (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
+    assert "set_window_controls_locked" in ws_src
+    assert "ExamProctorStudent" not in ws_src
     assert "Proctor Runtime" not in stu_dash
 
     # WiX MSI shortcuts & upfront MSI multi-page setup UI (License/Privacy -> Permissions -> Folder)

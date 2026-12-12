@@ -552,27 +552,36 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
               <AlertTriangle size={14} /> Send Warning
             </button>
 
-            {c.is_locked ? (
-              <button
-                className={`f-btn sm f-btn-success ${isExamConcluded ? 'banned' : ''}`}
-                disabled={busy || isExamConcluded}
-                onClick={isExamConcluded ? undefined : () => { setText('Cleared by invigilator'); setDialog('unlock'); }}
-                style={isExamConcluded ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
-                title={isExamConcluded ? "Workstation actions disabled: Examination has concluded" : "Unlock workstation"}
-              >
-                <Unlock size={14} /> Unlock Workstation
-              </button>
-            ) : (
-              <button
-                className={`f-btn sm f-btn-danger ${isExamConcluded ? 'banned' : ''}`}
-                disabled={busy || isExamConcluded}
-                onClick={isExamConcluded ? undefined : () => { setText('Suspicious activity / multiple anomalies detected by invigilator'); setDialog('lock'); }}
-                style={isExamConcluded ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
-                title={isExamConcluded ? "Workstation locking disabled: Examination has concluded" : "Lock workstation"}
-              >
-                <Lock size={14} /> Lock Workstation
-              </button>
-            )}
+            {(() => {
+              const candInExam = ['ACTIVE', 'IN_PROGRESS', 'PAUSED'].includes(c.status);
+              const lockBlocked = isExamConcluded || !candInExam;
+              const lockTip = isExamConcluded
+                ? 'Workstation actions disabled: Examination has concluded'
+                : !candInExam
+                  ? 'Workstation actions disabled: Student is not currently in an active examination'
+                  : (c.is_locked ? 'Unlock workstation' : 'Lock workstation');
+              return c.is_locked ? (
+                <button
+                  className={`f-btn sm f-btn-success ${lockBlocked ? 'banned' : ''}`}
+                  disabled={busy || lockBlocked}
+                  onClick={lockBlocked ? undefined : () => { setText('Cleared by invigilator'); setDialog('unlock'); }}
+                  style={lockBlocked ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
+                  title={lockTip}
+                >
+                  <Unlock size={14} /> Unlock Workstation
+                </button>
+              ) : (
+                <button
+                  className={`f-btn sm f-btn-danger ${lockBlocked ? 'banned' : ''}`}
+                  disabled={busy || lockBlocked}
+                  onClick={lockBlocked ? undefined : () => { setText('Suspicious activity / multiple anomalies detected by invigilator'); setDialog('lock'); }}
+                  style={lockBlocked ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
+                  title={lockTip}
+                >
+                  <Lock size={14} /> Lock Workstation
+                </button>
+              );
+            })()}
 
             {slot?.exam_type !== 'MCQ' && slot?.allow_viva_pause !== false && (c.is_paused ? (
               <button
@@ -1343,6 +1352,13 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
           <div><span>Browser</span><b>{presence.browser_online ? 'connected' : 'disconnected'}</b></div>
           <div><span>Last activity</span><b>{fmtDateTime(c.last_seen_at)}</b></div>
           <div><span>Client IP</span><b className="mono">{c.last_ip || '—'}</b></div>
+          <div><span>Hardware MAC</span><b className="mono">{c.mac_address || agent.mac_address || '—'}</b></div>
+          {Array.isArray(agent.mac_history) && agent.mac_history.length > 1 && (
+            <div className="wide">
+              <span>Device MAC History ({agent.mac_history.length} devices)</span>
+              <b className="mono warn">{agent.mac_history.map((m) => m.mac).join(' → ')}</b>
+            </div>
+          )}
           <div><span>Logins</span><b>{c.login_count}</b></div>
           <div><span>Keystrokes</span><b>{c.keystrokes}</b></div>
           <div><span>Lifetime Anomalies</span><b>{c.total_violations ?? telemetry.filter(isAnomalyEvent).length} recorded</b></div>

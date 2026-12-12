@@ -594,15 +594,20 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
                 </div>
 
                 {slot.status === 'LAUNCHED' && (() => {
+                  const candInExam = ['ACTIVE', 'IN_PROGRESS', 'PAUSED'].includes(c.status);
                   const candConcluded = c.status === 'SUBMITTED' || c.status === 'EVALUATED' || c.status === 'GRADED' || c.status === 'FORCE_SUBMITTED';
+                  const actionsDisabled = candConcluded || !candInExam;
+                  const disabledTitle = candConcluded
+                    ? 'Workstation actions disabled: Examination concluded'
+                    : 'Workstation actions disabled: Student has not started the examination yet';
                   return (
                     <div className="f-proctor-card-actions" onClick={(e) => e.stopPropagation()}>
                       <button
-                        className={`f-btn sm f-btn-warning ${candConcluded ? 'banned' : ''}`}
-                        disabled={candConcluded}
-                        style={candConcluded ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
-                        title={candConcluded ? "Warnings disabled: Examination concluded" : "Send instant warning alert to student screen"}
-                        onClick={candConcluded ? undefined : () => {
+                        className={`f-btn sm f-btn-warning ${actionsDisabled ? 'banned' : ''}`}
+                        disabled={actionsDisabled}
+                        style={actionsDisabled ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
+                        title={actionsDisabled ? disabledTitle : 'Send instant warning alert to student screen'}
+                        onClick={actionsDisabled ? undefined : () => {
                           setWarnCand(c);
                           setWarnText('Please keep your eyes focused on your screen and avoid suspicious gestures.');
                           setWarnAudio(false);
@@ -613,21 +618,21 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
 
                       {c.is_locked ? (
                         <button
-                          className={`f-btn sm f-btn-success ${candConcluded ? 'banned' : ''}`}
-                          disabled={candConcluded}
-                          style={candConcluded ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
-                          title={candConcluded ? "Workstation actions disabled: Examination concluded" : "Unlock workstation"}
-                          onClick={candConcluded ? undefined : () => quick(c, 'unlock')}
+                          className={`f-btn sm f-btn-success ${actionsDisabled ? 'banned' : ''}`}
+                          disabled={actionsDisabled}
+                          style={actionsDisabled ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
+                          title={actionsDisabled ? disabledTitle : 'Unlock workstation'}
+                          onClick={actionsDisabled ? undefined : () => quick(c, 'unlock')}
                         >
                           <Unlock size={12} /> Unlock
                         </button>
                       ) : (
                         <button
-                          className={`f-btn sm f-btn-danger ${candConcluded ? 'banned' : ''}`}
-                          disabled={candConcluded}
-                          style={candConcluded ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
-                          title={candConcluded ? "Workstation locking disabled: Examination concluded" : "Lock workstation with custom reason"}
-                          onClick={candConcluded ? undefined : () => {
+                          className={`f-btn sm f-btn-danger ${actionsDisabled ? 'banned' : ''}`}
+                          disabled={actionsDisabled}
+                          style={actionsDisabled ? { cursor: 'not-allowed', opacity: 0.55 } : {}}
+                          title={actionsDisabled ? disabledTitle : 'Lock workstation with custom reason'}
+                          onClick={actionsDisabled ? undefined : () => {
                             setLockCand(c);
                             setLockReason('Suspicious activity observed by proctor');
                           }}

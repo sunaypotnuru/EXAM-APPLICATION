@@ -18,6 +18,7 @@ All business rules live here (the HTTP layer in main.py stays thin):
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import io
 import json
@@ -412,6 +413,7 @@ EVENT_RULES: Dict[str, Tuple[str, int, str]] = {
         "Login from a second device while session active",
     ),
     "IP_CHANGED": ("HIGH", 2, "Client IP address changed"),
+    "DEVICE_MAC_CHANGED": ("HIGH", 2, "Hardware MAC address changed during exam"),
     "FINGERPRINT_CHANGED": ("HIGH", 2, "Browser/device fingerprint changed"),
     "SESSION_RESUMED": ("MEDIUM", 1, "Re-logged in during the exam"),
     "INVALID_ASSISTANT_PASSWORD": ("MEDIUM", 1, "Wrong invigilator password entered"),
@@ -462,6 +464,7 @@ _SERVER_ONLY_EVENTS = frozenset({
     "HEARTBEAT_RESTORED",
     "CONCURRENT_LOGIN",
     "IP_CHANGED",
+    "DEVICE_MAC_CHANGED",
     "FINGERPRINT_CHANGED",
     "SESSION_RESUMED",
     "INVALID_ASSISTANT_PASSWORD",
@@ -508,6 +511,46 @@ def validate_roll(raw: Any) -> str:
 # =============================================================================
 # Service
 # =============================================================================
+_REQ_IP_CTX: contextvars.ContextVar[str] = contextvars.ContextVar("_req_ip_ctx", default="")
+_REQ_MAC_CTX: contextvars.ContextVar[str] = contextvars.ContextVar("_req_mac_ctx", default="")
+_MAC_HEX_RE = re.compile(r"^[0-9a-fA-F]{12}$")
+
+
+def clean_mac_address(raw: Any) -> str:
+    """Normalise a hardware MAC address into AA:BB:CC:DD:EE:FF or return '' if invalid/empty."""
+    txt = re.sub(r"[^0-9a-fA-F]", "", str(raw or "").strip())
+    if not txt or not _MAC_HEX_RE.match(txt):
+        return ""
+    if txt.lower() in ("000000000000", "ffffffffffff"):
+        return ""
+    return ":".join(txt[i:i + 2].upper() for i in range(0, 12, 2))
+
+
+def record_mac_on_agent_info(agent_info: Dict[str, Any], mac_addr: str, via: str = "heartbeat") -> Tuple[Dict[str, Any], bool, str]:
+    """Attach verified MAC address & unique hardware MAC history to candidate agent_info JSON."""
+    clean = clean_mac_address(mac_addr)
+    if not clean:
+        return agent_info, False, ""
+    out = dict(agent_info or {})
+    prev_mac = clean_mac_address(out.get("mac_address") or "")
+    changed = False
+    if out.get("mac_address") != clean:
+        out["mac_address"] = clean
+        changed = True
+    hist = list(out.get("mac_history") or []) if isinstance(out.get("mac_history"), list) else []
+    now = utcnow()
+    if hist and isinstance(hist[-1], dict) and hist[-1].get("mac") == clean:
+        hist[-1] = {**hist[-1], "last_seen_at": now, "via": via}
+        changed = True
+    else:
+        hist.append({"mac": clean, "first_seen_at": now, "last_seen_at": now, "via": via})
+        if len(hist) > 20:
+            hist = hist[-20:]
+        changed = True
+    out["mac_history"] = hist
+    return out, changed, (prev_mac if prev_mac and prev_mac != clean else "")
+
+
 class ExamService:
     def __init__(self):
         self._cache_lock = threading.RLock()
@@ -655,6 +698,7 @@ class ExamService:
         target: str = "",
         details: Optional[Dict] = None,
         ip: str = "",
+        mac_address: str = "",
     ) -> None:
         import logging
 
@@ -663,11 +707,23 @@ class ExamService:
         try:
             if not ip and details and isinstance(details, dict):
                 ip = str(details.get("ip") or details.get("client_ip") or "")
-            if not ip and slot_id and target:
+            if not ip:
+                ip = _REQ_IP_CTX.get("")
+            clean_mac = clean_mac_address(mac_address)
+            if not clean_mac and details and isinstance(details, dict):
+                clean_mac = clean_mac_address(details.get("mac_address") or details.get("mac") or "")
+            if not clean_mac:
+                clean_mac = clean_mac_address(_REQ_MAC_CTX.get(""))
+            if (not ip or not clean_mac) and slot_id and target:
                 try:
                     c = self.get_candidate(slot_id, target)
-                    if c and c.get("last_ip"):
-                        ip = c["last_ip"]
+                    if c:
+                        if not ip and c.get("last_ip"):
+                            ip = c["last_ip"]
+                        if not clean_mac:
+                            clean_mac = clean_mac_address(
+                                c.get("mac_address") or ((c.get("agent_info") or {}).get("mac_address") if isinstance(c.get("agent_info"), dict) else "")
+                            )
                 except Exception:
                     pass
 
@@ -680,11 +736,12 @@ class ExamService:
                 "target": target or "",
                 "details": details or {},
                 "ip": ip or "",
+                "mac_address": clean_mac or "",
                 "created_at": utcnow(),
             }
 
             logger.info(
-                f"[AUDIT] Actor: {actor} ({role}), Action: {action}, Slot: {slot_id or 'N/A'}, Target: {target or 'N/A'}, IP: {ip or 'N/A'}"
+                f"[AUDIT] Actor: {actor} ({role}), Action: {action}, Slot: {slot_id or 'N/A'}, Target: {target or 'N/A'}, IP: {ip or 'N/A'}, MAC: {clean_mac or 'N/A'}"
             )
 
             repo.insert("audit_log", audit_entry)
@@ -3845,6 +3902,13 @@ class ExamService:
             if ip and ip != "testclient" and agent_info.get("pinned_ip") != ip:
                 agent_info["pinned_ip"] = ip
                 changed_agent_info = True
+            login_mac = clean_mac_address(_REQ_MAC_CTX.get(""))
+            prev_cand_mac = clean_mac_address(cand.get("mac_address") or agent_info.get("mac_address") or "")
+            if login_mac:
+                upd["mac_address"] = login_mac
+                agent_info, mac_changed, _ = record_mac_on_agent_info(agent_info, login_mac, via="login")
+                if mac_changed:
+                    changed_agent_info = True
             if changed_agent_info:
                 upd["agent_info"] = agent_info
             if fingerprint:
@@ -3852,6 +3916,17 @@ class ExamService:
 
             events = []
             if cand["status"] == "ACTIVE":
+                if prev_cand_mac and login_mac and prev_cand_mac != login_mac:
+                    events.append(
+                        (
+                            "DEVICE_MAC_CHANGED",
+                            {
+                                "detail": f"Different device hardware MAC detected on re-login ({prev_cand_mac} → {login_mac})",
+                                "old_mac": prev_cand_mac,
+                                "new_mac": login_mac,
+                            },
+                        )
+                    )
                 if (
                     prev_session
                     and presence.get(slot["id"], cand["roll_number"])["browser_online"]
@@ -6731,6 +6806,8 @@ th{{background:#f1f5f9;}}
         row["max_violations"] = max_v
         row["is_locked"] = bool(fresh.get("is_locked"))
         row["is_anomaly"] = is_anomaly
+        row["candidate_status"] = fresh.get("status") or ""
+        row["slot_status"] = (fresh_slot.get("status") if fresh_slot else slot.get("status")) or ""
         if event_type in (
             "EXAM_STARTED",
             "AUTO_LOCKED",
@@ -6837,7 +6914,7 @@ th{{background:#f1f5f9;}}
             order=[("timestamp", True)],
             limit=min(limit, 50000),
         )
-        names: Dict[Tuple[str, str], Tuple[str, str]] = {}
+        names: Dict[Tuple[str, str], Tuple[str, str, str]] = {}
         slot_ids = {r["slot_id"] for r in rows if r.get("slot_id")}
         missing_sids: List[str] = []
         now_ts = time.time()
@@ -6845,12 +6922,12 @@ th{{background:#f1f5f9;}}
             for sid in slot_ids:
                 cn = self._cand_names_cache.get(sid)
                 if cn and (now_ts - cn[0]) < 20.0:
-                    for rn, info_pair in cn[1].items():
-                        names[(sid, rn)] = info_pair
+                    for rn, info_tuple in cn[1].items():
+                        names[(sid, rn)] = info_tuple
                 else:
                     missing_sids.append(sid)
         if missing_sids:
-            by_slot: Dict[str, Dict[str, Tuple[str, str]]] = {sid: {} for sid in missing_sids}
+            by_slot: Dict[str, Dict[str, Tuple[str, str, str]]] = {sid: {} for sid in missing_sids}
             cand_where: Any = (
                 {"slot_id": missing_sids[0]}
                 if len(missing_sids) == 1
@@ -6859,22 +6936,34 @@ th{{background:#f1f5f9;}}
             for c in repo.select(
                 "candidates",
                 cand_where,
-                columns="slot_id,roll_number,full_name,assigned_set",
+                columns="slot_id,roll_number,full_name,assigned_set,status",
                 limit=10000,
             ):
                 csid = c.get("slot_id")
                 if csid:
-                    pair = (c.get("full_name") or "", c.get("assigned_set") or "")
-                    by_slot.setdefault(csid, {})[c["roll_number"]] = pair
-                    names[(csid, c["roll_number"])] = pair
+                    triple = (c.get("full_name") or "", c.get("assigned_set") or "", c.get("status") or "")
+                    by_slot.setdefault(csid, {})[c["roll_number"]] = triple
+                    names[(csid, c["roll_number"])] = triple
             with self._cache_lock:
                 if len(self._cand_names_cache) >= 512:
                     self._cand_names_cache.clear()
                 for csid, mp in by_slot.items():
                     self._cand_names_cache[csid] = (time.time(), mp)
+        slot_status_map: Dict[str, str] = {}
+        if slot_ids:
+            for s in repo.select(
+                "exam_slots",
+                {"id": next(iter(slot_ids))} if len(slot_ids) == 1 else [("id", "in", list(slot_ids))],
+                columns="id,status",
+                limit=2000,
+            ):
+                if s.get("id"):
+                    slot_status_map[s["id"]] = s.get("status") or ""
         for r in rows:
-            n = names.get((r["slot_id"], r["roll_number"]), ("", ""))
-            r["student_name"], r["assigned_set"] = n
+            n = names.get((r["slot_id"], r["roll_number"]), ("", "", ""))
+            r["student_name"], r["assigned_set"], r["candidate_status"] = n[0], n[1], n[2]
+            if r.get("slot_id") in slot_status_map:
+                r["slot_status"] = slot_status_map[r["slot_id"]]
         return rows
 
     # ------------------------------------------------------------------ faculty controls

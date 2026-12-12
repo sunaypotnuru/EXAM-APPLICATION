@@ -47,18 +47,12 @@ export const tokens = {
   student: () => store.get('uai_student_token'),
   setStudent: (t) => store.set('uai_student_token', t),
   portal: () => {
-    if (_isNativeAppRuntime()) {
-      try { return localStorage.getItem('uai_portal_token') || store.get('uai_portal_token'); } catch { return store.get('uai_portal_token'); }
-    }
     try { localStorage.removeItem('uai_portal_token'); } catch { /* ignore */ }
     return store.get('uai_portal_token');
   },
   setPortal: (t) => {
     store.set('uai_portal_token', t);
-    try {
-      if (t && _isNativeAppRuntime()) localStorage.setItem('uai_portal_token', t);
-      else localStorage.removeItem('uai_portal_token');
-    } catch { /* ignore */ }
+    try { localStorage.removeItem('uai_portal_token'); } catch { /* ignore */ }
   },
   faculty: () => {
     if (_isNativeAppRuntime()) {

@@ -1483,9 +1483,77 @@ def _create_ssl_context(ca_cert: Optional[str] = None, state_dir: Optional[str] 
     return ctx
 
 
+_MAC_CACHE: Optional[str] = None
+_VIRTUAL_MAC_PREFIXES = ("00155d", "005056", "080027", "0a0027", "525400", "000569", "000c29", "001c14", "00163e", "001c42")
+
+
+def _format_mac(clean_hex: str) -> str:
+    return ":".join(clean_hex[i:i + 2].upper() for i in range(0, 12, 2))
+
+
+def get_primary_mac_address() -> str:
+    """Return the primary physical hardware MAC address formatted XX:XX:XX:XX:XX:XX."""
+    global _MAC_CACHE
+    if _MAC_CACHE is not None:
+        return _MAC_CACHE
+    candidates: List[str] = []
+    if _HAVE_PSUTIL and psutil is not None:
+        try:
+            stats = psutil.net_if_stats()
+            if_addrs = psutil.net_if_addrs()
+            ranked: List[Tuple[int, str]] = []
+            for iface, addrs in if_addrs.items():
+                st = stats.get(iface)
+                is_up = bool(st and getattr(st, "isup", False))
+                low_name = str(iface or "").lower()
+                is_loop = "loopback" in low_name or low_name == "lo"
+                for addr in addrs:
+                    raw = getattr(addr, "address", None)
+                    if not raw:
+                        continue
+                    clean = re.sub(r"[^0-9a-f]", "", str(raw).lower())
+                    if len(clean) != 12 or clean in ("000000000000", "ffffffffffff"):
+                        continue
+                    if int(clean, 16) == 0:
+                        continue
+                    # Prefer up physical interfaces over virtual/disconnected ones
+                    prio = 0
+                    if not is_up:
+                        prio += 2
+                    if is_loop:
+                        prio += 8
+                    if clean[:6] in _VIRTUAL_MAC_PREFIXES or any(v in low_name for v in ("vethernet", "docker", "wsl", "vmware", "virtualbox", "vbox", "utun", "awdl", "llw")):
+                        prio += 4
+                    ranked.append((prio, clean))
+            ranked.sort(key=lambda item: item[0])
+            for _prio, clean in ranked:
+                if clean not in candidates:
+                    candidates.append(clean)
+        except Exception:
+            pass
+    try:
+        node = uuid.getnode()
+        if node and (node & 0x010000000000) == 0:  # ignore multicast random fallback if possible
+            node_hex = f"{node:012x}".lower()
+            if node_hex not in ("000000000000", "ffffffffffff") and node_hex not in candidates:
+                candidates.append(node_hex)
+        elif node and not candidates:
+            node_hex = f"{node:012x}".lower()
+            if node_hex not in ("000000000000", "ffffffffffff"):
+                candidates.append(node_hex)
+    except Exception:
+        pass
+    _MAC_CACHE = _format_mac(candidates[0]) if candidates else ""
+    return _MAC_CACHE
+
+
 def post_json(url: str, payload: Dict[str, Any], timeout: float = 6.0, ca_cert: Optional[str] = None, state_dir: Optional[str] = None) -> Dict[str, Any]:
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", "User-Agent": f"ExamProctor-Agent/{AGENT_VERSION}"})
+    req_headers = {"Content-Type": "application/json", "User-Agent": f"ExamProctor-Agent/{AGENT_VERSION}"}
+    mac = get_primary_mac_address()
+    if mac:
+        req_headers["X-Device-MAC"] = mac
+    req = urllib.request.Request(url, data=data, headers=req_headers)
     context = None
     if url.lower().startswith("https://"):
         context = _create_ssl_context(ca_cert, state_dir)
@@ -2427,7 +2495,8 @@ class Watchdog:
             "os": platform.platform(),
             "agent_version": AGENT_VERSION,
             "user": getpass.getuser(),
-            "python": platform.python_version()
+            "python": platform.python_version(),
+            "mac_address": get_primary_mac_address(),
         }
         self._proc_ref = None
         self._last_fg = ""
@@ -2472,7 +2541,7 @@ class Watchdog:
                 return max(1.0, float(raw))
             except ValueError:
                 pass
-        return 120.0
+        return 300.0
 
     def _reset_offline_failsafe(self) -> None:
         self._offline_since = None
@@ -2646,6 +2715,8 @@ class Watchdog:
 
             info = dict(self.info)
             info.update(self._live_info())
+            if failures > 0:
+                info["reconnected_after_failures"] = failures
             try:
                 resp = post_json(
                     f"{self.server}/api/agent/heartbeat",
@@ -2807,7 +2878,7 @@ class Watchdog:
                     print(f"[AGENT] server unreachable ({exc}); events queued: {q_len}")
 
             # If events remain in backlog after successful transmission, flush rapidly;
-            # otherwise wait up to 8s during outages so 120s failsafe always gets >= 4 probes.
+            # otherwise wait up to 8s during outages so 300s (5-minute) failsafe always gets >= 4 probes.
             with self._lock:
                 has_pending = bool(self.events)
             idle_wait = 1.0 if getattr(self, "_exam_started", None) is False else 2.5
@@ -3120,6 +3191,9 @@ class Watchdog:
         out["foreground"] = self._last_fg
         out["vm"] = self.vm_hint
         out["sanitized"] = getattr(self, "_is_sanitized", True)
+        mac = get_primary_mac_address()
+        if mac:
+            out["mac_address"] = mac
         return out
 
     @staticmethod

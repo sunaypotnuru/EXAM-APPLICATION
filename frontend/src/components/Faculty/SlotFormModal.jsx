@@ -79,7 +79,7 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
     allow_file_create: slot?.allow_file_create ?? true,
     allow_code_completion: slot?.allow_code_completion ?? true,
     assigned_invigilators: slot?.assigned_invigilators || [],
-    late_entry_mins: slot?.late_entry_mins || 0,
+    late_entry_mins: slot ? (slot.late_entry_mins ?? 0) : 30,
     scheduled_start: toLocalDatetimeValue(slot?.scheduled_start),
     auto_enroll: false,
   }));
@@ -363,11 +363,40 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
         </div>
 
         <div className="f-section-title">Timing & papers</div>
-        <div className="f-grid4">
-          <Field label="Duration (minutes)"><input type="number" min={5} max={1440} value={f.duration_mins} onChange={set('duration_mins')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('duration_mins', f.exam_type === 'MCQ' ? 60 : 180, 5, 1440)} disabled={live} /></Field>
-          <Field label="Question sets"><input type="number" min={1} max={8} value={f.num_sets} onChange={set('num_sets')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('num_sets', 4, 1, 8)} disabled={live} /></Field>
-          <Field label="Late entry window (min)" hint="0 = no limit"><input type="number" min={0} value={f.late_entry_mins} onChange={set('late_entry_mins')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('late_entry_mins', 0, 0, 720)} /></Field>
-          <Field label="Scheduled start"><input type="datetime-local" value={f.scheduled_start} onChange={set('scheduled_start')} disabled={live} /></Field>
+        <div className="f-grid4" style={{ alignItems: 'start' }}>
+          <Field label={<span style={{ whiteSpace: 'nowrap' }}>Duration (minutes)</span>}><input type="number" min={5} max={1440} value={f.duration_mins} onChange={set('duration_mins')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('duration_mins', f.exam_type === 'MCQ' ? 60 : 180, 5, 1440)} disabled={live} /></Field>
+          <Field label={<span style={{ whiteSpace: 'nowrap' }}>Question sets</span>}><input type="number" min={1} max={8} value={f.num_sets} onChange={set('num_sets')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('num_sets', 4, 1, 8)} disabled={live} /></Field>
+          <Field
+            label={<span style={{ whiteSpace: 'nowrap', letterSpacing: '0.02em' }}>Late entry window (min)</span>}
+            hint={
+              <span>
+                {Number(f.late_entry_mins) > 0
+                  ? `${+(Number(f.late_entry_mins) / 60).toFixed(2)} hrs from start · 0 = no limit`
+                  : '0 = no limit (anytime)'}
+                <span style={{ display: 'inline-flex', gap: 4, marginLeft: 6, flexWrap: 'wrap' }}>
+                  {[[30, '30m'], [60, '1h'], [120, '2h'], [0, 'None']].map(([mins, lbl]) => (
+                    <button
+                      key={lbl}
+                      type="button"
+                      className="f-link"
+                      style={{
+                        fontSize: '.68rem',
+                        fontWeight: Number(f.late_entry_mins) === mins ? 800 : 600,
+                        textDecoration: 'underline',
+                        padding: '0 2px',
+                      }}
+                      onClick={() => setF((prev) => ({ ...prev, late_entry_mins: mins }))}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </span>
+              </span>
+            }
+          >
+            <input type="number" min={0} max={1440} value={f.late_entry_mins} onChange={set('late_entry_mins')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('late_entry_mins', 30, 0, 1440)} />
+          </Field>
+          <Field label={<span style={{ whiteSpace: 'nowrap' }}>Exam start time</span>} hint="Scheduled start date & time"><input type="datetime-local" value={f.scheduled_start} onChange={set('scheduled_start')} disabled={live} /></Field>
         </div>
 
         {f.exam_type === 'MCQ' ? (

@@ -349,7 +349,8 @@ button:disabled, button[disabled], button.banned {
 .f-table th { position: sticky; top: 0; background: #f8fafc; text-align: left; font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; color: #64748b; font-weight: 800; padding: 9px 10px; border-bottom: 1px solid var(--l-border); z-index: 1; }
 .f-table td { padding: 9px 10px; border-bottom: 1px solid #eef2f7; vertical-align: middle; }
 .f-table tr.clickable { cursor: pointer; } .f-table tr.clickable:hover td, .f-table tbody tr:hover td { background: #f8fbff; }
-.f-table .f-detail { max-width: 380px; color: #334155; font-size: .78rem; }
+.f-table .f-detail { max-width: 380px; color: #334155; font-size: .78rem; overflow-wrap: anywhere; word-break: break-word; }
+.f-audit-table th, .f-audit-table td { white-space: nowrap; }
 .sev-row-CRITICAL td:first-child { box-shadow: inset 3px 0 0 var(--sev-critical); } .sev-row-HIGH td:first-child { box-shadow: inset 3px 0 0 var(--sev-high); }
 .f-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 46px 20px; color: #94a3b8; text-align: center; } .f-empty p { font-size: .9rem; }
 .f-feed { display: flex; flex-direction: column; gap: 2px; max-height: 480px; overflow-y: auto; }

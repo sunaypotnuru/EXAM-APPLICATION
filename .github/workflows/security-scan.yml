@@ -175,6 +175,8 @@ jobs:
     steps:
       - name: Download all reports
         uses: actions/download-artifact@v4
+        with:
+          pattern: '*report*'
         continue-on-error: true
 
       - name: Generate summary

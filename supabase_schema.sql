@@ -170,6 +170,7 @@ CREATE TABLE IF NOT EXISTS public.candidates (
     active_session_id   TEXT NOT NULL DEFAULT '',
     login_count         INTEGER NOT NULL DEFAULT 0,
     last_ip             TEXT NOT NULL DEFAULT '',
+    mac_address         TEXT NOT NULL DEFAULT '',
     last_user_agent     TEXT NOT NULL DEFAULT '',
     client_fingerprint  TEXT NOT NULL DEFAULT '',
     last_seen_at        TIMESTAMPTZ,
@@ -313,6 +314,7 @@ CREATE TABLE IF NOT EXISTS public.audit_log (
     target      TEXT NOT NULL DEFAULT '',
     details     JSONB NOT NULL DEFAULT '{}'::jsonb,
     ip          TEXT NOT NULL DEFAULT '',
+    mac_address TEXT NOT NULL DEFAULT '',
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_audit_time ON public.audit_log(created_at DESC);
@@ -420,6 +422,7 @@ ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS latest_snapshot_at TIMEST
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published_at TIMESTAMPTZ;
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS transcript_published_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS mac_address TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 -- 5b. Code Drafts
@@ -440,6 +443,7 @@ ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS slot_id TEXT NOT NULL DEFA
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.audit_log ADD COLUMN IF NOT EXISTS mac_address TEXT NOT NULL DEFAULT '';
 
 -- -----------------------------------------------------------------------------
 -- Aggregation views (security_invoker so RLS of the caller applies)
@@ -471,7 +475,7 @@ LEFT JOIN (
 CREATE OR REPLACE VIEW public.v_candidate_summary WITH (security_invoker = true) AS
 SELECT c.id, c.slot_id, c.roll_number, c.full_name, c.password_plain, c.assigned_set, c.status,
        c.is_locked, c.lock_reason, c.is_paused, c.pause_started_at, c.paused_total_secs,
-       c.extra_mins, c.start_time, c.end_time, c.login_count, c.last_ip, c.last_user_agent,
+       c.extra_mins, c.start_time, c.end_time, c.login_count, c.last_ip, c.mac_address, c.last_user_agent,
        c.last_seen_at, c.agent_last_seen_at, c.agent_info, c.violation_points,
        c.strike_reset_at, c.keystrokes,
        (c.first_snapshot_b64 <> '')  AS has_first_snapshot,

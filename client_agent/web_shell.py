@@ -32,6 +32,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
@@ -51,6 +52,63 @@ except Exception:
 
 
 _LOG = logging.getLogger("examproctor.web_shell")
+_SHELL_MAC_CACHE: Optional[str] = None
+_VIRTUAL_MAC_OUIDS = ("00155d", "005056", "080027", "0a0027", "525400", "000569", "000c29", "001c14", "00163e", "001c42")
+
+
+def _get_device_mac_address() -> str:
+    """Resolve primary physical hardware MAC address formatted XX:XX:XX:XX:XX:XX."""
+    global _SHELL_MAC_CACHE
+    if _SHELL_MAC_CACHE is not None:
+        return _SHELL_MAC_CACHE
+    candidates: List[str] = []
+    try:
+        import psutil  # type: ignore
+        stats = psutil.net_if_stats()
+        ranked: List[Tuple[int, str]] = []
+        for iface, addrs in psutil.net_if_addrs().items():
+            st = stats.get(iface)
+            is_up = bool(st and getattr(st, "isup", False))
+            low_name = str(iface or "").lower()
+            is_loop = "loopback" in low_name or low_name == "lo"
+            for addr in addrs:
+                raw = getattr(addr, "address", None)
+                if not raw:
+                    continue
+                clean = re.sub(r"[^0-9a-f]", "", str(raw).lower())
+                if len(clean) != 12 or clean in ("000000000000", "ffffffffffff") or int(clean, 16) == 0:
+                    continue
+                prio = 0
+                if not is_up:
+                    prio += 2
+                if is_loop:
+                    prio += 8
+                if clean[:6] in _VIRTUAL_MAC_OUIDS or any(v in low_name for v in ("vethernet", "docker", "wsl", "vmware", "virtualbox", "vbox", "utun", "awdl", "llw")):
+                    prio += 4
+                ranked.append((prio, clean))
+        ranked.sort(key=lambda item: item[0])
+        for _prio, clean in ranked:
+            if clean not in candidates:
+                candidates.append(clean)
+    except Exception:
+        pass
+    try:
+        node = uuid.getnode()
+        if node:
+            node_hex = f"{node:012x}".lower()
+            if node_hex not in ("000000000000", "ffffffffffff") and (candidates or (node & 0x010000000000) == 0):
+                if node_hex not in candidates:
+                    candidates.append(node_hex)
+            elif node_hex not in ("000000000000", "ffffffffffff") and not candidates:
+                candidates.append(node_hex)
+    except Exception:
+        pass
+    if candidates:
+        c = candidates[0]
+        _SHELL_MAC_CACHE = ":".join(c[i:i + 2].upper() for i in range(0, 12, 2))
+    else:
+        _SHELL_MAC_CACHE = ""
+    return _SHELL_MAC_CACHE
 
 _BLOCKED_VALUE_FLAGS = (
     "--remote-debugging-port",
@@ -1263,6 +1321,10 @@ def launch_kiosk_shell(
             if not is_url_allowed(target, origin):
                 _LOG.warning("Blocked disallowed request URL: %s", target)
                 info.block(True)
+                return
+            mac = _get_device_mac_address()
+            if mac and target.lower().startswith(origin.lower()):
+                info.setHttpHeader(b"X-Device-MAC", mac.encode("ascii"))
 
     class HardenedExamPage(QWebEnginePage):
         def __init__(self, profile: QWebEngineProfile, owner_win: "ExamMainWindow") -> None:
@@ -1558,6 +1620,10 @@ def launch_kiosk_shell(
                 return
             _finish_emit()
 
+        @Slot(result=str)
+        def getDeviceMac(self) -> str:
+            return _get_device_mac_address()
+
         @Slot(str)
         def syncTitleBar(self, payload_json: str) -> None:
             try:
@@ -1696,8 +1762,8 @@ a.btn,button.btn{{cursor:pointer;padding:10px 16px;border-radius:10px;font-size:
 a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
 </style></head><body><div class="card">
 <div class="badge">OFFLINE FAILSAFE ACTIVATED</div>
-<h1>Exam Server Unreachable (&gt; 2 Minutes)</h1>
-<p>The exam server remained unreachable for over 2 minutes, so ExamProctor has automatically unlocked your screen and restored your workstation controls (Dock, taskbar, trackpad gestures, Bluetooth, and audio).</p>
+<h1>Exam Server Unreachable (&gt; 5 Minutes)</h1>
+<p>The exam server remained unreachable for over 5 minutes, so ExamProctor has automatically unlocked your screen and restored your workstation controls (Dock, taskbar, trackpad gestures, Bluetooth, and audio).</p>
 <p>All code and answers saved before the outage remain safely stored on the server. Please notify your invigilator or click Reconnect once the network is restored.</p>
 <div class="actions">
 <a class="btn primary" href="{origin}/">Reconnect to Portal</a>
@@ -1986,21 +2052,13 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self.setWindowTitle(app_display_name)
             self._apply_resolved_icon()
 
-            # Persistent isolated WebEngine profiles for Desktop Portal + Faculty so first login stays signed in
-            # until explicit logout. Legacy CLI `--launch-uri` standalone runs remain ephemeral.
+            # Persistent isolated WebEngine profile ONLY for Faculty so instructors stay signed in;
+            # Student sessions ALWAYS use ephemeral off-the-record profiles so closing the app clears credentials.
             if is_faculty_role:
                 fac_storage, fac_cache = _role_webengine_storage_dirs("ExamProctorFaculty")
                 self._profile = QWebEngineProfile("ExamProctorFaculty", self)
                 self._profile.setPersistentStoragePath(str(fac_storage))
                 self._profile.setCachePath(str(fac_cache))
-                self._profile.setPersistentCookiesPolicy(
-                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
-                )
-            elif not kiosk_locked:
-                stu_storage, stu_cache = _role_webengine_storage_dirs("ExamProctor")
-                self._profile = QWebEngineProfile("ExamProctorStudent", self)
-                self._profile.setPersistentStoragePath(str(stu_storage))
-                self._profile.setCachePath(str(stu_cache))
                 self._profile.setPersistentCookiesPolicy(
                     QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
                 )

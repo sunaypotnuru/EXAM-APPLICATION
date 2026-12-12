@@ -258,6 +258,7 @@ class SupabaseBackend:
             "active_session_id",
             "login_count",
             "last_ip",
+            "mac_address",
             "last_user_agent",
             "client_fingerprint",
             "last_seen_at",
@@ -1522,6 +1523,7 @@ class SQLiteBackend:
                 ("active_session_id", "TEXT DEFAULT ''"),
                 ("login_count", "INTEGER DEFAULT 0"),
                 ("last_ip", "TEXT DEFAULT ''"),
+                ("mac_address", "TEXT DEFAULT ''"),
                 ("last_user_agent", "TEXT DEFAULT ''"),
                 ("client_fingerprint", "TEXT DEFAULT ''"),
                 ("agent_last_seen_at", "TEXT"),
@@ -1674,6 +1676,7 @@ class SQLiteBackend:
                 ("target", "TEXT DEFAULT ''"),
                 ("details", "TEXT DEFAULT '{}'"),
                 ("ip", "TEXT DEFAULT ''"),
+                ("mac_address", "TEXT DEFAULT ''"),
             ])
 
             cur.execute("""

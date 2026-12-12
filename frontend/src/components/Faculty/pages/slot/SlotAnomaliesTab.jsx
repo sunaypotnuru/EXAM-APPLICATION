@@ -9,6 +9,7 @@ export default function SlotAnomaliesTab({ slot, go }) {
   const toast = useToast();
   const live = useContext(LiveContext);
   const { data, reload } = useAsync(() => facultyApi.slotTelemetry(slot.id, { limit: 600 }), [slot.id]);
+  const { data: candData, reload: reloadCands } = useAsync(() => facultyApi.candidates(slot.id), [slot.id]);
   const [liveEvents, setLiveEvents] = useState([]);
   const [lockTarget, setLockTarget] = useState(null);
   const [lockReason, setLockReason] = useState('');
@@ -19,16 +20,25 @@ export default function SlotAnomaliesTab({ slot, go }) {
     const isConn = !!live?.connected;
     if (isConn && !wasConnectedRef.current) {
       reload();
+      reloadCands();
     }
     wasConnectedRef.current = isConn;
-  }, [live?.connected, reload]);
+  }, [live?.connected, reload, reloadCands]);
 
   useLiveEvent((m) => {
     const sid = m.slot_id || m.telemetry?.slot_id;
     if (m.event === 'telemetry' && sid === slot.id && m.telemetry) {
       setLiveEvents((r) => [{ ...m.telemetry, _slot_id: sid }, ...r]);
+    } else if (sid === slot.id && ['candidate_changed', 'submission', 'submission_removed', 'slot_changed'].includes(m.event)) {
+      reload();
+      reloadCands();
     }
-  }, [slot.id]);
+  }, [slot.id, reload, reloadCands]);
+
+  const candidateStatusMap = useMemo(
+    () => Object.fromEntries((candData?.candidates || []).map((c) => [c.roll_number, c.status])),
+    [candData]
+  );
 
   const rows = useMemo(() => {
     const initial = data?.telemetry || [];
@@ -61,7 +71,7 @@ export default function SlotAnomaliesTab({ slot, go }) {
   if (!data) return <div className="f-center-pad"><div className="spinner" /></div>;
   return (
     <>
-      <section className="f-card"><AnomalyTable rows={rows} onLock={slot.status === 'LAUNCHED' ? lock : null} onView={(t) => go('slots', slot.id, 'monitor', t.roll_number)} /></section>
+      <section className="f-card"><AnomalyTable rows={rows} slotStatus={slot.status} candidateStatusMap={candidateStatusMap} onLock={lock} onView={(t) => go('slots', slot.id, 'monitor', t.roll_number)} /></section>
       {lockTarget && (
         <Modal
           title={`Lock ${lockTarget.roll_number}?`}
