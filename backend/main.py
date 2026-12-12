@@ -2278,7 +2278,7 @@ def student_in_person_unlock(
         "success": True,
         "message": "Workstation successfully unlocked.",
         "is_locked": False,
-        "candidate": unlocked_cand,
+        "candidate": _public_candidate(unlocked_cand, role="INVIGILATOR"),
     }
 
 

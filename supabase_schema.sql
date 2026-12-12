@@ -477,7 +477,7 @@ SELECT c.id, c.slot_id, c.roll_number, c.full_name, c.password_plain, c.assigned
        c.is_locked, c.lock_reason, c.is_paused, c.pause_started_at, c.paused_total_secs,
        c.extra_mins, c.start_time, c.end_time, c.login_count, c.last_ip, c.mac_address, c.last_user_agent,
        c.last_seen_at, c.agent_last_seen_at, c.agent_info, c.violation_points,
-       c.strike_reset_at, c.keystrokes,
+       c.strike_reset_at, c.mcq_responses, c.keystrokes,
        (c.first_snapshot_b64 <> '')  AS has_first_snapshot,
        (c.latest_snapshot_b64 <> '') AS has_latest_snapshot,
        c.first_snapshot_at, c.latest_snapshot_at,

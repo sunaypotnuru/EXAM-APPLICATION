@@ -133,6 +133,11 @@ def test_emergency_restore_script_endpoints(client):
     assert b"explorer.exe" in win_resp.content
     assert b"ThreeFingerSlideEnabled" in win_resp.content
     assert b"bthserv" in win_resp.content
+    assert b"S-1-12-1-" in win_resp.content
+    assert b"touchpad_lock_backup.json" in win_resp.content
+    assert b"Synaptics" in win_resp.content
+    assert b"ExamProctor - Lock*" in win_resp.content
+    assert b"'ExamProctor - *'" not in win_resp.content
 
     mac_head = client.head("/api/kiosk/restore-script/macos")
     assert mac_head.status_code == 200
@@ -145,6 +150,10 @@ def test_emergency_restore_script_endpoints(client):
     assert b"TrackpadThreeFingerHorizSwipeGesture" in mac_resp.content
     assert b"IOBluetoothPreferenceSetControllerPowerState" in mac_resp.content
     assert b"com.apple.symbolichotkeys" in mac_resp.content
+    assert b"MouseTwoFingerHorizSwipeGesture" in mac_resp.content
+    assert b"EnableTilingByEdgeDrag" in mac_resp.content
+    assert b"in.universalai.examproctor" in mac_resp.content
+    assert b"wvous-tl-corner" in mac_resp.content
 
     bad_resp = client.get("/api/kiosk/restore-script/beos")
     assert bad_resp.status_code == 400
@@ -187,3 +196,46 @@ def test_frontend_short_name_preserves_admin_casing():
         for line in src.splitlines():
             if "short_name" in line:
                 assert ".toUpperCase()" not in line, f"{rel} still uppercases short_name: {line}"
+
+
+def test_student_unlock_redacts_sensitive_candidate_fields(client, fac):
+    from conftest import student_login, auth
+    from exam_service import service
+
+    client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": "UNLOCKSEC01", "full_name": "Unlock Sec Tester", "year": "2nd Year", "password": "pw-unlock-1"},
+    )
+    sl_r = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIEXAM-UNLOCK-SEC",
+            "exam_title": "Unlock Redaction Test",
+            "subject_id": "sub-002",
+            "faculty_in_charge": "Dr. Sec",
+            "target_year": "2nd Year",
+            "entry_password": "enter-sec",
+            "viva_password": "viva-sec",
+            "finish_password": "finish-sec",
+            "duration_mins": 30,
+            "num_sets": 1,
+            "sql_dialect": "sqlite",
+            "require_agent": False,
+            "auto_enroll": True,
+        },
+    )
+    assert sl_r.status_code == 200, sl_r.text
+    slot_id = sl_r.json()["slot"]["id"]
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+    login_r = student_login(client, "UAIEXAM-UNLOCK-SEC", "UNLOCKSEC01", password="pw-unlock-1", entry="enter-sec")
+    assert login_r.status_code == 200, login_r.text
+    shdr = auth(login_r)
+    service.set_lock(slot_id, "UNLOCKSEC01", True, {"email": "admin@institution.edu", "role": "SUPER_ADMIN", "full_name": "Admin"}, "test")
+    resp = client.post("/api/student/unlock", headers=shdr, json={"password": "finish-sec"})
+    assert resp.status_code == 200, resp.text
+    cand_pub = resp.json().get("candidate") or {}
+    assert cand_pub.get("is_locked") is False
+    for secret_col in ("password_hash", "password_plain", "active_session_id"):
+        assert secret_col not in cand_pub

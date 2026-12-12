@@ -63,8 +63,8 @@ reg add "HKCU\Control Panel\Desktop" /v "ScreenSaveActive" /t REG_SZ /d "1" /f >
 reg add "HKCU\Control Panel\Desktop" /v "ForegroundLockTimeout" /t REG_DWORD /d 0 /f >nul 2>&1
 reg add "HKCU\Control Panel\Desktop" /v "TouchGestureSetting" /t REG_DWORD /d 1 /f >nul 2>&1
 
-:: Also clear policies in any loaded HKU user SID hives (when running elevated)
-for /f "tokens=*" %%S in ('reg query HKU 2^>nul ^| findstr /R /I "^HKEY_USERS\\S-1-5-21-" ^| findstr /V /I "_Classes"') do (
+:: Also clear policies in any loaded HKU user SID hives (local S-1-5-21-* and Entra ID S-1-12-1-*)
+for /f "tokens=*" %%S in ('reg query HKU 2^>nul ^| findstr /R /I "^HKEY_USERS\\S-1-5-21- ^HKEY_USERS\\S-1-12-1-" ^| findstr /V /I "_Classes"') do (
     for %%K in (DisableTaskMgr DisableLockWorkstation DisableChangePassword DisableRegistryTools HideFastUserSwitching NoLogoff) do (
         reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Policies\System" /v "%%K" /f >nul 2>&1
     )
@@ -75,8 +75,12 @@ for /f "tokens=*" %%S in ('reg query HKU 2^>nul ^| findstr /R /I "^HKEY_USERS\\S
     reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\System" /v "AllowClipboardHistory" /f >nul 2>&1
     reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "DisabledHotkeys" /f >nul 2>&1
     reg add "%%S\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "TaskbarSd" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg add "%%S\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v "AutoRestartShell" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg delete "%%S\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" /v "Shell" /f >nul 2>&1
+    reg add "%%S\Control Panel\Desktop" /v "TouchGestureSetting" /t REG_DWORD /d 1 /f >nul 2>&1
     reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\EdgeUI" /v "AllowEdgeSwipe" /f >nul 2>&1
     reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\EdgeUI" /v "TurnOffMultitaskingGestures" /f >nul 2>&1
+    reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\EdgeUI" /f >nul 2>&1
 )
 
 :: 3. Restore Accessibility keys (FilterKeys / StickyKeys / ToggleKeys)
@@ -97,16 +101,65 @@ echo [4/7] Restoring Precision Touchpad 3-finger ^& 4-finger gestures...
 if exist "%ProgramData%\ExamProctor\state\orig_touchpad.reg" (
     reg import "%ProgramData%\ExamProctor\state\orig_touchpad.reg" >nul 2>&1
 )
+if exist "%ProgramData%\ExamProctor\state\touchpad_lock_backup.json" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+        "try { $tp = Get-Content -Raw '%ProgramData%\ExamProctor\state\touchpad_lock_backup.json' | ConvertFrom-Json; " ^
+        "foreach ($prop in $tp.PSObject.Properties) { " ^
+        "$parts = $prop.Name -split '\|'; $tag = $parts[0]; " ^
+        "$hive = if ($tag -eq 'HKLM') { 'HKLM:' } elseif ($tag -match '^S-1-') { 'Registry::HKEY_USERS\' + $tag } else { continue }; " ^
+        "$val = [int]$prop.Value.v; " ^
+        "if ($parts.Length -eq 2 -and $parts[1] -eq 'TouchGestureSetting') { Set-ItemProperty -Path ($hive + '\Control Panel\Desktop') -Name 'TouchGestureSetting' -Value $val -ErrorAction SilentlyContinue } " ^
+        "elseif ($parts.Length -eq 3 -and $parts[1] -eq 'PTP') { Set-ItemProperty -Path ($hive + '\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad') -Name $parts[2] -Value $val -ErrorAction SilentlyContinue } " ^
+        "elseif ($parts.Length -eq 3 -and $parts[1] -eq 'EDGEUI') { $ep = $hive + '\SOFTWARE\Policies\Microsoft\Windows\EdgeUI'; if (Test-Path $ep) { Set-ItemProperty -Path $ep -Name $parts[2] -Value $val -ErrorAction SilentlyContinue } } " ^
+        "} } catch {}" >nul 2>&1
+)
 for %%H in (HKCU HKLM) do (
     for %%T in (
         ThreeFingerSlideEnabled FourFingerSlideEnabled ThreeFingerTapEnabled FourFingerTapEnabled
-        ThreeFingerSwipeEnabled FourFingerSwipeEnabled EnableEdgy AllowEdgeSwipe
+        ThreeFingerSwipeEnabled FourFingerSwipeEnabled ThreeFingerSlideHorzAction ThreeFingerSlideVertAction
+        FourFingerSlideHorzAction FourFingerSlideVertAction ThreeFingerTapAction FourFingerTapAction
+        ThreeFingerHorzAction ThreeFingerUpAction ThreeFingerDownAction
+        FourFingerHorzAction FourFingerUpAction FourFingerDownAction EnableEdgy AllowEdgeSwipe
     ) do (
+        reg query "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" >nul 2>&1 && (
+            reg add "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" /t REG_DWORD /d 1 /f >nul 2>&1
+        )
+    )
+    for %%T in (ThreeFingerSlideEnabled FourFingerSlideEnabled ThreeFingerTapEnabled FourFingerTapEnabled ThreeFingerSwipeEnabled FourFingerSwipeEnabled EnableEdgy AllowEdgeSwipe) do (
         reg add "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" /t REG_DWORD /d 1 /f >nul 2>&1
+    )
+    for %%P in (
+        "%%H\Software\Elantech\SmartPad"
+        "%%H\Software\Elantech\Gesture"
+    ) do (
+        for %%K in (ThreeFinger_Swipe_Enable ThreeFinger_Tap_Enable FourFinger_Swipe_Enable FourFinger_Tap_Enable Edge_Swipe_Enable 3FingerSlideEnabled 4FingerSlideEnabled SwitchWindow_Enable ShowDesktop_Enable) do (
+            reg query %%P /v "%%K" >nul 2>&1 && reg add %%P /v "%%K" /t REG_DWORD /d 1 /f >nul 2>&1
+        )
+    )
+    for %%P in (
+        "%%H\Software\Synaptics\SynTP\Defaults"
+        "%%H\Software\Synaptics\SynTPEnh"
+    ) do (
+        for %%K in (3FingerGestures 4FingerGestures 3FingerSwipe 4FingerSwipe MultiFingerGestures) do (
+            reg query %%P /v "%%K" >nul 2>&1 && reg add %%P /v "%%K" /t REG_DWORD /d 1 /f >nul 2>&1
+        )
+    )
+    for %%P in (
+        "%%H\Software\Alps\Apoint\Gesture"
+        "%%H\Software\Alps\Apoint"
+    ) do (
+        for %%K in (ThreeFingerGesture FourFingerGesture ThreeFingerSwipe FourFingerSwipe MultiFingerEnable) do (
+            reg query %%P /v "%%K" >nul 2>&1 && reg add %%P /v "%%K" /t REG_DWORD /d 1 /f >nul 2>&1
+        )
+    )
+    reg query "%%H\Software\ASUS\ASUS Smart Gesture" /v "ThreeFingerSwipe" >nul 2>&1 && (
+        for %%K in (ThreeFingerSwipe FourFingerSwipe ThreeFingerTap FourFingerTap) do (
+            reg add "%%H\Software\ASUS\ASUS Smart Gesture" /v "%%K" /t REG_DWORD /d 1 /f >nul 2>&1
+        )
     )
 )
 
-:: 5. Remove ExamProctor Windows Firewall rules
+:: 5. Remove ExamProctor student lockdown firewall rules (preserving server host rules if present)
 echo [5/7] Removing ExamProctor firewall restrictions...
 for %%R in (
     "ExamProctor - HTTP (Port 8080)" "ExamProctor - HTTP (Port 8000)" "ExamProctor - HTTP (Port 80)"
@@ -121,15 +174,18 @@ for %%R in (
 )
 netsh advfirewall set allprofiles firewallpolicy blockinbound,allowoutbound >nul 2>&1
 
-:: 6. Re-enable Clipboard, Bluetooth & Audio services, radios, and PnP devices
+:: 6. Re-enable Clipboard, Bluetooth & Audio services, remote-support manual start, radios, and PnP devices
 echo [6/7] Re-enabling Clipboard, Bluetooth Radio, Audio services ^& Win32 SPI state...
 for %%S in (cbdhsvc bthserv Audiosrv) do (
     sc config %%S start= auto >nul 2>&1
     net start %%S >nul 2>&1
 )
+for %%R in (chromoting "Chrome Remote Desktop Service" TeamViewer AnyDesk rustdesk) do (
+    sc query %%R >nul 2>&1 && sc config %%R start= demand >nul 2>&1
+)
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "try { Get-NetFirewallRule -DisplayName 'ExamProctor - *','UAI Exam - *','*sandbox*block*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}; " ^
+    "try { Get-NetFirewallRule -DisplayName 'ExamProctor - Lock*','ExamProctor - Server (Port *','ExamProctor - HTTP*','ExamProctor - HTTPS*','ExamProctor - Dev Port*','ExamProctor - WebSocket','UAI Exam - *','*sandbox*block*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}; " ^
     "try { Get-PnpDevice -Class Bluetooth,AudioEndpoint,Mouse,HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -or $_.ConfigManagerErrorCode -eq 22 } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}; " ^
     "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null = [Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType=WindowsRuntime]; " ^
     "$op = [Windows.Devices.Radios.Radio]::GetRadiosAsync(); " ^
@@ -144,7 +200,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
     "foreach ($cls in @('Shell_TrayWnd','Shell_SecondaryTrayWnd')) { $h = $u::FindWindowW($cls, $null); if ($h -ne [IntPtr]::Zero) { $null = $u::ShowWindow($h, 5); $null = $u::EnableWindow($h, $true) } }; " ^
     "foreach ($p in @('Policy','PrecisionTouchPad','TouchGestureSetting')) { $null = $u::SendNotifyMessageW([IntPtr](-1), 0x001A, [IntPtr]::Zero, $p) } } catch {}" >nul 2>&1
 
-:: 7. Ensure Windows Explorer / Taskbar shell is running and clean stale crash checkpoint if no exam is running
+:: 7. Ensure Windows Explorer / Taskbar shell is running and clean stale crash checkpoint / backup files if no exam is running
 echo [7/7] Verifying Windows Explorer (Taskbar ^& Desktop)...
 tasklist /FI "IMAGENAME eq explorer.exe" 2>nul | find /I "explorer.exe" >nul
 if errorlevel 1 (
@@ -152,8 +208,8 @@ if errorlevel 1 (
 )
 tasklist /FI "IMAGENAME eq ExamProctor.exe" 2>nul | find /I "ExamProctor.exe" >nul
 if errorlevel 1 (
-    if exist "%ProgramData%\ExamProctor\state\recovery_checkpoint.json" (
-        del /F /Q "%ProgramData%\ExamProctor\state\recovery_checkpoint.json" >nul 2>&1
+    for %%F in (recovery_checkpoint.json touchpad_lock_backup.json orig_bt_radio.json) do (
+        if exist "%ProgramData%\ExamProctor\state\%%F" del /F /Q "%ProgramData%\ExamProctor\state\%%F" >nul 2>&1
     )
 )
 

@@ -49,95 +49,198 @@ else
     echo "[1/6] /Applications/ExamProctor.app not found; running standalone macOS restore..."
 fi
 
-# 2. If saved pre-exam backup state exists (~/.uai_exam), restore exact snapshot first
+# 2. If saved pre-exam backup state exists (~/.uai_exam/dock_state.json), restore exact snapshot first
 STATE_DIR="$USER_HOME/.uai_exam"
 DOCK_JSON="$STATE_DIR/dock_state.json"
+RESTORED_FROM_SNAPSHOT=0
 if [ -f "$DOCK_JSON" ] && command -v python3 >/dev/null 2>&1; then
-    echo "[2/6] Applying saved Dock & SymbolicHotKeys snapshot..."
+    echo "[2/6] Applying saved Dock, Trackpad, Mouse, WindowManager & SymbolicHotKeys snapshot..."
     run_as_user python3 - "$DOCK_JSON" <<'PYEOF'
 import json, os, subprocess, sys, tempfile
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
         saved = json.load(fh)
-    sym_xml = saved.get("symhotkeys:xml")
-    if sym_xml:
-        with tempfile.NamedTemporaryFile(suffix=".plist", delete=False) as tf:
-            tf.write(str(sym_xml).encode("utf-8"))
-            tp = tf.name
-        try:
-            subprocess.run(["defaults", "import", "com.apple.symbolichotkeys", tp], check=False)
-        finally:
-            try:
-                os.unlink(tp)
-            except OSError:
-                pass
+    if not isinstance(saved, dict):
+        sys.exit(0)
+    tp_doms = {
+        "com.apple.AppleMultitouchTrackpad",
+        "com.apple.driver.AppleBluetoothMultitouch.trackpad",
+        "com.apple.AppleMultitouchMouse",
+        "com.apple.driver.AppleBluetoothMultitouch.mouse",
+    }
+    dock_bools = {
+        "autohide", "mcx-expose-disabled", "showMissionControlGestureEnabled",
+        "showAppExposeGestureEnabled", "showLaunchpadGestureEnabled",
+        "showDesktopGestureEnabled", "workspaces-auto-swoosh",
+    }
+    for entry, v in saved.items():
+        if ":" not in entry:
+            prefix, k = "dock", entry
+        else:
+            prefix, k = entry.split(":", 1)
+        if prefix == "dock":
+            if v is None:
+                subprocess.run(["defaults", "delete", "com.apple.dock", k], check=False)
+            elif k in dock_bools:
+                subprocess.run(["defaults", "write", "com.apple.dock", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+            elif k == "autohide-delay":
+                subprocess.run(["defaults", "write", "com.apple.dock", k, "-float", str(v)], check=False)
+            else:
+                subprocess.run(["defaults", "write", "com.apple.dock", k, "-int", str(v)], check=False)
+        elif prefix in tp_doms:
+            if v is None:
+                subprocess.run(["defaults", "delete", prefix, k], check=False)
+            else:
+                subprocess.run(["defaults", "write", prefix, k, "-int", str(v)], check=False)
+        elif prefix == "currenthost" and ":" in k:
+            dh, kh = k.split(":", 1)
+            if v is None:
+                subprocess.run(["defaults", "-currentHost", "delete", dh, kh], check=False)
+            else:
+                subprocess.run(["defaults", "-currentHost", "write", dh, kh, "-int", str(v)], check=False)
+        elif prefix in ("global", "currenthost_global", "examproctor"):
+            cmd = ["defaults", "-currentHost"] if prefix == "currenthost_global" else ["defaults"]
+            dom = "-g" if prefix != "examproctor" else "in.universalai.examproctor"
+            if v is None:
+                subprocess.run(cmd + ["delete", dom, k], check=False)
+            else:
+                subprocess.run(cmd + ["write", dom, k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+        elif prefix == "wm":
+            if v is None:
+                subprocess.run(["defaults", "delete", "com.apple.WindowManager", k], check=False)
+            else:
+                subprocess.run(["defaults", "write", "com.apple.WindowManager", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+        elif prefix == "hitoolbox":
+            if v is None:
+                subprocess.run(["defaults", "delete", "com.apple.HIToolbox", k], check=False)
+            elif k == "AppleDictationAutoEnable":
+                subprocess.run(["defaults", "write", "com.apple.HIToolbox", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+            else:
+                subprocess.run(["defaults", "write", "com.apple.HIToolbox", k, "-int", str(v)], check=False)
+        elif prefix == "symhotkeys" and k == "xml":
+            if v:
+                with tempfile.NamedTemporaryFile(suffix=".plist", delete=False) as tf:
+                    tf.write(str(v).encode("utf-8"))
+                    tp = tf.name
+                try:
+                    os.chmod(tp, 0o644)
+                    subprocess.run(["defaults", "import", "com.apple.symbolichotkeys", tp], check=False)
+                finally:
+                    try:
+                        os.unlink(tp)
+                    except OSError:
+                        pass
+            else:
+                subprocess.run(["defaults", "delete", "com.apple.symbolichotkeys"], check=False)
 except Exception:
     pass
 PYEOF
+    RESTORED_FROM_SNAPSHOT=1
 else
     echo "[2/6] Clearing locked symbolic hotkeys (Cmd+Space / Mission Control)..."
     run_as_user defaults delete com.apple.symbolichotkeys
 fi
 
-# 3. Restore Dock, Mission Control, Expose, Spaces, WindowManager & HIToolbox
-echo "[3/6] Restoring Dock, Mission Control, Spaces & Stage Manager..."
-run_as_user defaults write com.apple.dock autohide -bool false
-run_as_user defaults delete com.apple.dock autohide-delay
-run_as_user defaults write com.apple.dock mcx-expose-disabled -bool false
-run_as_user defaults write com.apple.dock showMissionControlGestureEnabled -bool true
-run_as_user defaults write com.apple.dock showAppExposeGestureEnabled -bool true
-run_as_user defaults write com.apple.dock showLaunchpadGestureEnabled -bool true
-run_as_user defaults write com.apple.dock showDesktopGestureEnabled -bool true
-run_as_user defaults write com.apple.dock workspaces-auto-swoosh -bool true
+# 3. Restore Dock, Hot Corners, WindowManager & HIToolbox defaults when no snapshot existed
+if [ "$RESTORED_FROM_SNAPSHOT" -eq 0 ]; then
+    echo "[3/6] Restoring Dock, Mission Control, Spaces & WindowManager defaults..."
+    run_as_user defaults write com.apple.dock autohide -bool false
+    run_as_user defaults delete com.apple.dock autohide-delay
+    run_as_user defaults write com.apple.dock mcx-expose-disabled -bool false
+    run_as_user defaults write com.apple.dock showMissionControlGestureEnabled -bool true
+    run_as_user defaults write com.apple.dock showAppExposeGestureEnabled -bool true
+    run_as_user defaults write com.apple.dock showLaunchpadGestureEnabled -bool true
+    run_as_user defaults write com.apple.dock showDesktopGestureEnabled -bool true
+    run_as_user defaults write com.apple.dock workspaces-auto-swoosh -bool true
+    for WVOUS in wvous-tl-corner wvous-tr-corner wvous-bl-corner wvous-br-corner; do
+        run_as_user defaults delete com.apple.dock "$WVOUS"
+    done
 
-run_as_user defaults write com.apple.WindowManager GloballyEnabled -bool false
-run_as_user defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
-run_as_user defaults write com.apple.HIToolbox AppleFnUsageType -int 2
-run_as_user defaults write com.apple.HIToolbox AppleDictationAutoEnable -bool true
-
-# 4. Restore 3-finger & 4-finger Trackpad Swipe / Pinch / Scroll Gestures
-echo "[4/6] Restoring 3-finger & 4-finger Trackpad gestures..."
-for DOM in \
-    com.apple.AppleMultitouchTrackpad \
-    com.apple.driver.AppleBluetoothMultitouch.trackpad \
-    com.apple.AppleMultitouchMouse \
-    com.apple.driver.AppleBluetoothMultitouch.mouse
-do
-    run_as_user defaults write "$DOM" TrackpadThreeFingerHorizSwipeGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadFourFingerHorizSwipeGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadThreeFingerVertSwipeGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadFourFingerVertSwipeGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadFourFingerPinchGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadFiveFingerPinchGesture -int 2
-    run_as_user defaults write "$DOM" TrackpadTwoFingerFromRightEdgeSwipeGesture -int 3
-done
-
-run_as_user defaults write -g AppleEnableSwipeNavigateWithScrolls -bool true
-run_as_user defaults write -g AppleEnableMouseSwipeNavigateWithScrolls -bool true
-run_as_user defaults -currentHost write -g AppleEnableSwipeNavigateWithScrolls -bool true
-run_as_user defaults -currentHost write -g AppleEnableMouseSwipeNavigateWithScrolls -bool true
-run_as_user defaults -currentHost write -g com.apple.trackpad.threeFingerHorizSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerHorizSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.threeFingerVertSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerVertSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerPinchSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.fiveFingerPinchSwipeGesture -int 2
-run_as_user defaults -currentHost write -g com.apple.trackpad.twoFingerFromRightEdgeSwipeGesture -int 3
-
-# 5. Restore Bluetooth Power & Unmute System Audio
-echo "[5/6] Restoring Bluetooth radio power and system Audio output..."
-if [ "$(id -u)" -eq 0 ]; then
-    defaults write /Library/Preferences/com.apple.Bluetooth ControllerPowerState -int 1 2>/dev/null
+    run_as_user defaults write com.apple.WindowManager GloballyEnabled -bool false
+    run_as_user defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
+    run_as_user defaults write com.apple.WindowManager EnableStageManagerClickToShowDesktop -bool true
+    run_as_user defaults write com.apple.WindowManager EnableTilingByEdgeDrag -bool true
+    run_as_user defaults write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool true
+    run_as_user defaults write com.apple.WindowManager EnableTiledWindowMargins -bool true
+    run_as_user defaults write com.apple.WindowManager EnableTilingOptionAccelerator -bool true
+    run_as_user defaults write com.apple.HIToolbox AppleFnUsageType -int 2
+    run_as_user defaults write com.apple.HIToolbox AppleDictationAutoEnable -bool true
+else
+    echo "[3/6] Verified snapshot restore of Dock, WindowManager & HIToolbox."
 fi
-run_as_user osascript -l JavaScript -e 'ObjC.import("IOBluetooth");ObjC.bindFunction("IOBluetoothPreferenceSetControllerPowerState",["void",["int"]]);$.IOBluetoothPreferenceSetControllerPowerState(1);'
-if command -v blueutil >/dev/null 2>&1; then
-    run_as_user blueutil -p 1
+
+# 4. Restore 3-finger & 4-finger Trackpad + Magic Mouse Swipe / Pinch / Scroll Gestures
+echo "[4/6] Restoring 3-finger & 4-finger Trackpad & Mouse gestures..."
+if [ "$RESTORED_FROM_SNAPSHOT" -eq 0 ]; then
+    for DOM in \
+        com.apple.AppleMultitouchTrackpad \
+        com.apple.driver.AppleBluetoothMultitouch.trackpad
+    do
+        run_as_user defaults write "$DOM" TrackpadThreeFingerHorizSwipeGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadFourFingerHorizSwipeGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadThreeFingerVertSwipeGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadFourFingerVertSwipeGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadFourFingerPinchGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadFiveFingerPinchGesture -int 2
+        run_as_user defaults write "$DOM" TrackpadTwoFingerFromRightEdgeSwipeGesture -int 3
+        for K in TrackpadThreeFingerHorizSwipeGesture TrackpadFourFingerHorizSwipeGesture TrackpadThreeFingerVertSwipeGesture TrackpadFourFingerVertSwipeGesture TrackpadFourFingerPinchGesture TrackpadFiveFingerPinchGesture TrackpadTwoFingerFromRightEdgeSwipeGesture; do
+            run_as_user defaults -currentHost delete "$DOM" "$K"
+        done
+    done
+    for MDOM in \
+        com.apple.AppleMultitouchMouse \
+        com.apple.driver.AppleBluetoothMultitouch.mouse
+    do
+        run_as_user defaults write "$MDOM" MouseOneFingerHorizSwipeGesture -int 1
+        run_as_user defaults write "$MDOM" MouseTwoFingerHorizSwipeGesture -int 2
+        run_as_user defaults write "$MDOM" MouseTwoFingerDoubleTapGesture -int 3
+        for MK in MouseOneFingerHorizSwipeGesture MouseTwoFingerHorizSwipeGesture MouseTwoFingerDoubleTapGesture; do
+            run_as_user defaults -currentHost delete "$MDOM" "$MK"
+        done
+    done
+
+    run_as_user defaults write -g AppleEnableSwipeNavigateWithScrolls -bool true
+    run_as_user defaults write -g AppleEnableMouseSwipeNavigateWithScrolls -bool true
+    run_as_user defaults -currentHost write -g AppleEnableSwipeNavigateWithScrolls -bool true
+    run_as_user defaults -currentHost write -g AppleEnableMouseSwipeNavigateWithScrolls -bool true
+    run_as_user defaults delete in.universalai.examproctor AppleEnableSwipeNavigateWithScrolls
+    run_as_user defaults delete in.universalai.examproctor AppleEnableMouseSwipeNavigateWithScrolls
+    run_as_user defaults -currentHost write -g com.apple.trackpad.threeFingerHorizSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerHorizSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.threeFingerVertSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerVertSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.fourFingerPinchSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.fiveFingerPinchSwipeGesture -int 2
+    run_as_user defaults -currentHost write -g com.apple.trackpad.twoFingerFromRightEdgeSwipeGesture -int 3
+fi
+
+# 5. Restore Bluetooth Power & System Audio Volume / Mute State
+echo "[5/6] Restoring Bluetooth radio power and system Audio output..."
+RESTORE_BT=1
+if [ -f "$STATE_DIR/bt_state.json" ] && command -v python3 >/dev/null 2>&1; then
+    ORIG_BT_PWR="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("controller_power",1))' "$STATE_DIR/bt_state.json" 2>/dev/null || echo 1)"
+    if [ "$ORIG_BT_PWR" = "0" ]; then
+        RESTORE_BT=0
+    fi
+fi
+if [ "$RESTORE_BT" -eq 1 ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        defaults write /Library/Preferences/com.apple.Bluetooth ControllerPowerState -int 1 2>/dev/null
+    fi
+    run_as_user osascript -l JavaScript -e 'ObjC.import("IOBluetooth");ObjC.bindFunction("IOBluetoothPreferenceSetControllerPowerState",["void",["int"]]);$.IOBluetoothPreferenceSetControllerPowerState(1);'
+    if command -v blueutil >/dev/null 2>&1; then
+        run_as_user blueutil -p 1
+    fi
 fi
 run_as_user osascript -e 'set volume without output muted'
 if [ -f "$STATE_DIR/volume_state.json" ] && command -v python3 >/dev/null 2>&1; then
     VOL_PCT="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(int(round(max(0,min(1,float(d.get("level",0.5))))*100)))' "$STATE_DIR/volume_state.json" 2>/dev/null)"
+    VOL_MUTED="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("1" if d.get("muted") else "0")' "$STATE_DIR/volume_state.json" 2>/dev/null)"
     if [ -n "$VOL_PCT" ]; then
         run_as_user osascript -e "set volume output volume $VOL_PCT"
+    fi
+    if [ "$VOL_MUTED" = "1" ]; then
+        run_as_user osascript -e 'set volume with output muted'
     fi
 fi
 
