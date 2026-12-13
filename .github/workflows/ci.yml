@@ -625,7 +625,7 @@ jobs:
       - name: Build macOS Nuitka + PKG/DMG Installers (Student & Faculty)
         if: runner.os == 'macOS'
         run: |
-          if [ "$(uname -m)" = "arm64" ] && ! command -v ccache >/dev/null 2>&1; then
+          if ! command -v ccache >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || true
           fi
           if command -v ccache >/dev/null 2>&1; then
@@ -637,8 +637,8 @@ jobs:
             BUILD_VER="1.0.0"
           fi
           TARGET="${{ matrix.build_target }}"
-          python3 -m pip install --upgrade pip
-          python3 -m pip install "PySide6==6.9.3" "PySide6-Addons==6.9.3" psutil certifi requests nuitka ordered-set zstandard
+          python3 -m pip install --retries 5 --timeout 30 --upgrade pip
+          python3 -m pip install --retries 5 --timeout 30 "PySide6==6.9.3" "PySide6-Addons==6.9.3" psutil certifi requests nuitka ordered-set zstandard
           chmod +x scripts/build_macos_installer.sh installer/macos/scripts/preinstall installer/macos/scripts/postinstall installer/macos/scripts/faculty-postinstall
           VERSION="$BUILD_VER" BUILD_TARGET="$TARGET" PYTHON_BIN=python3 bash scripts/build_macos_installer.sh
           ls -lh build/macos/out/
@@ -674,7 +674,16 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "build/macos/pkg_root_faculty/Applications/ExamProctor Faculty.app"
           fi
           for dmg in build/macos/out/*.dmg; do
-            hdiutil verify "$dmg"
+            dmg_ok=0
+            for attempt in 1 2 3 4 5; do
+              if hdiutil verify "$dmg"; then
+                dmg_ok=1
+                break
+              fi
+              echo "hdiutil verify transient lock on $dmg (attempt ${attempt}/5), retrying..." >&2
+              sleep $((attempt * 3))
+            done
+            [ "$dmg_ok" -eq 1 ] || exit 1
           done
           for pkg in build/macos/out/*.pkg; do
             rm -rf /tmp/pkg_verify

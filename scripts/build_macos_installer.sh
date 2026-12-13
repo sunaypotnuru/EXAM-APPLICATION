@@ -200,10 +200,14 @@ create_dmg_with_retry() {
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
 NUITKA_JOBS="${NUITKA_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
+NUITKA_CCACHE_FLAG="--disable-cache=ccache"
 if command -v ccache >/dev/null 2>&1; then
   export CCACHE_DIR="${CCACHE_DIR:-$HOME/.cache/ccache}"
   mkdir -p "$CCACHE_DIR"
+  NUITKA_CCACHE_FLAG=""
   echo "Using ccache at $CCACHE_DIR (jobs=$NUITKA_JOBS)"
+else
+  echo "ccache binary not found; passing --disable-cache=ccache to avoid offline/flaky nuitka.net downloads"
 fi
 
 # ==============================================================================
@@ -220,6 +224,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    ${NUITKA_CCACHE_FLAG:+$NUITKA_CCACHE_FLAG} \
     --lto=no \
     --jobs="$NUITKA_JOBS" \
     --macos-create-app-bundle \
@@ -268,6 +273,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    ${NUITKA_CCACHE_FLAG:+$NUITKA_CCACHE_FLAG} \
     --lto=no \
     --jobs="$NUITKA_JOBS" \
     --include-module=logging_setup \
@@ -406,6 +412,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   "$PYTHON_BIN" -m nuitka \
     --standalone \
     --assume-yes-for-downloads \
+    ${NUITKA_CCACHE_FLAG:+$NUITKA_CCACHE_FLAG} \
     --lto=no \
     --jobs="$NUITKA_JOBS" \
     --macos-create-app-bundle \
