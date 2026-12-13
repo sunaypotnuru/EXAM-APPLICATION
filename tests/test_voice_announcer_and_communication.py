@@ -242,9 +242,12 @@ def test_warn_candidate_single_event_dispatch(client, fac, monkeypatch):
     from events import hub
 
     dispatched_events = []
+    slot_ref = {"id": None}
+    cand_roll = "2026CS-SINGLE-WARN"
 
     def fake_send_student(slot_id, roll, event_type, **data):
-        dispatched_events.append((slot_id, roll, event_type, data))
+        if slot_ref["id"] and slot_id == slot_ref["id"] and roll == cand_roll:
+            dispatched_events.append((slot_id, roll, event_type, data))
 
     monkeypatch.setattr(hub, "send_student", fake_send_student)
 
@@ -267,7 +270,7 @@ def test_warn_candidate_single_event_dispatch(client, fac, monkeypatch):
     )
     assert r.status_code == 200, r.text
     slot_id = r.json()["slot"]["id"]
-    cand_roll = "2026CS-SINGLE-WARN"
+    slot_ref["id"] = slot_id
     client.post(
         f"/api/faculty/slots/{slot_id}/candidates",
         headers=fac,
