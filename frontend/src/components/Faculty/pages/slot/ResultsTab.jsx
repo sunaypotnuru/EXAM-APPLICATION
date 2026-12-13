@@ -127,7 +127,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
     if (savingRoll === c.roll_number) return;
     setSavingRoll(c.roll_number);
     const m = marks[c.roll_number];
-    const rawMarks = m?.marks !== undefined ? m.marks : c.faculty_marks;
+    const rawMarks = m?.marks !== undefined ? m.marks : (c.faculty_marks ?? 0);
     const parsedMarks = (rawMarks === '' || rawMarks == null || isNaN(Number(rawMarks))) ? null : Number(rawMarks);
     try {
       await facultyApi.marks(slot.id, c.roll_number, parsedMarks, m?.remarks ?? subMap[c.roll_number]?.faculty_remarks ?? '');
@@ -312,7 +312,22 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
                     <td>
                       {canGradeRow ? (
                         <div>
-                          <input className="f-input sm" type="number" step="0.5" value={m.marks ?? (s?.faculty_marks ?? c.faculty_marks ?? '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, marks: e.target.value } })} style={{ width: 80 }} />
+                          <input
+                            className="f-input sm"
+                            type="number"
+                            step="0.5"
+                            value={m.marks ?? (s?.faculty_marks ?? c.faculty_marks ?? 0)}
+                            onFocus={(e) => { if (String(e.target.value) === '0') e.target.select(); }}
+                            onChange={(e) => {
+                              const prevVal = String(m.marks ?? (s?.faculty_marks ?? c.faculty_marks ?? 0));
+                              let nextVal = e.target.value;
+                              if (prevVal === '0' && /^0\d/.test(nextVal)) {
+                                nextVal = nextVal.replace(/^0+/, '') || '0';
+                              }
+                              setMarks({ ...marks, [c.roll_number]: { ...m, marks: nextVal } });
+                            }}
+                            style={{ width: 80 }}
+                          />
                           {(s?.graded_at || c.graded_at) && (
                             <div style={{ fontSize: '.7rem', color: '#64748b', marginTop: 2 }} title={(s?.graded_by || c.graded_by) ? `Graded by ${s?.graded_by || c.graded_by}` : 'Graded'}>
                               {fmtDateTime(s?.graded_at || c.graded_at)}
@@ -328,7 +343,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
                             </div>
                           )}
                         </div>
-                      ) : '—')}
+                      ) : 0)}
                     </td>
                     <td>{canGradeRow ? <input className="f-input sm" style={{ minWidth: 150 }} value={m.remarks ?? (s?.faculty_remarks || '')} onChange={(e) => setMarks({ ...marks, [c.roll_number]: { ...m, remarks: e.target.value } })} /> : (s?.faculty_remarks || '—')}</td>
                     <td>
@@ -383,10 +398,9 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
       {publishModalOpen && (
         <Modal
           title="Publish Examination Results"
-          subtitle="Select what should be released to students in the Student Portal:"
           onClose={() => !publishing && setPublishModalOpen(false)}
           closeDisabled={publishing}
-          width={520}
+          width={460}
         >
           <div style={{ display: 'grid', gap: 12 }}>
             <button
@@ -396,14 +410,11 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
               onClick={() => executePublishMode('MARKS_ONLY')}
               style={{ textAlign: 'left', cursor: publishing ? 'not-allowed' : 'pointer', border: '1.5px solid #93c5fd', background: '#eff6ff', padding: 14, borderRadius: 10 }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#1e3a8a' }}>
                   <Award size={16} /> Publish Marks Only
                 </strong>
                 <span className="f-tag" style={{ background: '#dbeafe', color: '#1e40af' }}>Option 1</span>
-              </div>
-              <div style={{ fontSize: '.82rem', color: '#334155' }}>
-                Releases scores, faculty marks, and grading remarks to students. Detailed downloadable transcripts remain withheld until released by Dean, Exam Dept, or Admin.
               </div>
             </button>
 
@@ -417,21 +428,16 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
                 cursor: (publishing || !canPublishTranscripts) ? 'not-allowed' : 'pointer',
                 border: `1.5px solid ${canPublishTranscripts ? '#86efac' : '#cbd5e1'}`,
                 background: canPublishTranscripts ? '#f0fdf4' : '#f8fafc',
-                opacity: canPublishTranscripts ? 1 : 0.7,
+                opacity: canPublishTranscripts ? 1 : 0.6,
                 padding: 14,
                 borderRadius: 10,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: canPublishTranscripts ? '#14532d' : '#64748b' }}>
                   {canPublishTranscripts ? <FileText size={16} /> : <Lock size={15} />} Publish Marks & Transcripts
                 </strong>
                 <span className="f-tag" style={{ background: canPublishTranscripts ? '#dcfce7' : '#e2e8f0', color: canPublishTranscripts ? '#166534' : '#475569' }}>Option 2</span>
-              </div>
-              <div style={{ fontSize: '.82rem', color: '#475569' }}>
-                {canPublishTranscripts
-                  ? 'Releases finalized marks AND full verifiable examination transcripts (code / MCQ breakdown) for all candidates.'
-                  : 'Restricted to Dean, Exam Dept, Super Admin, or Faculty granted transcript approval by the Super Admin.'}
               </div>
             </button>
           </div>

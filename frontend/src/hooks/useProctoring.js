@@ -64,6 +64,9 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
     let macSwitchStrikes = 0;
     let macLastSwitchAt = 0;
     let macSwitchLocked = false;
+    let warmupGraceUntil = 0;
+
+    const isWarmupActive = () => (warmupGraceUntil > Date.now());
 
     const report = (type, detail, extra = {}) => {
       const now = Date.now();
@@ -72,6 +75,15 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
       last[type] = now;
       studentApi.telemetry(type, { detail, ...extra, url: window.location.pathname })
         .then((r) => {
+          if (r && r.warmup_grace) {
+            warmupGraceUntil = Date.now() + Math.max(5000, Number(r.warmup_remaining_s || 30) * 1000);
+            strikes = 0;
+            thresholdReported = false;
+            macSwitchStrikes = 0;
+            macSwitchLocked = false;
+          } else if (r && r.warmup_grace === false) {
+            warmupGraceUntil = 0;
+          }
           if (r && Number(r.points_added || 0) > 0 && typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('uai:anomaly-alert', {
               detail: {
@@ -142,6 +154,7 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
     };
 
     const checkStrikes = (reason) => {
+      if (isWarmupActive()) return;
       strikes += 1;
       if (strikes >= 5 && !thresholdReported) {
         thresholdReported = true;
@@ -192,6 +205,11 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
 
     const handleMacSwitchEscalation = (reasonLabel) => {
       if (!MAC || macSwitchLocked) return;
+      if (isWarmupActive()) {
+        try { window.focus(); } catch {}
+        tryAutoFullscreen();
+        return;
+      }
       const now = Date.now();
       if (now - macLastSwitchAt < 1200) return;
       macLastSwitchAt = now;

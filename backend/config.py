@@ -371,6 +371,8 @@ POSTGRES_DB = env_str("POSTGRES_DB", "examlab")
 HEARTBEAT_TIMEOUT_SECONDS = env_int("HEARTBEAT_TIMEOUT_SECONDS", 20)
 AGENT_TIMEOUT_SECONDS = env_int("AGENT_TIMEOUT_SECONDS", 25)
 SUBMIT_GRACE_SECONDS = env_int("SUBMIT_GRACE_SECONDS", 20)
+# First 4 minutes after exam start: pause anomaly point counting so startup background popups do not penalize students
+EXAM_START_ANOMALY_GRACE_SECONDS = max(0, env_int("EXAM_START_ANOMALY_GRACE_SECONDS", 240))
 SNAPSHOT_INTERVAL_SECONDS = env_int(
     "SNAPSHOT_INTERVAL_SECONDS", 60
 )  # 60 seconds interval for real-time verification

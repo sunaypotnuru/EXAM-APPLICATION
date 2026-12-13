@@ -768,3 +768,224 @@ def test_mcq_diagram_image_upload_propagation_and_student_delivery(client, fac):
 
     mon_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "MonitorTab.jsx").read_text(encoding="utf-8")
     assert "SharedMonitorClockContext" in mon_src and "interval: 45000" in mon_src
+
+
+def test_exam_start_anomaly_grace_window_pauses_score_but_preserves_blacklist(client, fac, monkeypatch):
+    """First 4 min after exam start pause anomaly point counting & auto-lock while blacklisted process killing & logging stay active."""
+    import sys
+    from datetime import datetime, timedelta, timezone
+    from database import repo
+
+    if str(ROOT / "client_agent") not in sys.path:
+        sys.path.insert(0, str(ROOT / "client_agent"))
+    import proctor_agent as pa
+
+    assert pa.is_blacklisted_process("discord.exe")
+
+    slot_res = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "GRACE-240-01",
+            "subject_code": "CS240",
+            "exam_title": "Warmup Grace Exam",
+            "faculty_in_charge": "Dr. Grace",
+            "duration_mins": 60,
+            "question_sets_count": 1,
+            "entry_password": "enter-240",
+            "viva_password": "viva-240",
+            "finish_password": "finish-240",
+            "auto_lock": True,
+            "max_violations": 5,
+            "enable_camera_proctoring": False,
+        },
+    )
+    assert slot_res.status_code == 200, slot_res.text
+    sid = slot_res.json()["slot"]["id"]
+
+    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "GRACE01", "full_name": "Grace Student", "year": "4th Year", "password": "pw"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": "GRACE01", "full_name": "Grace Student", "password": "pw"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
+    pws = client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=fac).json()
+
+    stu_tok = client.post(
+        "/api/student/login",
+        headers={"User-Agent": EXAMPROCTOR_UA},
+        json={"exam_lab_id": "GRACE-240-01", "entry_password": pws["entry_password"], "roll_number": "GRACE01", "password": "pw"},
+    ).json()["token"]
+    assert client.post("/api/student/start", headers=_stu_headers(stu_tok)).status_code == 200
+
+    monkeypatch.setenv("EXAM_START_ANOMALY_GRACE_SECONDS", "240")
+
+    # Within first 4 minutes: foreground app popup + focus blur + threshold lock request do not add points or lock
+    r1 = client.post(
+        "/api/student/telemetry",
+        headers=_stu_headers(stu_tok),
+        json={"event_type": "FOREGROUND_APP_CHANGED", "details": {"process": "updater.exe", "window_title": "Updater"}},
+    )
+    assert r1.status_code == 200
+    j1 = r1.json()
+    assert j1["warmup_grace"] is True
+    assert j1["points_added"] == 0
+    assert j1["violation_points"] == 0
+    assert j1["is_locked"] is False
+
+    r_lock = client.post(
+        "/api/student/telemetry",
+        headers=_stu_headers(stu_tok),
+        json={"event_type": "LOCKDOWN_THRESHOLD_EXCEEDED", "details": {"force_lock": True, "strikes": 5}},
+    )
+    assert r_lock.status_code == 200
+    jl = r_lock.json()
+    assert jl["warmup_grace"] is True
+    assert jl["points_added"] == 0
+    assert jl["violation_points"] == 0
+    assert jl["is_locked"] is False
+
+    # Blacklisted app detection still logs at HIGH/CRITICAL while keeping score paused during warmup
+    r_bl = client.post(
+        "/api/student/telemetry",
+        headers=_stu_headers(stu_tok),
+        json={"event_type": "BLACKLISTED_PROCESS_DETECTED", "details": {"process": "discord.exe", "detail": "Terminated blacklisted app discord.exe"}},
+    )
+    assert r_bl.status_code == 200
+    jbl = r_bl.json()
+    assert jbl["warmup_grace"] is True
+    assert jbl["points_added"] == 0
+    assert jbl["severity"] in ("HIGH", "CRITICAL")
+
+    # After 4 minutes (>240s elapsed): anomalies count normally
+    past_start = (datetime.now(timezone.utc) - timedelta(seconds=300)).isoformat()
+    repo.update("candidates", {"start_time": past_start}, {"slot_id": sid, "roll_number": "GRACE01"})
+    r_after = client.post(
+        "/api/student/telemetry",
+        headers=_stu_headers(stu_tok),
+        json={"event_type": "FOREGROUND_APP_CHANGED", "details": {"process": "chrome.exe", "window_title": "Search"}},
+    )
+    assert r_after.status_code == 200
+    ja = r_after.json()
+    assert ja["warmup_grace"] is False
+    assert ja["points_added"] > 0
+    assert ja["violation_points"] > 0
+
+
+def test_os_notification_and_foreground_lock_suppression_restore(tmp_path, monkeypatch):
+    """Verify Windows notification/ForegroundLockTimeout & POSIX NotificationCenter/Handoff/GNOME restore logic."""
+    import sys
+
+    if str(ROOT / "client_agent") not in sys.path:
+        sys.path.insert(0, str(ROOT / "client_agent"))
+    import proctor_agent as pa
+    import proctor_agent_posix as pap
+
+    assert any(k[1] == "ToastEnabled" for k in pa._WIN_NOTIF_FOCUS_KEYS)
+    assert any(k[1] == "ForegroundLockTimeout" and k[2] == 200000 for k in pa._WIN_NOTIF_FOCUS_KEYS)
+
+    # Verify Windows backup/restore state machine with an in-memory winreg double (never mutating host registry)
+    fake_reg: dict[tuple[str, str], tuple[object, int]] = {
+        (r"Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled"): (1, 4),
+        (r"Control Panel\Desktop", "ForegroundLockTimeout"): (0, 4),
+    }
+
+    class _FakeKey:
+        def __init__(self, subkey: str):
+            self.subkey = subkey
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _FakeWinReg:
+        HKEY_CURRENT_USER = "HKCU"
+        KEY_READ = 1
+        KEY_SET_VALUE = 2
+        REG_DWORD = 4
+
+        @staticmethod
+        def OpenKey(root, subkey, reserved=0, access=0):
+            return _FakeKey(subkey)
+
+        @staticmethod
+        def CreateKeyEx(root, subkey, reserved=0, access=0):
+            return _FakeKey(subkey)
+
+        @staticmethod
+        def QueryValueEx(key, name):
+            if (key.subkey, name) not in fake_reg:
+                raise FileNotFoundError(name)
+            return fake_reg[(key.subkey, name)]
+
+        @staticmethod
+        def SetValueEx(key, name, reserved, typ, val):
+            fake_reg[(key.subkey, name)] = (val, typ)
+
+        @staticmethod
+        def DeleteValue(key, name):
+            if (key.subkey, name) not in fake_reg:
+                raise FileNotFoundError(name)
+            fake_reg.pop((key.subkey, name))
+
+    monkeypatch.setattr(pa, "IS_WINDOWS", True)
+    monkeypatch.setattr(pa, "winreg", _FakeWinReg(), raising=False)
+    sdir = tmp_path / "win_state"
+    pa._suppress_windows_notifications_and_focus(str(sdir))
+    assert (sdir / "notification_state.json").is_file()
+    assert fake_reg[(r"Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled")][0] == 0
+    assert fake_reg[(r"Control Panel\Desktop", "ForegroundLockTimeout")][0] == 200000
+    assert fake_reg[(r"Software\Policies\Microsoft\Windows\Explorer", "DisableNotificationCenter")][0] == 1
+
+    pa._restore_windows_notifications_and_focus(str(sdir))
+    assert not (sdir / "notification_state.json").exists()
+    assert fake_reg[(r"Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled")][0] == 1
+    assert fake_reg[(r"Control Panel\Desktop", "ForegroundLockTimeout")][0] == 0
+    assert (r"Software\Policies\Microsoft\Windows\Explorer", "DisableNotificationCenter") not in fake_reg
+
+    # Verify macOS Notification Center / Handoff / NSAppSleepDisabled restore commands
+    cmds = []
+    monkeypatch.setattr(pap, "IS_MAC", True)
+    monkeypatch.setattr(pap, "IS_LINUX", False)
+    monkeypatch.setattr(pap, "_run", lambda cmd, **kw: (cmds.append(cmd), (0, ""))[1])
+    ok = pap._apply_posix_dock_restore(
+        {
+            "nc:doNotDisturb": None,
+            "handoff:ActivityAdvertisingAllowed": "1",
+            "examproctor_sleep:NSAppSleepDisabled": None,
+        }
+    )
+    assert ok is True
+    assert ["defaults", "-currentHost", "delete", "com.apple.notificationcenterui", "doNotDisturb"] in cmds
+    assert ["defaults", "write", "com.apple.coreservices.useractivityd", "ActivityAdvertisingAllowed", "-bool", "true"] in cmds
+    assert ["defaults", "delete", "in.universalai.examproctor", "NSAppSleepDisabled"] in cmds
+
+
+def test_clean_role_options_publish_options_default_zero_marks_and_macos_compat():
+    """Verify clean role dropdowns, 2-option publish modal without descriptions, default 0 marks, and macOS 12+ M1-M4 compatibility."""
+    set_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "SettingsPage.jsx").read_text(encoding="utf-8")
+    assert "own exams & marks only" not in set_src
+    assert "manage own exams, marks only by default" not in set_src
+    assert "By default Faculty can only publish summary marks" not in set_src
+    assert '<option value="FACULTY">Faculty</option>' in set_src
+    assert '<option value="EXAM_DEPT">Exam Dept</option>' in set_src
+    assert "Allow publishing student transcripts" in set_src
+
+    rt_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "ResultsTab.jsx").read_text(encoding="utf-8")
+    assert "Publish Marks Only" in rt_src and "Publish Marks & Transcripts" in rt_src
+    assert "Releases scores, faculty marks, and grading remarks" not in rt_src
+    assert "faculty_marks ?? 0" in rt_src
+
+    cd_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "CandidateDrawer.jsx").read_text(encoding="utf-8")
+    assert "setMarks('0')" in cd_src
+    assert "info?.submission?.faculty_marks ?? 0" in cd_src
+
+    spd_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentPortalDashboard.jsx").read_text(encoding="utf-8")
+    assert "sub?.score != null ? sub.score : 0" in spd_src
+
+    mac_build = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert 'MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"' in mac_build
+    assert '"LSMinimumSystemVersion" string "12.0"' in mac_build
+    assert '"NSSupportsAutomaticGraphicsSwitching" bool "true"' in mac_build
+    assert "--disable-features=CalculateNativeWinOcclusion" in ws_src
+

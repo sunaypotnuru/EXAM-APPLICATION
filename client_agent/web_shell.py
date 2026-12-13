@@ -745,9 +745,10 @@ def _ensure_qapp(app_title: str = "ExamProctor") -> Tuple[Any, Any]:
     scrub_chromium_env()
     use_software_gpu = _is_software_gpu_active(app_title)
     if sys.platform == "darwin":
-        # Avoid macOS "Chromium Safe Storage" keychain prompts and trackpad back/forward swipe navigation
+        # Avoid macOS "Chromium Safe Storage" keychain prompts, occlusion throttling on M1-M4, and swipe nav
         flags = [
             "--use-mock-keychain",
+            "--disable-features=CalculateNativeWinOcclusion",
             "--disable-background-timer-throttling",
             "--overscroll-history-navigation=0",
         ]

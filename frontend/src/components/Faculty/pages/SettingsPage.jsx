@@ -772,7 +772,7 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
           {/* Role / Access Level */}
           <Field
             label="System Role & Access Level"
-            hint={isSelf ? 'You cannot alter the role of your own logged-in super admin account.' : 'Controls privileges across examination management and proctoring.'}
+            hint={isSelf ? 'You cannot alter the role of your own logged-in super admin account.' : undefined}
           >
             <select
               value={role}
@@ -780,16 +780,16 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
               onChange={(e) => setRole(e.target.value)}
               style={isSelf ? { background: '#f8fafc', cursor: 'not-allowed' } : {}}
             >
-              <option value="FACULTY">Faculty — manage own exams, marks only by default</option>
-              <option value="DEAN">Dean — oversight + publish marks & transcripts</option>
-              <option value="EXAM_DEPT">Exam Dept — oversight + publish marks & transcripts</option>
-              <option value="INVIGILATOR">Invigilator — monitor, lock, viva pause, message</option>
-              <option value="SUPER_ADMIN">Super admin — full access & account management</option>
+              <option value="FACULTY">Faculty</option>
+              <option value="DEAN">Dean</option>
+              <option value="EXAM_DEPT">Exam Dept</option>
+              <option value="INVIGILATOR">Invigilator</option>
+              <option value="SUPER_ADMIN">Super Admin</option>
             </select>
           </Field>
 
           {role === 'FACULTY' && (
-            <Field label="Transcript Release Permission" hint="By default Faculty can only publish summary marks. Enable to allow full transcript publication.">
+            <Field label="Transcript Release Permission">
               <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 10, cursor: 'pointer', fontSize: '.86rem', textAlign: 'left', width: '100%' }}>
                 <input
                   type="checkbox"
@@ -1162,11 +1162,11 @@ function Access({ user, setUser }) {
           </Field>
           <Field label="Role">
             <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
-              <option value="FACULTY">Faculty — own exams & marks only</option>
-              <option value="DEAN">Dean — oversight & transcript release</option>
-              <option value="EXAM_DEPT">Exam Dept — oversight & transcript release</option>
-              <option value="INVIGILATOR">Invigilator — monitor, lock, pause, message</option>
-              <option value="SUPER_ADMIN">Super admin — also manages accounts</option>
+              <option value="FACULTY">Faculty</option>
+              <option value="DEAN">Dean</option>
+              <option value="EXAM_DEPT">Exam Dept</option>
+              <option value="INVIGILATOR">Invigilator</option>
+              <option value="SUPER_ADMIN">Super Admin</option>
             </select>
           </Field>
           {f.role === 'FACULTY' && (

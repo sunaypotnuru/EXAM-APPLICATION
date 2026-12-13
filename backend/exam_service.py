@@ -24,6 +24,7 @@ import io
 import json
 import logging
 import math
+import os
 import random
 import re
 import secrets
@@ -35,6 +36,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import (
+    EXAM_START_ANOMALY_GRACE_SECONDS,
     MAX_FILE_SIZE_KB,
     REQUIRE_AGENT_DEFAULT,
     MAX_FILES_PER_WORKSPACE,
@@ -624,7 +626,56 @@ def record_mac_on_agent_info(agent_info: Dict[str, Any], mac_addr: str, via: str
     return out, changed, (prev_mac if prev_mac and prev_mac != clean else "")
 
 
+_WARMUP_PRESERVE_SEVERITY_EVENTS = frozenset({
+    "BLACKLISTED_PROCESS_DETECTED",
+    "BLACKLISTED_WINDOW_DETECTED",
+    "BLACKLISTED_PROCESS_KILLED",
+    "VIRTUAL_MACHINE_DETECTED",
+    "VIRTUAL_MACHINE_BLOCKED",
+    "REMOTE_SESSION_DETECTED",
+    "HOSTS_FILE_TAMPERED",
+    "HOSTS_TAMPERING_DETECTED",
+    "AGENT_TERMINATED",
+    "ACCESSIBILITY_REVOKED",
+    "INPUT_MONITORING_REVOKED",
+    "CONCURRENT_LOGIN",
+    "IP_MISMATCH_BLOCKED",
+    "AGENT_IP_MISMATCH",
+})
+
+
+def _exam_start_grace_seconds() -> int:
+    raw = os.environ.get("EXAM_START_ANOMALY_GRACE_SECONDS")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return max(0, int(str(raw).strip()))
+        except ValueError:
+            pass
+    return max(0, int(EXAM_START_ANOMALY_GRACE_SECONDS))
+
+
 class ExamService:
+    @staticmethod
+    def exam_start_grace_seconds() -> int:
+        return _exam_start_grace_seconds()
+
+    @classmethod
+    def exam_start_grace_remaining(cls, cand: Optional[Dict[str, Any]]) -> Tuple[bool, int]:
+        if not cand or str(cand.get("status") or "").upper() != "ACTIVE":
+            return False, 0
+        grace_s = cls.exam_start_grace_seconds()
+        if grace_s <= 0:
+            return False, 0
+        started_ts = parse_ts(cand.get("start_time"))
+        if started_ts is None:
+            return True, grace_s
+        elapsed = (datetime.now(timezone.utc) - started_ts).total_seconds()
+        if elapsed < 0:
+            return True, grace_s
+        if elapsed < grace_s:
+            return True, max(0, int(round(grace_s - elapsed)))
+        return False, 0
+
     def __init__(self):
         self._cache_lock = threading.RLock()
         self._cand_cache: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
@@ -4837,7 +4888,7 @@ class ExamService:
         ):
             auto_score = None
         faculty_marks = sub.get("faculty_marks") if sub else None
-        final_marks = faculty_marks if faculty_marks is not None else auto_score
+        final_marks = faculty_marks if faculty_marks is not None else (auto_score if auto_score is not None else 0)
 
         pct = None
         if final_marks is not None and max_score and float(max_score) > 0:
@@ -6646,6 +6697,7 @@ th{{background:#f1f5f9;}}
                 )
             )
 
+            in_warmup_grace, warmup_remaining = self.exam_start_grace_remaining(fresh) if is_active_exam else (False, 0)
             if is_active_exam:
                 self._maybe_notify_blocked_action(
                     slot["id"],
@@ -6658,16 +6710,17 @@ th{{background:#f1f5f9;}}
                     is_locked=False,
                     now=now,
                 )
-                self._maybe_escalate_restricted_key_burst(
-                    fresh_slot,
-                    fresh,
-                    event_type,
-                    details,
-                    is_active_exam=True,
-                    is_locked_state=False,
-                    now=now,
-                    ip=ip,
-                )
+                if not in_warmup_grace:
+                    self._maybe_escalate_restricted_key_burst(
+                        fresh_slot,
+                        fresh,
+                        event_type,
+                        details,
+                        is_active_exam=True,
+                        is_locked_state=False,
+                        now=now,
+                        ip=ip,
+                    )
 
             # Enforce cooldowns and cross-source focus/monitor dedup strictly after verifying active state
             # and benign transition exemptions so benign/paused/locked/suppressed events never trip or starve cooldowns.
@@ -6710,13 +6763,13 @@ th{{background:#f1f5f9;}}
                             "is_locked": is_locked_state,
                             "violation_points": fresh.get("violation_points", 0),
                         }
-                    if is_active_exam and points > 0 and event_type in _FOCUS_FAMILY and not _is_mac_switch_warn:
+                    if is_active_exam and not in_warmup_grace and points > 0 and event_type in _FOCUS_FAMILY and not _is_mac_switch_warn:
                         _fkey = (slot["id"], roll, "__FOCUS_POINT_DEDUP__")
                         if now - self._event_throttle.get(_fkey, 0) < 8.0:
                             dedup_zero_points = True
                         else:
                             self._event_throttle[_fkey] = now
-                    elif is_active_exam and points > 0 and event_type in _MONITOR_FAMILY:
+                    elif is_active_exam and not in_warmup_grace and points > 0 and event_type in _MONITOR_FAMILY:
                         _mkey = (slot["id"], roll, "__MONITOR_POINT_DEDUP__")
                         if now - self._event_throttle.get(_mkey, 0) < 60.0:
                             dedup_zero_points = True
@@ -6763,6 +6816,17 @@ th{{background:#f1f5f9;}}
                 # HEARTBEAT_LOST (+2) was already recorded, so avoid stacking +4 tampering points.
                 effective_severity = "INFO"
                 effective_points = 0
+
+            if in_warmup_grace:
+                # First 3-5 min exam-start grace window: pause anomaly point counting so startup
+                # background apps flashing to foreground never penalize students, while still logging
+                # and allowing client watchdogs to kill blacklisted processes immediately.
+                effective_points = 0
+                if event_type not in _WARMUP_PRESERVE_SEVERITY_EVENTS:
+                    effective_severity = "INFO"
+                if isinstance(details, dict):
+                    details["warmup_grace_active"] = True
+                    details["warmup_grace_remaining_s"] = int(warmup_remaining)
 
             try:
                 import sys as _sys
@@ -7064,6 +7128,8 @@ th{{background:#f1f5f9;}}
             "risk_level": row["risk_level"],
             "event_type": event_type,
             "points_added": int(effective_points or 0),
+            "warmup_grace": bool(in_warmup_grace),
+            "warmup_remaining_s": int(warmup_remaining),
             "label": label,
             "reason": str((details.get("detail") if isinstance(details, dict) else "") or label or event_type).strip()[:240],
         }

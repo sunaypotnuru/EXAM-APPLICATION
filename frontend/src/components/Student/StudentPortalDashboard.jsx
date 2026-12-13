@@ -1106,7 +1106,7 @@ export default function StudentPortalDashboard() {
                         const marksPub = !!(item.marks_published || item.results_published);
                         const transcriptPub = !!(item.transcript_published || item.results_published);
                         const sub = item.submission;
-                        const finalScore = sub?.faculty_marks != null ? sub.faculty_marks : sub?.score;
+                        const finalScore = sub?.faculty_marks != null ? sub.faculty_marks : (sub?.score != null ? sub.score : 0);
                         return (
                           <tr key={item.slot_id}>
                             <td><b>{item.exam_title}</b></td>

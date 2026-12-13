@@ -1954,11 +1954,13 @@ def student_telemetry(
     )
     ev_up = str(req.event_type or "").strip().upper()
     det = req.details if isinstance(req.details, dict) else {}
+    in_warmup_grace, warmup_remaining = service.exam_start_grace_remaining(fresh_cand)
     max_v = int(fresh_slot.get("max_violations") or 10)
     auto_lock_enabled = bool(fresh_slot.get("auto_lock", True))
     is_mac_switch_lock = ev_up == "MAC_SWITCH_LIMIT_LOCK"
     can_force_lock = (
         auto_lock_enabled
+        and not in_warmup_grace
         and (
             is_mac_switch_lock
             or (
@@ -3482,6 +3484,7 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         )
     switch_force_lock_reason = ""
     switch_is_mac_lock = False
+    switch_is_perm_revoked = False
     for ev in (req.events or [])[:20]:
         ev_type = str(ev.get("event_type", ""))
         ev_type_up = ev_type.strip().upper()
@@ -3493,6 +3496,8 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         if isinstance(ev_det, dict) and (ev_det.get("force_lock") or ev_type_up in ("MAC_SWITCH_LIMIT_LOCK", "ACCESSIBILITY_REVOKED", "INPUT_MONITORING_REVOKED")):
             if ev_type_up in ("MAC_SWITCH_LIMIT_LOCK", "ACCESSIBILITY_REVOKED", "INPUT_MONITORING_REVOKED"):
                 switch_is_mac_lock = True
+            if ev_type_up in ("ACCESSIBILITY_REVOKED", "INPUT_MONITORING_REVOKED"):
+                switch_is_perm_revoked = True
             switch_force_lock_reason = str(
                 ev_det.get("lock_reason")
                 or ev_det.get("detail")
@@ -3527,6 +3532,7 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         except Exception:
             pass
     _max_v_hb = int(fresh_slot.get("max_violations") or 10)
+    hb_in_warmup_grace, _ = service.exam_start_grace_remaining(cand)
     if (
         switch_force_lock_reason
         and cand
@@ -3534,6 +3540,7 @@ def agent_heartbeat(req: AgentBeat, request: Request):
         and not cand.get("is_paused")
         and bool(fresh_slot.get("auto_lock", True))
         and not cand.get("is_locked")
+        and (switch_is_perm_revoked or not hb_in_warmup_grace)
         and (switch_is_mac_lock or int(cand.get("violation_points") or 0) >= _max_v_hb)
     ):
         try:

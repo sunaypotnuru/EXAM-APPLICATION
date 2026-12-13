@@ -231,8 +231,10 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
         if (autoEval?.score !== null && autoEval?.score !== undefined) {
           setMarks(String(autoEval.score));
           setRemarks(autoEval.percentage !== undefined ? `Auto-evaluated: ${autoEval.percentage}%` : '');
-          marksLoadedRef.current = true;
+        } else {
+          setMarks('0');
         }
+        marksLoadedRef.current = true;
       }
     }
   }, []);
@@ -1104,9 +1106,9 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
               <div className="f-stat tone-green">
                 <div className="f-stat-icon"><CheckCircle size={20} /></div>
                 <div>
-                  <div className="f-stat-val">{info?.submission?.faculty_marks ?? '—'}</div>
+                  <div className="f-stat-val">{info?.submission?.faculty_marks ?? 0}</div>
                   <div className="f-stat-label">Assigned Faculty Marks</div>
-                  {marks !== '' && String(info?.submission?.faculty_marks ?? '') !== String(marks) && (
+                  {marks !== '' && String(info?.submission?.faculty_marks ?? 0) !== String(marks) && (
                     <div style={{ fontSize: '.72rem', color: '#b45309', marginTop: 3 }}>
                       Unsaved draft: {marks}
                     </div>
@@ -1176,8 +1178,15 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
                   type="number"
                   className="f-input"
                   value={marks}
-                  onChange={(e) => setMarks(e.target.value)}
-                  placeholder="e.g. 18"
+                  onFocus={(e) => { if (String(e.target.value) === '0') e.target.select(); }}
+                  onChange={(e) => {
+                    let nextVal = e.target.value;
+                    if (String(marks) === '0' && /^0\d/.test(nextVal)) {
+                      nextVal = nextVal.replace(/^0+/, '') || '0';
+                    }
+                    setMarks(nextVal);
+                  }}
+                  placeholder="0"
                   style={{ fontSize: '1rem', fontWeight: 700 }}
                   disabled={!isOwner || (!info?.submission && slot?.status !== 'COMPLETED')}
                 />

@@ -31,6 +31,7 @@ os.environ["REQUIRE_AGENT_DEFAULT"] = (
 )
 os.environ["LOGIN_RATE_LIMIT"] = "1000"
 os.environ.setdefault("SUBMIT_GRACE_SECONDS", "1")
+os.environ.setdefault("EXAM_START_ANOMALY_GRACE_SECONDS", "0")
 for key in ("TEST_MYSQL_HOST", "TEST_POSTGRES_HOST"):
     if os.environ.get(key):
         os.environ[key.replace("TEST_", "")] = os.environ[key]

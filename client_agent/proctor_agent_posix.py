@@ -3728,6 +3728,11 @@ def _make_watchdog_class():
             self._mac_switch_locked: bool = False
             self._mac_browser_seen: bool = False
             self._mac_grace_deadline: float = time.monotonic() + 25.0
+            self._exam_started_mono: float = 0.0
+            self._exam_start_grace_s: float = max(
+                0.0,
+                float(os.environ.get("EXAM_START_ANOMALY_GRACE_SECONDS", "0" if os.environ.get("PYTEST_CURRENT_TEST") else "240")),
+            )
             self._last_chrome_win_check_ts: float = 0.0
             self._last_multi_win_block_ts: float = 0.0
             self._last_focus_warn_ts: float = 0.0
@@ -3796,7 +3801,24 @@ def _make_watchdog_class():
             with self._lock:
                 if self._mac_switch_locked:
                     return
+                if not self._exam_started_mono:
+                    self._exam_started_mono = time.monotonic()
                 now = time.monotonic()
+                if self._exam_start_grace_s > 0.0 and (now - self._exam_started_mono) < self._exam_start_grace_s:
+                    resolved_app = (app_name or process or "").strip()[:120]
+                    resolved_title = (window_title or "").strip()[:180]
+                    self.report(
+                        event_type,
+                        detail,
+                        throttle_s=2.0,
+                        process=process,
+                        app_name=resolved_app,
+                        window_title=resolved_title,
+                        platform="macos",
+                        warmup_grace=True,
+                        force_lock=False,
+                    )
+                    return
                 if now - self._mac_switch_last_ts < 1.2:
                     return
                 self._mac_switch_last_ts = now
@@ -4940,6 +4962,14 @@ def _make_watchdog_class():
                 for hkey in ("AppleFnUsageType", "AppleDictationAutoEnable"):
                     rc_ht, val_ht = _run(["defaults", "read", "com.apple.HIToolbox", hkey], as_user=True)
                     self._dock_saved[f"hitoolbox:{hkey}"] = val_ht if rc_ht == 0 else None
+                for nckey in ("doNotDisturb", "dndStart", "dndEnd"):
+                    rc_nc, val_nc = _run(["defaults", "-currentHost", "read", "com.apple.notificationcenterui", nckey], as_user=True)
+                    self._dock_saved[f"nc:{nckey}"] = val_nc if rc_nc == 0 else None
+                for hakey in ("ActivityAdvertisingAllowed", "ActivityReceivingAllowed"):
+                    rc_ha, val_ha = _run(["defaults", "read", "com.apple.coreservices.useractivityd", hakey], as_user=True)
+                    self._dock_saved[f"handoff:{hakey}"] = val_ha if rc_ha == 0 else None
+                rc_slp, val_slp = _run(["defaults", "read", "in.universalai.examproctor", "NSAppSleepDisabled"], as_user=True)
+                self._dock_saved["examproctor_sleep:NSAppSleepDisabled"] = val_slp if rc_slp == 0 else None
 
                 sym_plist_obj = None
                 sym_changed = False
@@ -4994,6 +5024,16 @@ def _make_watchdog_class():
 
                 for hkey, htype, hval in (("AppleFnUsageType", "-int", "0"), ("AppleDictationAutoEnable", "-bool", "false")):
                     _run(["defaults", "write", "com.apple.HIToolbox", hkey, htype, hval], as_user=True)
+                # Suppress macOS Notification Center alerts/banners and Continuity/Handoff popups during exam
+                _run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", "doNotDisturb", "-bool", "true"], as_user=True)
+                _run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", "dndStart", "-float", "0"], as_user=True)
+                _run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", "dndEnd", "-float", "1440"], as_user=True)
+                for hakey in ("ActivityAdvertisingAllowed", "ActivityReceivingAllowed"):
+                    _run(["defaults", "write", "com.apple.coreservices.useractivityd", hakey, "-bool", "false"], as_user=True)
+                # Prevent macOS M1/M2/M3/M4 App Nap throttling on battery during long exams
+                _run(["defaults", "write", "in.universalai.examproctor", "NSAppSleepDisabled", "-bool", "true"], as_user=True)
+                if not os.environ.get("PYTEST_CURRENT_TEST"):
+                    _run(["killall", "-HUP", "NotificationCenter"], as_user=True)
 
                 if sym_plist_obj is not None:
                     try:
@@ -5047,6 +5087,16 @@ def _make_watchdog_class():
                         _run(["gsettings", "set", schema, "dock-fixed", "false"], as_user=True)
                         _run(["gsettings", "set", schema, "autohide", "true"], as_user=True)
                         _run(["gsettings", "set", schema, "intellihide", "true"], as_user=True)
+
+                    # 2b. GNOME Notifications suppression
+                    notif_schema = "org.gnome.desktop.notifications"
+                    rc_nt, _ = _run(["gsettings", "range", notif_schema, "show-banners"], as_user=True)
+                    if rc_nt == 0:
+                        for nkey in ("show-banners", "show-in-lock-screen"):
+                            rc_nk, val_nk = _run(["gsettings", "get", notif_schema, nkey], as_user=True)
+                            self._dock_saved[f"gsettings:{notif_schema}:{nkey}"] = val_nk.strip() if rc_nk == 0 else None
+                        _run(["gsettings", "set", notif_schema, "show-banners", "false"], as_user=True)
+                        _run(["gsettings", "set", notif_schema, "show-in-lock-screen", "false"], as_user=True)
 
                     # 2. GNOME Workspace, Hot Corners, and Overview Gesture Lockdown:
                     # By locking workspaces to 1, all multi-finger workspace switching gestures become no-ops!
@@ -5491,6 +5541,26 @@ def _apply_posix_dock_restore(saved: Dict[str, Any]) -> bool:
                     _run(["defaults", "write", "com.apple.HIToolbox", k, "-bool", ("true" if v in ("1", "true") else "false")], as_user=True)
                 else:
                     _run(["defaults", "write", "com.apple.HIToolbox", k, "-int", str(v)], as_user=True)
+            elif prefix == "nc":
+                if v is None:
+                    _run(["defaults", "-currentHost", "delete", "com.apple.notificationcenterui", k], as_user=True)
+                elif k == "doNotDisturb":
+                    _run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", k, "-bool", ("true" if v in ("1", "true") else "false")], as_user=True)
+                else:
+                    _run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", k, "-float", str(v)], as_user=True)
+            elif prefix == "handoff":
+                if v is None:
+                    _run(["defaults", "write", "com.apple.coreservices.useractivityd", k, "-bool", "true"], as_user=True)
+                    _run(["defaults", "delete", "com.apple.coreservices.useractivityd", k], as_user=True)
+                else:
+                    _run(["defaults", "write", "com.apple.coreservices.useractivityd", k, "-bool", ("true" if v in ("1", "true") else "false")], as_user=True)
+            elif prefix == "examproctor_sleep":
+                if v is None:
+                    _run(["defaults", "delete", "in.universalai.examproctor", k], as_user=True)
+                else:
+                    _run(["defaults", "write", "in.universalai.examproctor", k, "-bool", ("true" if v in ("1", "true") else "false")], as_user=True)
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            _run(["killall", "-HUP", "NotificationCenter"], as_user=True)
         _mac_reload_trackpad_and_dock()
     elif IS_LINUX:
         for entry, v in saved.items():

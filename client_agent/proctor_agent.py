@@ -1098,6 +1098,127 @@ def disable_touchpad_gestures() -> bool:
         return False
 
 
+_WIN_NOTIF_FOCUS_KEYS = (
+    (r"Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled", 0),
+    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_TOASTS_ENABLED", 0),
+    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND", 0),
+    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK", 0),
+    (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK", 0),
+    (r"Software\Policies\Microsoft\Windows\Explorer", "DisableNotificationCenter", 1),
+    (r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "EnableBalloonTips", 0),
+    (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
+    (r"System\GameConfigStore", "GameDVR_Enabled", 0),
+    (r"Control Panel\Desktop", "ForegroundLockTimeout", 200000),
+)
+
+
+def _suppress_windows_notifications_and_focus(state_dir: str = "") -> None:
+    """Suppress Windows toast banners, Action Center, Game Bar, and background foreground stealing before exam start."""
+    if not IS_WINDOWS:
+        return
+    sdir = state_dir or os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ExamProctor")
+    backup_path = os.path.join(sdir, "notification_state.json")
+    saved: Dict[str, Any] = {}
+    already_backed_up = os.path.isfile(backup_path)
+    if already_backed_up:
+        try:
+            with open(backup_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                saved = loaded
+        except Exception:
+            already_backed_up = False
+
+    if not already_backed_up:
+        for subkey, val_name, _exam_val in _WIN_NOTIF_FOCUS_KEYS:
+            bkey = f"{subkey}\\{val_name}"
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as key:
+                    orig_val, orig_type = winreg.QueryValueEx(key, val_name)
+                saved[bkey] = {"exists": True, "value": orig_val, "type": orig_type}
+            except FileNotFoundError:
+                saved[bkey] = {"exists": False}
+            except OSError:
+                saved[bkey] = {"exists": False}
+        try:
+            os.makedirs(sdir, exist_ok=True)
+            with open(backup_path, "w", encoding="utf-8") as fh:
+                json.dump(saved, fh, indent=2)
+        except OSError:
+            pass
+
+    for subkey, val_name, exam_val in _WIN_NOTIF_FOCUS_KEYS:
+        try:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, val_name, 0, winreg.REG_DWORD, int(exam_val))
+        except OSError:
+            pass
+
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+        try:
+            user32.SystemParametersInfoW(0x2001, 0, ctypes.c_void_p(200000), 3)  # SPI_SETFOREGROUNDLOCKTIMEOUT
+            user32.LockSetForegroundWindow(1)  # LSFW_LOCK
+            user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, ctypes.c_wchar_p("Policy"), 0x0002, 150, None)
+        except Exception:
+            pass
+
+
+def _restore_windows_notifications_and_focus(state_dir: str = "") -> None:
+    """Restore original Windows notification settings, Action Center, and ForegroundLockTimeout."""
+    if not IS_WINDOWS:
+        return
+    sdir = state_dir or os.path.join(os.environ.get("ProgramData") or r"C:\ProgramData", "ExamProctor")
+    backup_path = os.path.join(sdir, "notification_state.json")
+    saved: Dict[str, Any] = {}
+    if os.path.isfile(backup_path):
+        try:
+            with open(backup_path, encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                saved = loaded
+        except Exception:
+            saved = {}
+
+    for subkey, val_name, _exam_val in _WIN_NOTIF_FOCUS_KEYS:
+        bkey = f"{subkey}\\{val_name}"
+        meta = saved.get(bkey)
+        try:
+            if isinstance(meta, dict):
+                if meta.get("exists"):
+                    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                        winreg.SetValueEx(key, val_name, 0, int(meta.get("type", winreg.REG_DWORD)), meta.get("value"))
+                else:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                        try:
+                            winreg.DeleteValue(key, val_name)
+                        except FileNotFoundError:
+                            pass
+            else:
+                if val_name == "DisableNotificationCenter":
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                        try:
+                            winreg.DeleteValue(key, val_name)
+                        except FileNotFoundError:
+                            pass
+                elif val_name == "ForegroundLockTimeout":
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                        winreg.SetValueEx(key, val_name, 0, winreg.REG_DWORD, 0)
+        except OSError:
+            pass
+
+    if os.path.isfile(backup_path):
+        try:
+            os.unlink(backup_path)
+        except OSError:
+            pass
+
+    if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+        try:
+            user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, ctypes.c_wchar_p("Policy"), 0x0002, 150, None)
+        except Exception:
+            pass
+
+
 _suppress_tp_broadcast = False
 
 
@@ -4491,6 +4612,8 @@ class Watchdog:
         kill_task_manager()
         hide_taskbar_global()
         self._close_open_explorer_windows()
+        if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+            _suppress_windows_notifications_and_focus(getattr(self, "state_dir", "") or "")
         try:
             if not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
                 user32.LockSetForegroundWindow(1)  # LSFW_LOCK = 1
@@ -5228,14 +5351,13 @@ class Watchdog:
             pass
 
         try:
-            # Restore ForegroundLockTimeout and unlock foreground window
+            # Restore notifications, Action Center, ForegroundLockTimeout and unlock foreground window
+            _restore_windows_notifications_and_focus(state_dir)
             SPI_SETFOREGROUNDLOCKTIMEOUT = 0x2001
             SPIF_UPDATEINIFILE = 0x0001
             SPIF_SENDCHANGE = 0x0002
             user32.SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, ctypes.c_void_p(0), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)
             user32.LockSetForegroundWindow(2)  # LSFW_UNLOCK = 2
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", 0, winreg.KEY_SET_VALUE) as key:
-                winreg.SetValueEx(key, "ForegroundLockTimeout", 0, winreg.REG_DWORD, 0)
         except Exception:
             pass
 
