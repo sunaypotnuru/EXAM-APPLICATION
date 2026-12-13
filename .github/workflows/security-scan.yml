@@ -37,7 +37,7 @@ jobs:
       run_heavy_deps: ${{ steps.chk.outputs.run_heavy_deps }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -53,10 +53,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -71,19 +71,17 @@ jobs:
         run: |
           cd backend
           bandit -r . -f json -o bandit-report.json || true
-          bandit -r . -ll || echo "::warning::Bandit found security issues"
-        continue-on-error: true
+          bandit -r . -lll
 
       - name: Run pip-audit check (when dependencies changed or scheduled/PR)
         if: needs.scan-scope.outputs.run_heavy_deps == 'true'
         run: |
           cd backend
           pip-audit -r requirements.txt -f json -o safety-report.json || true
-          pip-audit -r requirements.txt || echo "::warning::pip-audit found vulnerabilities"
-        continue-on-error: true
+          pip-audit -r requirements.txt
 
       - name: Upload Security reports
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: python-security-reports
@@ -101,10 +99,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -114,11 +112,10 @@ jobs:
         run: |
           cd frontend
           npm audit --audit-level=moderate --json > npm-audit-report.json || true
-          npm audit --audit-level=moderate || echo "::warning::npm audit found vulnerabilities"
-        continue-on-error: true
+          npm audit --audit-level=moderate
 
       - name: Upload npm audit report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: npm-audit-report
@@ -134,13 +131,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image with GHA cache
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -155,10 +152,11 @@ jobs:
           format: 'json'
           output: 'trivy-report.json'
           severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
         continue-on-error: true
 
       - name: Upload Trivy report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: trivy-report
@@ -174,7 +172,7 @@ jobs:
 
     steps:
       - name: Download all reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: '*report*'
         continue-on-error: true

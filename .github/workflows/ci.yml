@@ -55,7 +55,7 @@ jobs:
 
     steps:
       - name: Checkout git history for diff
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -65,11 +65,16 @@ jobs:
           RUN_CROSS_OS="true"
           RUN_AGENTS="true"
           MATRIX='["ubuntu-latest","windows-latest","macos-latest"]'
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_os_matrix }}" != "true" ]; then
+            RUN_CROSS_OS="false"
+            RUN_AGENTS="false"
+            MATRIX='["ubuntu-latest"]'
+          fi
 
           echo "run_cross_os=$RUN_CROSS_OS" >> "$GITHUB_OUTPUT"
           echo "run_agent_builds=$RUN_AGENTS" >> "$GITHUB_OUTPUT"
           echo "test_os_matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Full CI/CD scope active: cross_os=$RUN_CROSS_OS, agent_builds=$RUN_AGENTS, matrix=$MATRIX"
+          echo "CI/CD scope active: cross_os=$RUN_CROSS_OS, agent_builds=$RUN_AGENTS, matrix=$MATRIX"
 
   # =============================================================================
   # 1. FRONTEND BUILD & TEST JOB
@@ -81,10 +86,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -125,7 +130,7 @@ jobs:
           ls -lh frontend/dist/assets/
 
       - name: Upload frontend distribution artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist/
@@ -156,16 +161,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download frontend dist for bundle verification tests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: frontend-dist
           path: frontend/dist
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -270,7 +275,7 @@ jobs:
             -q --tb=short --junitxml=test-results-${{ runner.os }}.xml
 
       - name: Upload test results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: test-results-${{ runner.os }}
@@ -291,7 +296,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate GPU Docker Compose configuration
         run: |
@@ -299,10 +304,10 @@ jobs:
             docker compose -f docker-compose.yml -f docker-compose.gpu.yml config --quiet
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build Docker image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
@@ -450,10 +455,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python (${{ runner.os == 'macOS' && '3.12' || '3.10' }})
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ runner.os == 'macOS' && '3.12' || '3.10' }}
 
@@ -615,7 +620,7 @@ jobs:
 
       - name: Cache macOS ccache for Nuitka builds
         if: runner.os == 'macOS'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ccache
           key: nuitka-ccache-${{ matrix.os }}-${{ hashFiles('client_agent/*.py', 'scripts/build_macos_installer.sh') }}
@@ -653,7 +658,7 @@ jobs:
 
       - name: Download frontend dist for Mac verification tests
         if: runner.os == 'macOS'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: frontend-dist
           path: frontend/dist
@@ -756,7 +761,7 @@ jobs:
             -q --tb=short
 
       - name: Upload native installer artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.out_glob }}
@@ -774,7 +779,7 @@ jobs:
 
     steps:
       - name: Download built Windows & macOS installers
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: '*-installers'
           path: release-assets
@@ -791,7 +796,7 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload combined release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kiosk-release-assets
           path: release-assets/*
@@ -811,13 +816,13 @@ jobs:
 
     steps:
       - name: Download release assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: kiosk-release-assets
           path: release-assets
 
       - name: Create GitHub Release and Attach Assets
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Release ${{ github.ref_name }}
           draft: false
