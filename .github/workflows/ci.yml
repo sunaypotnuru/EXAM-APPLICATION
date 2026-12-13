@@ -625,7 +625,7 @@ jobs:
       - name: Build macOS Nuitka + PKG/DMG Installers (Student & Faculty)
         if: runner.os == 'macOS'
         run: |
-          if ! command -v ccache >/dev/null 2>&1; then
+          if [ "$(uname -m)" = "arm64" ] && ! command -v ccache >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache || true
           fi
           if command -v ccache >/dev/null 2>&1; then
