@@ -556,6 +556,9 @@ def test_apple_silicon_m1_m4_entitlements_signing_and_permission_preflight():
     assert "if not ns_view.value:" in ws_src
     assert "ns_view.value else None" in ws_src
     assert "_sync_mac_notch_margin" in ws_src
+    assert "_sync_mac_notch_backdrop" in ws_src
+    assert "_fit_mac_kiosk_to_visible_bounds" in ws_src
+    assert "_force_mac_widget_top_left" in ws_src
     assert "_mac_win_flags_set" in ws_src
     assert "--disable-gpu-rasterization" in ws_src
     assert "def checkPermissions" in ws_src
@@ -585,5 +588,125 @@ def test_apple_silicon_m1_m4_entitlements_signing_and_permission_preflight():
     assert "checkDesktopPermissions" in dash_src
     brief_src = (ROOT / "frontend" / "src" / "components" / "Student" / "PreExamBriefing.jsx").read_text(encoding="utf-8")
     assert "checkDesktopPermissions" in brief_src
+
+
+def test_macos_notched_kiosk_bounds_never_clip_bottom_on_async_shift():
+    """Verify notched MacBooks shrink below notch cleanly when AppKit shifts NSWindow down asynchronously."""
+    script = """
+import http.server, os, socketserver, sys, threading
+sys.path.insert(0, r"%s")
+from PySide6.QtCore import QRect, QTimer
+import web_shell
+
+class _Ok(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b"<html><body>Portal</body></html>")
+    def log_message(self, *a):
+        pass
+
+class _Srv(http.server.HTTPServer):
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name = "127.0.0.1"
+        self.server_port = self.server_address[1]
+
+srv = _Srv(("127.0.0.1", 0), _Ok)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+app, _ = web_shell._ensure_qapp("ExamProctor")
+
+class _FakePrimary:
+    def __init__(self, r):
+        self._r = QRect(r)
+    def geometry(self):
+        return QRect(self._r)
+
+full_geom = QRect(0, 0, 1470, 956)
+primary = _FakePrimary(full_geom)
+results = {}
+t = QTimer()
+
+def _run():
+    win = next((w for w in app.topLevelWidgets() if hasattr(w, "_fit_mac_kiosk_to_visible_bounds")), None)
+    if not win:
+        return
+    t.stop()
+    orig_plat = sys.platform
+    orig_primary = app.primaryScreen
+    state = {"geom": QRect(full_geom), "min": (0, 0), "max": (16777215, 16777215)}
+    sys.platform = "darwin"
+    app.primaryScreen = lambda: primary
+    win._kiosk_locked = True
+    win._mac_below_notch = False
+    win.isFullScreen = lambda: False
+    win.geometry = lambda: QRect(state["geom"])
+    win.frameGeometry = lambda: QRect(state["geom"])
+    win.setMinimumSize = lambda w_or_sz, h=None: state.update(min=(w_or_sz.width(), w_or_sz.height()) if h is None else (w_or_sz, h))
+    win.setMaximumSize = lambda w_or_sz, h=None: state.update(max=(w_or_sz.width(), w_or_sz.height()) if h is None else (w_or_sz, h))
+    win.setGeometry = lambda r: state.update(geom=QRect(r))
+    win.move = lambda pt: None
+    win.raise_ = lambda: None
+    win._force_mac_widget_top_left = lambda *a, **kw: None
+    win._sync_mac_notch_margin = lambda: None
+    try:
+        # Step 1: initial snap before Cocoa shifts window down (y == 0)
+        win._apply_mac_kiosk_bounds(primary)
+        results["step1_min_h"] = state["min"][1]
+        results["step1_max_h"] = state["max"][1]
+        results["backdrop_visible"] = bool(getattr(win, "_mac_notch_backdrop", None) and win._mac_notch_backdrop.isVisible())
+
+        # Step 2: simulate Cocoa pushing window down 37px below notch asynchronously
+        state["geom"] = QRect(0, 37, 1470, 956)
+        win._fit_mac_kiosk_to_visible_bounds(primary)
+        results["step2_below"] = bool(win._mac_below_notch)
+        results["step2_geom"] = (state["geom"].y(), state["geom"].height(), state["geom"].bottom())
+        results["step2_max_h"] = state["max"][1]
+        results["step2_min_h"] = state["min"][1]
+
+        # Step 3: periodic reassert must preserve [37 .. bottom] without resetting to y=0 / h=956
+        win._apply_mac_kiosk_bounds(primary)
+        results["step3_geom"] = (state["geom"].y(), state["geom"].height(), state["geom"].bottom())
+    finally:
+        win._sync_mac_notch_backdrop(active=False)
+        sys.platform = orig_plat
+        app.primaryScreen = orig_primary
+        win._kiosk_locked = False
+        win._controls_locked = False
+        win._allow_exit = True
+        win.close()
+        app.quit()
+        QTimer.singleShot(80, lambda: app.exit(0))
+
+t.timeout.connect(_run)
+t.start(150)
+QTimer.singleShot(8000, lambda: app.exit(0))
+web_shell.launch_kiosk_shell(f"http://127.0.0.1:{srv.server_address[1]}/", kiosk_locked=False, app_role="student")
+try:
+    srv.shutdown()
+    srv.server_close()
+except Exception:
+    pass
+assert results.get("step1_min_h", 9999) <= 320, results
+assert results.get("step1_max_h") == 956, results
+assert results.get("backdrop_visible") is True, results
+assert results.get("step2_below") is True, results
+assert results.get("step2_geom") == (37, 919, 955), results
+assert results.get("step2_max_h") == 919 and results.get("step2_min_h", 9999) <= 320, results
+assert results.get("step3_geom") == (37, 919, 955), results
+print("NOTCH_BOUNDS_OK")
+sys.stdout.flush()
+os._exit(0)
+""" % str(ROOT / "client_agent")
+    env = dict(os.environ)
+    for var in ("QTWEBENGINEPROCESS_PATH", "QTWEBENGINE_RESOURCES_PATH", "QTWEBENGINE_LOCALES_PATH"):
+        env.pop(var, None)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["EXAMPROCTOR_SOFTWARE_GPU"] = "1"
+    proc = subprocess.run([sys.executable, "-c", script], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"stdout={proc.stdout} stderr={proc.stderr}"
+    assert "NOTCH_BOUNDS_OK" in proc.stdout
+
 
 

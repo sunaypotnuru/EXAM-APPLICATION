@@ -1882,21 +1882,13 @@ export default function StudentView({
               {isVirtualPaperActive && (
                 <div className={`stu-paper-readonly-sheet ${theme === 'dark' ? 'is-dark' : 'is-light'}`} style={{ fontSize: `${questionZoom * 0.01 * 0.94}rem` }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(148,163,184,0.28)', paddingBottom: 10, gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 750, fontSize: '1rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 750, fontSize: '1rem', flexWrap: 'wrap' }}>
                       <BookOpen size={16} color="#38bdf8" />
                       <span>{paperHeaderTitle}</span>
                       <span style={{ fontSize: '.7rem', fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: 'rgba(148,163,184,0.18)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                         <Lock size={11} /> Read-Only
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      className="stu-btn stu-btn-ghost sm"
-                      onClick={() => setPaperExpandedWindow(true)}
-                      title="Open adjustable floating window"
-                    >
-                      <Maximize2 size={13} /> Expand
-                    </button>
                   </div>
                   {paper?.has_pdf ? (
                     <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>

@@ -23,6 +23,9 @@ export function useViewportHeightClip() {
           const overflow = Math.min(140, Math.ceil(topOffset + innerH - scrH));
           const target = Math.max(480, innerH - overflow);
           setClippedHeight((prev) => (prev === target ? prev : target));
+          if (window.scrollY > 0 || window.scrollX > 0) {
+            window.scrollTo(0, 0);
+          }
           return;
         }
         setClippedHeight((prev) => (prev === null ? prev : null));
@@ -33,12 +36,18 @@ export function useViewportHeightClip() {
 
     measure();
     window.addEventListener('resize', measure);
-    const t1 = window.setTimeout(measure, 250);
-    const t2 = window.setTimeout(measure, 1300);
+    window.addEventListener('focus', measure);
+    const t1 = window.setTimeout(measure, 150);
+    const t2 = window.setTimeout(measure, 600);
+    const t3 = window.setTimeout(measure, 1500);
+    const pollId = window.setInterval(measure, 2000);
     return () => {
       window.removeEventListener('resize', measure);
+      window.removeEventListener('focus', measure);
       window.clearTimeout(t1);
       window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.clearInterval(pollId);
     };
   }, []);
 

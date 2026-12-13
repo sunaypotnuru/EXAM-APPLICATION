@@ -1140,12 +1140,12 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
             </div>
 
             {isOwner && slot?.exam_type !== 'MCQ' && (
-              <div style={{ border: '1px solid var(--d-border, #e2e8f0)', borderRadius: 8, padding: '12px 14px', background: 'var(--d-panel-2, #f8fafc)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
-                <div>
+              <div style={{ border: '1px solid var(--d-border, #e2e8f0)', borderRadius: 8, padding: '14px 16px', background: 'var(--d-panel-2, #f8fafc)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 12 }}>
+                <div style={{ minWidth: 0, flex: '1 1 260px' }}>
                   <div style={{ fontWeight: 600, fontSize: '.9rem', display: 'flex', alignItems: 'center', gap: 6, color: 'var(--d-text, #0f172a)' }}>
                     <Play size={16} color="#0284c7" /> Run & Verify Code Execution
                   </div>
-                  <div style={{ fontSize: '.8rem', color: '#64748b', marginTop: 2 }}>
+                  <div style={{ fontSize: '.8rem', color: '#64748b', marginTop: 3, overflowWrap: 'anywhere' }}>
                     Execute candidate's {info?.submission ? 'submitted sealed code' : 'current draft code'} ({file || files[0]?.file_path || 'main'}) in the isolated sandbox before finalizing viva marks.
                   </div>
                 </div>

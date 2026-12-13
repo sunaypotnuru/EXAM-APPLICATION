@@ -651,10 +651,18 @@ def test_final_ui_zoom_sound_hover_and_alignment_contracts():
     assert "Question Paper Set ${paperSetLetter}" in sv_src
     assert "question-marks-badge" not in sv_src
     assert "stu-paper-expand-win" in sv_src and "stu-paper-resize-handle" in sv_src
+    # Opened read-only question paper file sheet must NOT show a duplicate Expand button
+    readonly_sheet_block = sv_src.split("stu-paper-readonly-sheet")[1].split("{paper?.has_pdf")[0]
+    assert "Expand" not in readonly_sheet_block
     assert "variant=\"hover-overlay\"" in sv_src
 
     anom_src = (ROOT / "frontend" / "src" / "components" / "Student" / "AnomalyListModal.jsx").read_text(encoding="utf-8")
     stu_css = (ROOT / "frontend" / "src" / "styles" / "student.css").read_text(encoding="utf-8")
+    fac_css = (ROOT / "frontend" / "src" / "styles" / "faculty.css").read_text(encoding="utf-8")
+    assert ".ide-center { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }" in stu_css
+    assert ".ide-status { height: 32px; flex-shrink: 0;" in stu_css
+    assert ".f-stats.compact { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }" in fac_css
+    assert ".f-stat > div:not(.f-stat-icon) { min-width: 0; flex: 1; overflow-wrap: anywhere; word-break: break-word; }" in fac_css
     assert "stu-anomaly-blur-overlay" in anom_src and "backdrop-filter: blur(" in stu_css
     assert "color: #000000" in stu_css and "color: #ffffff" in stu_css
 

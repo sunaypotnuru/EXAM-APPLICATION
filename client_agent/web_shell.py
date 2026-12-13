@@ -1257,7 +1257,7 @@ def launch_kiosk_shell(
                 else:
                     curtain_flags |= Qt.WindowType.Window
                 curtain.setWindowFlags(curtain_flags)
-                curtain.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivation, True)
+                curtain.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
                 curtain.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 curtain.setStyleSheet("background-color: #000000;")
                 geom = scr.geometry()
@@ -3078,6 +3078,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     # Sit strictly above macOS Menu Bar (24) & Dock (20), block Spaces/FullScreen/Cycle
                     msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
+                    msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
                     msg_set_ul(
                         ns_win,
                         objc.sel_registerName(b"setCollectionBehavior:"),
@@ -3097,6 +3098,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 else:
                     msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
+                    msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
                     saved_coll = int(getattr(self, "_mac_saved_collection_behavior", 0) or 0)
                     msg_set_ul(
                         ns_win,
@@ -3118,9 +3120,96 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         _apply_macos_capture_protection = _apply_macos_kiosk_appkit
 
+        def _force_mac_widget_top_left(self, widget: Any, geom: Any, level: int = 1000) -> None:
+            """Pin a borderless macOS Cocoa NSWindow directly to primary screen top-left above menu/notch."""
+            if sys.platform != "darwin" or (app.platformName() or "").lower() != "cocoa" or widget is None or geom is None:
+                return
+            try:
+                class _NSPoint(ctypes.Structure):
+                    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+                ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+                objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+                objc.sel_registerName.argtypes = [ctypes.c_char_p]
+                objc.sel_registerName.restype = ctypes.c_void_p
+                msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
+                msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                msg_set_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(("objc_msgSend", objc))
+                msg_set_pt = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, _NSPoint)(("objc_msgSend", objc))
+
+                ns_view = ctypes.c_void_p(int(widget.winId()))
+                if not ns_view.value:
+                    return
+                ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
+                if not ns_win:
+                    return
+                msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), int(level))
+                msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
+                msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
+                msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
+                msg_set_ul(
+                    ns_win,
+                    objc.sel_registerName(b"setCollectionBehavior:"),
+                    (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
+                )
+                # In Cocoa screen coordinates (bottom-left origin), primary top edge is y = height - top.
+                top_pt = _NSPoint(float(geom.x()), float(int(geom.height()) - int(geom.y())))
+                msg_set_pt(ns_win, objc.sel_registerName(b"setFrameTopLeftPoint:"), top_pt)
+            except Exception:
+                pass
+
+        def _sync_mac_notch_backdrop(self, primary: Any = None, active: Optional[bool] = None) -> None:
+            """Keep a solid dark backdrop covering the primary display/notch band while macOS kiosk is locked."""
+            if sys.platform != "darwin":
+                return
+            want_active = bool(self._kiosk_locked) if active is None else bool(active)
+            backdrop = getattr(self, "_mac_notch_backdrop", None)
+            if not want_active:
+                if backdrop is not None:
+                    try:
+                        backdrop.hide()
+                        backdrop.deleteLater()
+                    except Exception:
+                        pass
+                    self._mac_notch_backdrop = None
+                return
+            if primary is None:
+                primary = app.primaryScreen()
+            if primary is None:
+                return
+            geom = primary.geometry()
+            if backdrop is None:
+                backdrop = QWidget(None)
+                backdrop.setWindowTitle("ExamProctor Primary Backdrop")
+                backdrop.setWindowFlags(
+                    Qt.WindowType.FramelessWindowHint
+                    | Qt.WindowType.WindowStaysOnTopHint
+                    | Qt.WindowType.Tool
+                )
+                backdrop.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+                backdrop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                backdrop.setStyleSheet("background-color: #0b1120; border: none;")
+                self._mac_notch_backdrop = backdrop
+            backdrop.setMinimumSize(0, 0)
+            backdrop.setMaximumSize(int(geom.width()), int(geom.height()))
+            if backdrop.geometry() != geom:
+                backdrop.setGeometry(geom)
+                backdrop.move(geom.topLeft())
+            if not backdrop.isVisible():
+                backdrop.show()
+            self._force_mac_widget_top_left(backdrop, geom, level=999)
+            try:
+                self.raise_()
+            except Exception:
+                pass
+
         def _sync_mac_notch_margin(self) -> None:
             if sys.platform != "darwin" or getattr(self, "_vbox", None) is None:
                 return
+            if not self._kiosk_locked:
+                self._mac_below_notch = False
+                self._sync_mac_notch_backdrop(active=False)
             notch_top = 0
             if self._kiosk_locked and not bool(getattr(self, "_mac_below_notch", False)):
                 try:
@@ -3139,30 +3228,76 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             except Exception:
                 pass
 
+        def _fit_mac_kiosk_to_visible_bounds(self, primary: Any = None) -> None:
+            """Recompute macOS kiosk height whenever AppKit pushes the window down below the notch."""
+            if sys.platform != "darwin" or not self._kiosk_locked or self.isFullScreen():
+                return
+            if primary is None:
+                primary = app.primaryScreen()
+            if primary is None:
+                return
+            geom = primary.geometry()
+            cur = self.geometry()
+            fcur = self.frameGeometry()
+            actual_top = max(int(geom.y()), int(cur.y()), int(fcur.y()))
+            top_clip = max(0, actual_top - int(geom.y()))
+            fit_w = max(320, int(geom.width()))
+            fit_h = max(320, int(geom.bottom()) - actual_top + 1)
+            if top_clip > 0:
+                self._mac_below_notch = True
+                fit_rect = QRect(int(geom.x()), actual_top, fit_w, fit_h)
+                self.setMaximumSize(fit_w, fit_h)
+                # Keep min height below fit_h so OS/Qt can always shrink cleanly to the screen bottom.
+                self.setMinimumSize(fit_w, min(fit_h, 320))
+                if cur != fit_rect:
+                    self.setGeometry(fit_rect)
+                    self.move(fit_rect.topLeft())
+            else:
+                self._mac_below_notch = False
+                self.setMaximumSize(fit_w, fit_h)
+                self.setMinimumSize(fit_w, min(fit_h, 320))
+                if cur != geom:
+                    self.setGeometry(geom)
+                    self.move(geom.topLeft())
+            self._sync_mac_notch_margin()
+
         def _apply_mac_kiosk_bounds(self, primary: Any) -> None:
             """Fit macOS kiosk borderless window cleanly onto primary screen without bottom-edge overflow when AppKit offsets below notch."""
             if sys.platform != "darwin" or primary is None:
                 return
             geom = primary.geometry()
+            cur = self.geometry()
+            # If Cocoa already anchored the window just below the notch and it sits cleanly inside geom,
+            # do not reset geometry back to y=0 every 1.2s (which causes layout fight & bottom clipping).
+            if (
+                bool(getattr(self, "_mac_below_notch", False))
+                and self.isVisible()
+                and not self.isFullScreen()
+                and int(cur.x()) == int(geom.x())
+                and int(cur.width()) == int(geom.width())
+                and 0 < (int(cur.y()) - int(geom.y())) <= 96
+                and int(cur.bottom()) <= int(geom.bottom())
+                and abs(int(cur.bottom()) - int(geom.bottom())) <= 2
+            ):
+                self._fit_mac_kiosk_to_visible_bounds(primary)
+                self._sync_mac_notch_backdrop(primary, active=True)
+                return
+
+            self._sync_mac_notch_backdrop(primary, active=True)
             self.setMinimumSize(0, 0)
             self.setMaximumSize(16777215, 16777215)
             self.setGeometry(geom)
             self.move(geom.topLeft())
-            actual = self.geometry()
-            top_clip = max(0, int(actual.y()) - int(geom.y()))
-            if top_clip > 0:
-                fit_h = max(320, int(geom.bottom()) - int(actual.y()) + 1)
-                fit_rect = QRect(int(geom.x()), int(actual.y()), int(geom.width()), fit_h)
-                self.setMinimumSize(fit_rect.size())
-                self.setMaximumSize(fit_rect.size())
-                self.setGeometry(fit_rect)
-                self.move(fit_rect.topLeft())
-                self._mac_below_notch = True
-            else:
-                self.setMinimumSize(geom.size())
-                self.setMaximumSize(geom.size())
-                self._mac_below_notch = False
-            self._sync_mac_notch_margin()
+            self._force_mac_widget_top_left(self, geom, level=1000)
+            self._fit_mac_kiosk_to_visible_bounds(primary)
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                for delay_ms in (60, 250):
+                    QTimer.singleShot(
+                        delay_ms,
+                        lambda: self._fit_mac_kiosk_to_visible_bounds(app.primaryScreen())
+                        if (self._kiosk_locked and sys.platform == "darwin")
+                        else None,
+                    )
 
         def _is_macos_in_fullscreen_space(self) -> bool:
             if sys.platform != "darwin":
@@ -3537,7 +3672,15 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
         def moveEvent(self, event: Any) -> None:
             super().moveEvent(event)
-            if not self._kiosk_locked:
+            if self._kiosk_locked:
+                if sys.platform == "darwin" and not self.isFullScreen():
+                    QTimer.singleShot(
+                        0,
+                        lambda: self._fit_mac_kiosk_to_visible_bounds(app.primaryScreen())
+                        if (self._kiosk_locked and sys.platform == "darwin")
+                        else None,
+                    )
+            else:
                 self._schedule_save_unlocked_geometry()
 
         def closeEvent(self, event: Any) -> None:
@@ -3557,6 +3700,8 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         t.stop()
                     except Exception:
                         pass
+            if sys.platform == "darwin":
+                self._sync_mac_notch_backdrop(active=False)
             self._curtains.set_active(False)
             for pv in list(getattr(self, "_faculty_popups", []) or []):
                 try:
