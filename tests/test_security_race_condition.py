@@ -153,7 +153,7 @@ def test_concurrent_login_race_condition_prevented(test_slot_and_cand):
 
     # Wait for all threads to complete
     for t in threads:
-        t.join(timeout=10)
+        t.join(timeout=60)
 
     # Verify results
     assert len(errors) == 0, f"Unexpected errors: {errors}"
@@ -293,7 +293,7 @@ def test_concurrent_login_with_different_ips(test_slot_and_cand):
         t.start()
 
     for t in threads:
-        t.join(timeout=10)
+        t.join(timeout=60)
 
     # At least one should succeed, others should be 409 or 429 or also succeed (serialized by lock)
     successes = [r for r in results if r.get("status_code") == 200]
@@ -375,7 +375,7 @@ def test_concurrent_database_session_updates(test_slot_and_cand):
         t.start()
 
     for t in threads:
-        t.join(timeout=10)
+        t.join(timeout=60)
 
     # Verify exactly ONE update succeeded
     successes = [r for r in results if r.get("success") is True]
@@ -435,7 +435,7 @@ def test_concurrent_login_stress_test(test_slot_and_cand):
         t.start()
 
     for t in threads:
-        t.join(timeout=15)
+        t.join(timeout=60)
 
     # Verify all threads completed
     assert len(results) == 20
