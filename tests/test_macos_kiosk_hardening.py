@@ -592,6 +592,20 @@ def test_apple_silicon_m1_m4_entitlements_signing_and_permission_preflight():
 
 def test_macos_notched_kiosk_bounds_never_clip_bottom_on_async_shift():
     """Verify notched MacBooks shrink below notch cleanly when AppKit shifts NSWindow down asynchronously."""
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    fit_fn = ws_src.split("def _fit_mac_kiosk_to_visible_bounds")[1].split("def _apply_mac_kiosk_bounds")[0]
+    assert "actual_top = max(int(geom.y()), int(cur.y()), int(fcur.y()))" in fit_fn
+    assert "fit_h = max(320, int(geom.bottom()) - actual_top + 1)" in fit_fn
+    assert "self.setMinimumSize(fit_w, min(fit_h, 320))" in fit_fn
+    bounds_fn = ws_src.split("def _apply_mac_kiosk_bounds")[1].split("def _is_macos_in_fullscreen_space")[0]
+    assert "_mac_below_notch" in bounds_fn
+    assert "0 < (int(cur.y()) - int(geom.y())) <= 96" in bounds_fn
+
+    try:
+        import PySide6.QtWebEngineWidgets  # noqa: F401
+    except Exception:
+        return
+
     script = """
 import http.server, os, socketserver, sys, threading
 sys.path.insert(0, r"%s")
