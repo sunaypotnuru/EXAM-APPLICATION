@@ -1099,7 +1099,11 @@ export default function PapersTab({ slot, editor, onSaved, user }) {
   const [selectedSet, setSelectedSet] = useState(slot.set_codes?.[0] || 'SET_A');
   const [isDirty, setIsDirty] = useState(false);
   const [confirmModal, setConfirmModal] = useState(null);
-  const isOwner = user ? (user.role === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some((e) => e && user.email && e.trim().toLowerCase() === user.email.trim().toLowerCase())) : !!editor;
+  const createdBy = (slot?.created_by || '').trim().toLowerCase();
+  const isOwner = user ? (
+    [slot?.created_by, slot?.faculty_email].some((e) => e && user.email && e.trim().toLowerCase() === user.email.trim().toLowerCase())
+    || (user.role === 'SUPER_ADMIN' && (!createdBy || createdBy === 'system'))
+  ) : !!editor;
   const canEdit = !!editor && isOwner;
   const frozen = slot.status === 'LAUNCHED' || !canEdit;
   const mcqFrozen = frozen || slot.status === 'COMPLETED';
@@ -1134,7 +1138,7 @@ export default function PapersTab({ slot, editor, onSaved, user }) {
 
   return (
     <div>
-      {!editor && <div className="f-info"><Lock size={15} /> Question papers and test cases are read-only for invigilators.</div>}
+      {!canEdit && <div className="f-info"><Lock size={15} /> {['SUPER_ADMIN', 'EXAM_DEPT'].includes(user?.role) ? 'View-Only Oversight — question papers and test cases can only be edited by the slot creator.' : 'Question papers and test cases are read-only for invigilators.'}</div>}
       {frozen && editor && slot.status === 'LAUNCHED' && <div className="f-info"><Lock size={15} /> The exam is LIVE — question papers are frozen to protect integrity.</div>}
       {slot.exam_type === 'MCQ' && slot.status === 'COMPLETED' && editor && <div className="f-info"><Lock size={15} /> Exam completed — MCQ question papers and answer keys are locked.</div>}
       {testsOnly && <div className="f-info">Exam completed — only test cases can be edited (then use “Evaluate all” in Results).</div>}

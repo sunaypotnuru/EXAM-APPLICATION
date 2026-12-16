@@ -239,3 +239,102 @@ def test_student_unlock_redacts_sensitive_candidate_fields(client, fac):
     assert cand_pub.get("is_locked") is False
     for secret_col in ("password_hash", "password_plain", "active_session_id"):
         assert secret_col not in cand_pub
+
+
+def test_dual_viva_start_end_passwords_and_neutral_lock_screen(client, fac):
+    """Verify Start Viva pauses, End Viva resumes & unlocks workstation, Start Viva cannot resume/unlock, and lock UI never hints Viva End."""
+    from pathlib import Path
+    from conftest import student_login, auth
+    from exam_service import service
+
+    assert (
+        client.post(
+            "/api/faculty/students",
+            headers=fac,
+            json={"roll_number": "VIVASTU01", "full_name": "Viva Dual Tester", "year": "2nd Year", "password": "pw-viva-1"},
+        ).status_code
+        == 200
+    )
+    sl_r = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIEXAM-DUAL-VIVA",
+            "exam_title": "Dual Viva Password Exam",
+            "subject_id": "sub-002",
+            "faculty_in_charge": "Dr. Dual",
+            "entry_password": "enter-dual-1",
+            "viva_password": "viva-start-1",
+            "viva_end_password": "viva-end-1",
+            "finish_password": "finish-dual-1",
+            "duration_mins": 45,
+            "num_sets": 1,
+            "sql_dialect": "sqlite",
+            "require_agent": False,
+            "auto_enroll": True,
+        },
+    )
+    assert sl_r.status_code == 200, sl_r.text
+    slot = sl_r.json()["slot"]
+    slot_id = slot["id"]
+    for hidden_pw in ("entry_password", "viva_password", "viva_end_password", "finish_password"):
+        assert hidden_pw not in slot
+
+    # Duplicate Start/End viva password must be rejected
+    dup_r = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIEXAM-DUAL-DUP",
+            "exam_title": "Dup Test",
+            "faculty_in_charge": "Dr. Dup",
+            "entry_password": "enter-dup-1",
+            "viva_password": "same-viva-1",
+            "viva_end_password": "same-viva-1",
+            "finish_password": "finish-dup-1",
+        },
+    )
+    assert dup_r.status_code == 400
+
+    pws = client.post(f"/api/faculty/slots/{slot_id}/passwords/reveal", headers=fac).json()
+    assert pws["viva_password"] == "viva-start-1"
+    assert pws["viva_end_password"] == "viva-end-1"
+
+    assert (
+        client.post(
+            f"/api/faculty/slots/{slot_id}/candidates",
+            headers=fac,
+            json={"roll_number": "VIVASTU01", "full_name": "Viva Dual Tester", "password": "pw-viva-1"},
+        ).status_code
+        == 200
+    )
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+    login_r = student_login(client, "UAIEXAM-DUAL-VIVA", "VIVASTU01", password="pw-viva-1", entry="enter-dual-1")
+    assert login_r.status_code == 200, login_r.text
+    shdr = auth(login_r)
+    assert client.post("/api/student/start", headers=shdr).status_code == 200
+
+    # 1. Start Viva password pauses; End Viva password cannot pause
+    assert client.post("/api/student/viva", headers=shdr, json={"action": "PAUSE", "password": "viva-end-1"}).status_code == 401
+    p_res = client.post("/api/student/viva", headers=shdr, json={"action": "PAUSE", "password": "viva-start-1"})
+    assert p_res.status_code == 200 and p_res.json()["is_paused"] is True
+
+    # 2. Public Start Viva password CANNOT resume; End Viva password resumes
+    assert client.post("/api/student/viva", headers=shdr, json={"action": "RESUME", "password": "viva-start-1"}).status_code == 401
+    r_res = client.post("/api/student/viva", headers=shdr, json={"action": "RESUME", "password": "viva-end-1"})
+    assert r_res.status_code == 200 and r_res.json()["is_paused"] is False
+
+    # 3. Workstation locked: Start Viva cannot unlock; End Viva unlocks
+    service.set_lock(slot_id, "VIVASTU01", True, {"email": "admin@example.test", "role": "SUPER_ADMIN", "full_name": "Admin"}, "test")
+    assert client.post("/api/student/unlock", headers=shdr, json={"password": "viva-start-1"}).status_code == 401
+    u_res = client.post("/api/student/unlock", headers=shdr, json={"password": "viva-end-1"})
+    assert u_res.status_code == 200 and u_res.json()["candidate"]["is_locked"] is False
+
+    # 4. Locked screen modal UI must never reveal/mention Viva End or Viva password
+    root = Path(__file__).resolve().parent.parent
+    lock_src = (root / "frontend" / "src" / "components" / "Student" / "LockdownOverlay.jsx").read_text(encoding="utf-8")
+    modal_section = lock_src.split("Invigilator In-Person Unlock")[1].split("</form>")[0]
+    assert "viva" not in modal_section.lower()
+
+    client.post(f"/api/faculty/slots/{slot_id}/complete", headers=fac)
+    client.delete(f"/api/faculty/slots/{slot_id}", headers=fac)

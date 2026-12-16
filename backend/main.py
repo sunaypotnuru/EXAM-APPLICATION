@@ -1024,6 +1024,7 @@ class SlotIn(BaseModel):
     instructions: Optional[str] = None
     entry_password: Optional[str] = None
     viva_password: Optional[str] = None
+    viva_end_password: Optional[str] = None
     finish_password: Optional[str] = None
     duration_mins: Optional[int] = None
     num_sets: Optional[int] = None
@@ -2060,7 +2061,10 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
             429,
             "Too many incorrect authorization password attempts. Please wait 5 minutes.",
         )
-    configured = (fresh_slot.get("viva_password") or "").strip()
+    is_pause = action in ("PAUSE", "PAUSE_VIVA")
+    configured_start = (fresh_slot.get("viva_password") or "").strip()
+    configured_end = (fresh_slot.get("viva_end_password") or "").strip()
+    configured = configured_start if is_pause else (configured_end or configured_start)
     is_override, actor_desc = (False, "")
     if not configured or not hmac.compare_digest(pw, configured):
         is_override, actor_desc = _is_authorized_faculty_override(pw, fresh_slot)
@@ -2070,11 +2074,12 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
             fresh_slot,
             fresh_cand,
             "INVALID_ASSISTANT_PASSWORD",
-            {"detail": f"Wrong viva password for {action}"},
+            {"detail": f"Wrong viva {'start' if is_pause else 'end'} password for {action}"},
             source="SERVER",
         )
         raise HTTPException(
-            401, "Invalid viva password. Ask your lab assistant or faculty."
+            401,
+            f"Invalid {'Viva Start' if is_pause else 'Viva End'} password. Ask your lab assistant or faculty.",
         )
     _override_lockout.clear_lockout(ov_key)
     if is_override:
@@ -2219,8 +2224,12 @@ def student_submit(
 def student_in_person_unlock(
     req: StudentUnlockReq, ctx: StudentCtx = Depends(student_auth)
 ):
+    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
+    if fresh_slot.get("status") != "LAUNCHED":
+        raise HTTPException(403, "The examination is not live.")
+    ctx.slot = fresh_slot
     fresh_cand = service.get_candidate(
-        ctx.slot["id"], ctx.cand["roll_number"], fresh=True
+        fresh_slot["id"], ctx.cand["roll_number"], fresh=True
     )
     if not fresh_cand:
         raise HTTPException(404, "Candidate not found in slot.")
@@ -2235,22 +2244,28 @@ def student_in_person_unlock(
         }
 
     pw = (req.password or "").strip()
-    ov_key = f"unlock_ov|{ctx.slot['id']}|{ctx.cand['roll_number']}"
+    ov_key = f"unlock_ov|{fresh_slot['id']}|{ctx.cand['roll_number']}"
     if _override_lockout.is_locked(ov_key):
         raise HTTPException(
             429,
             "Too many incorrect unlock password attempts. Please wait 5 minutes.",
         )
-    configured_finish = (ctx.slot.get("finish_password") or "").strip()
-    configured_viva = (ctx.slot.get("viva_password") or "").strip()
-    if configured_viva.startswith("NO_VIVA_"):
-        configured_viva = ""
+    configured_finish = (fresh_slot.get("finish_password") or "").strip()
+    configured_viva_end = (fresh_slot.get("viva_end_password") or "").strip()
+    configured_viva_start = (fresh_slot.get("viva_password") or "").strip()
+    if configured_viva_end.startswith("NO_VIVA_"):
+        configured_viva_end = ""
+    if configured_viva_start.startswith("NO_VIVA_"):
+        configured_viva_start = ""
+    # When dual Start/End viva passwords are set, ONLY Viva End (or Finish / Faculty creds) can unlock;
+    # the shareable Viva Start password is never accepted once Viva End is configured.
+    effective_viva_unlock = configured_viva_end or configured_viva_start
 
     is_direct_slot_match = bool(
         pw
         and (
             (configured_finish and hmac.compare_digest(pw, configured_finish))
-            or (configured_viva and hmac.compare_digest(pw, configured_viva))
+            or (effective_viva_unlock and hmac.compare_digest(pw, effective_viva_unlock))
         )
     )
     is_override, actor_desc = (False, "")
@@ -4273,7 +4288,7 @@ async def ws_faculty_run(websocket: WebSocket):
         if not slot_id:
             raise HTTPException(400, "slot_id is required.")
         slot = await run_in_threadpool(service.require_slot, slot_id)
-        _assert_slot_access(slot, user, require_owner=True)
+        _assert_slot_access(slot, user, require_owner=True, action_hint="ws_faculty_run")
         if str(slot.get("exam_type") or "LAB").upper() == "MCQ":
             raise HTTPException(403, "Interactive code runner is not available for MCQ slots.")
     except (HTTPException, ServiceError) as exc:
@@ -4800,7 +4815,7 @@ def _strip_passwords(slot: Dict[str, Any]) -> Dict[str, Any]:
     return {
         k: v
         for k, v in slot.items()
-        if k not in ("entry_password", "viva_password", "finish_password")
+        if k not in ("entry_password", "viva_password", "viva_end_password", "finish_password")
     }
 
 
@@ -4830,7 +4845,7 @@ def _slot_detail(slot_id: str, include_papers: bool = True) -> Dict[str, Any]:
     else:
         overview = repo.select("v_slot_overview", {"id": sid}, limit=1)
         data = dict(overview[0]) if overview else dict(slot)
-    for k in ("entry_password", "viva_password", "finish_password"):
+    for k in ("entry_password", "viva_password", "viva_end_password", "finish_password"):
         data.pop(k, None)
     if not include_papers:
         data.pop("question_sets", None)
@@ -4872,7 +4887,7 @@ def get_slot(slot_id: str, user=Depends(faculty_auth)):
 @app.post("/api/faculty/slots/{slot_id}/passwords/reveal")
 def reveal_passwords(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="reveal_passwords")
     service.audit(
         user["email"],
         user["role"],
@@ -4880,14 +4895,13 @@ def reveal_passwords(slot_id: str, user=Depends(faculty_editor)):
         slot["id"],
         slot["exam_lab_id"],
     )
-    v_pw = (
-        (slot.get("viva_password") or "")
-        if (slot.get("exam_type") != "MCQ" and slot.get("allow_viva_pause", True))
-        else ""
-    )
+    allow_viva = slot.get("exam_type") != "MCQ" and slot.get("allow_viva_pause", True)
+    v_pw = (slot.get("viva_password") or "") if allow_viva else ""
+    v_end_pw = (slot.get("viva_end_password") or "") if allow_viva else ""
     return {
         "entry_password": slot.get("entry_password") or "",
         "viva_password": v_pw,
+        "viva_end_password": v_end_pw,
         "finish_password": slot.get("finish_password") or "",
     }
 
@@ -4895,7 +4909,7 @@ def reveal_passwords(slot_id: str, user=Depends(faculty_editor)):
 @app.put("/api/faculty/slots/{slot_id}")
 def update_slot(slot_id: str, req: SlotIn, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="update_slot")
     data = {
         k: v
         for k, v in req.model_dump(exclude_unset=True).items()
@@ -4909,7 +4923,7 @@ def update_slot(slot_id: str, req: SlotIn, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/launch")
 def launch_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="launch_slot")
     service.launch_slot(slot_id, user)
     return _slot_detail(slot_id)
 
@@ -4917,7 +4931,7 @@ def launch_slot(slot_id: str, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/complete")
 async def complete_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="complete_slot")
     res = await run_in_threadpool(service.complete_slot, slot_id, user)
     slot_detail = await run_in_threadpool(_slot_detail, slot_id)
     return {
@@ -4930,7 +4944,7 @@ async def complete_slot(slot_id: str, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/reopen")
 def reopen_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="reopen_slot")
     service.reopen_slot(slot_id, user)
     return _slot_detail(slot_id)
 
@@ -4956,7 +4970,7 @@ def publish_cand_transcript(
 @app.post("/api/faculty/slots/{slot_id}/clone")
 def clone_slot(slot_id: str, req: CloneReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="clone_slot")
     cloned = service.clone_slot(
         slot["id"], req.exam_lab_id, user, entry_password=req.entry_password
     )
@@ -4966,7 +4980,7 @@ def clone_slot(slot_id: str, req: CloneReq, user=Depends(faculty_editor)):
 @app.delete("/api/faculty/slots/{slot_id}")
 def delete_slot(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="delete_slot")
     service.delete_slot(slot["id"], user)
     return {"success": True}
 
@@ -4987,7 +5001,7 @@ def slot_candidates(slot_id: str, sort: str = "roll", user=Depends(faculty_auth)
 @app.post("/api/faculty/slots/{slot_id}/candidates")
 def add_candidate(slot_id: str, req: CandidateIn, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="add_candidate")
     return {
         "candidate": _public_candidate(
             service.add_candidate(slot["id"], req.model_dump(), user)
@@ -4998,7 +5012,7 @@ def add_candidate(slot_id: str, req: CandidateIn, user=Depends(faculty_editor)):
 @app.post("/api/faculty/slots/{slot_id}/candidates/enroll")
 def enroll(slot_id: str, req: EnrollReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="enroll_candidates")
     clean_rolls = [
         r.strip().upper() for r in (req.roll_numbers or []) if r and r.strip()
     ]
@@ -5035,7 +5049,7 @@ def enroll(slot_id: str, req: EnrollReq, user=Depends(faculty_editor)):
 @app.delete("/api/faculty/slots/{slot_id}/candidates/{roll}")
 def remove_candidate(slot_id: str, roll: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="remove_candidate")
     service.remove_candidate(slot["id"], roll, user)
     return {"success": True}
 
@@ -5078,7 +5092,7 @@ def _assert_live_proctoring_allowed(
 @app.post("/api/faculty/slots/{slot_id}/candidates/{roll}/set")
 def cand_set(slot_id: str, roll: str, req: SetReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="assign_set")
     return {
         "candidate": _public_candidate(
             service.assign_set(slot["id"], roll, req.assigned_set, user)
@@ -5229,7 +5243,7 @@ def cand_force_submit(
 @app.post("/api/faculty/slots/{slot_id}/candidates/{roll}/unsubmit")
 def cand_unsubmit(slot_id: str, roll: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="unsubmit_candidate")
     if slot.get("status") in ("COMPLETED", "ARCHIVED", "DELETED"):
         raise HTTPException(400, "Examination has concluded. Cannot unsubmit.")
     cand = service.unsubmit_candidate(slot_id, roll, user)
@@ -5464,7 +5478,7 @@ def cand_reset_password(
     slot_id: str, roll: str, req: ResetPw, user=Depends(faculty_editor)
 ):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="reset_candidate_password")
     if str(slot.get("status") or "").strip().upper() == "COMPLETED":
         raise HTTPException(
             409, "Cannot issue a temporary password after the examination has concluded."
@@ -5530,7 +5544,7 @@ def candidates_bulk_import(
     slot_id: str, req: BulkStudents, user=Depends(faculty_editor)
 ):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="bulk_import_candidates")
     imported = 0
     errors = []
     for item in req.students:
@@ -5546,6 +5560,9 @@ def candidates_bulk_import(
 def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
+    cand = service.get_candidate(slot["id"], roll, fresh=True)
+    if not cand:
+        raise HTTPException(404, "Candidate not found.")
     service.audit_view_once(
         user,
         "CANDIDATE_VIEWED",
@@ -5553,9 +5570,6 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
         target=(roll or "").strip().upper(),
         details={"exam_lab_id": slot.get("exam_lab_id") or "", "is_owner": service.is_slot_owner(slot, user)},
     )
-    cand = service.get_candidate(slot["id"], roll, fresh=True)
-    if not cand:
-        raise HTTPException(404, "Candidate not found.")
     p = presence.get(slot["id"], cand["roll_number"])
     sub = repo.select(
         "final_submissions",
@@ -5707,7 +5721,7 @@ def cand_telemetry(slot_id: str, roll: str, user=Depends(faculty_auth)):
 @app.get("/api/faculty/slots/{slot_id}/candidates/{roll}/evidence")
 def cand_evidence(slot_id: str, roll: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="download_evidence")
     rows = repo.select(
         "final_submissions", {"slot_id": slot["id"], "roll_number": roll.upper()}, limit=1
     )
@@ -5737,7 +5751,7 @@ async def cand_evaluate(
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="evaluate_candidate")
     return await (
         service.evaluate_submission(slot_id, roll, force=True)
         if force
@@ -5803,7 +5817,7 @@ async def cand_run_code(slot_id: str, roll: str, req: RunReq, request: Request):
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="run_candidate_code")
     cand = await run_in_threadpool(service.get_candidate, slot["id"], roll, True)
     if not cand:
         raise HTTPException(404, "Candidate not found in slot.")
@@ -5841,7 +5855,7 @@ async def cand_run_code(slot_id: str, roll: str, req: RunReq, request: Request):
 @app.put("/api/faculty/slots/{slot_id}/candidates/{roll}/marks")
 def cand_marks(slot_id: str, roll: str, req: MarksReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="grade_marks")
     return {
         "submission": {
             k: v
@@ -5856,7 +5870,7 @@ def cand_marks(slot_id: str, roll: str, req: MarksReq, user=Depends(faculty_edit
 @app.post("/api/faculty/slots/{slot_id}/shuffle")
 def slot_shuffle(slot_id: str, req: ShuffleReq, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="shuffle_sets")
     return {"changed": service.shuffle_sets(slot["id"], user, mode=req.mode)}
 
 
@@ -5898,7 +5912,7 @@ def slot_messages(slot_id: str, user=Depends(faculty_auth)):
 def slot_papers(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
     require_owner = str(user.get("role") or "").upper() not in ("SUPER_ADMIN", "EXAM_DEPT")
-    _assert_slot_access(slot, user, require_owner=require_owner)
+    _assert_slot_access(slot, user, require_owner=require_owner, action_hint="view_question_papers")
     service.audit_view_once(
         user,
         "PAPER_VIEWED",
@@ -5915,7 +5929,7 @@ def slot_paper_update(
     slot_id: str, set_code: str, req: PaperIn, user=Depends(faculty_editor)
 ):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="edit_question_paper")
     return {
         "question_set": service.update_question_set(
             slot["id"],
@@ -5935,7 +5949,7 @@ def slot_mcq_propagate(
     slot_id: str, req: MCQPropagateReq = MCQPropagateReq(), user=Depends(faculty_editor)
 ):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="propagate_mcq_sets")
     sets = service.propagate_mcq_sets(slot["id"], req.master_code, user)
     return {"success": True, "question_sets": sets}
 
@@ -5947,7 +5961,7 @@ async def slot_paper_test(slot_id: str, set_code: str, request: Request):
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="test_question_paper")
     qs = await run_in_threadpool(
         repo.select,
         "question_sets",
@@ -6053,7 +6067,7 @@ async def slot_evaluate_all(
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="evaluate_all")
     subs = await run_in_threadpool(service.submissions, slot["id"])
 
     if async_mode:
@@ -6724,7 +6738,7 @@ async def create_export_job(slot_id: str, request: Request):
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="export_archive")
     job_id = secrets.token_hex(8)
     filename = f"EXAM_ARCHIVE_{slot['exam_lab_id']}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip"
     with _export_jobs_lock:
@@ -6803,7 +6817,7 @@ async def create_export_job(slot_id: str, request: Request):
 @app.get("/api/faculty/slots/{slot_id}/export-job/{job_id}")
 def get_export_job(slot_id: str, job_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="view_export_job")
     with _export_jobs_lock:
         job = _export_jobs.get(job_id)
         if not job or job.get("slot_id") != slot["id"]:
@@ -6827,7 +6841,7 @@ def get_export_job(slot_id: str, job_id: str, user=Depends(faculty_editor)):
 def download_export_job(slot_id: str, job_id: str, request: Request):
     user = faculty_editor(faculty_auth(request))
     slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="download_export_job")
     with _export_jobs_lock:
         job = _export_jobs.get(job_id)
         if not job or job.get("slot_id") != slot["id"]:
@@ -6867,7 +6881,7 @@ async def export_zip(slot_id: str, request: Request, background_tasks: Backgroun
         faculty_editor, await run_in_threadpool(faculty_auth, request)
     )
     slot = await run_in_threadpool(service.require_slot, slot_id)
-    _assert_slot_access(slot, user, require_owner=True)
+    _assert_slot_access(slot, user, require_owner=True, action_hint="export_archive_zip")
     tmp_path = await run_in_threadpool(_build_export_zip_file, slot["id"])
     await run_in_threadpool(
         service.audit,
@@ -7565,7 +7579,7 @@ def update_faculty_user(email: str, req: FacultyUserUpdate, user=Depends(super_a
 
     # Self-protection checks: Super admin cannot demote or disable themselves
     if email == user["email"]:
-        if req.role and req.role != "SUPER_ADMIN":
+        if req.role and str(req.role).strip().upper() != "SUPER_ADMIN":
             raise HTTPException(400, "You cannot demote your own super admin account.")
         if req.is_active is False:
             raise HTTPException(400, "You cannot disable your own account.")

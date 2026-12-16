@@ -203,6 +203,7 @@ class SupabaseBackend:
             "instructions",
             "entry_password",
             "viva_password",
+            "viva_end_password",
             "finish_password",
             "duration_mins",
             "num_sets",
@@ -1558,6 +1559,7 @@ class SQLiteBackend:
                 ("scheduled_start", "TEXT"),
                 ("exam_type", "TEXT DEFAULT 'LAB'"),
                 ("allow_viva_pause", "INTEGER DEFAULT 1"),
+                ("viva_end_password", "TEXT DEFAULT ''"),
                 ("shuffle_questions", "INTEGER DEFAULT 1"),
                 ("shuffle_options", "INTEGER DEFAULT 1"),
                 ("negative_marking", "INTEGER DEFAULT 0"),
@@ -1647,7 +1649,8 @@ class SQLiteBackend:
                         CASE WHEN UPPER(role) = 'DEAN' THEN 1 ELSE COALESCE(can_publish_transcripts, 0) END,
                         COALESCE(profile_pic_b64, ''),
                         COALESCE(is_active, 1), COALESCE(token_version, 1),
-                        created_by, created_at, last_login_at, password_changed_at, updated_at
+                        created_by, created_at, last_login_at, password_changed_at,
+                        COALESCE(updated_at, created_at, datetime('now'))
                     FROM _faculty_users_legacy
                     """
                 )

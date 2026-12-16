@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS public.exam_slots (
     instructions       TEXT NOT NULL DEFAULT '',
     entry_password     TEXT NOT NULL,
     viva_password      TEXT NOT NULL,
+    viva_end_password  TEXT NOT NULL DEFAULT '',
     finish_password    TEXT NOT NULL,
     duration_mins      INTEGER NOT NULL DEFAULT 180 CHECK (duration_mins BETWEEN 5 AND 1440),
     num_sets           INTEGER NOT NULL DEFAULT 4 CHECK (num_sets BETWEEN 1 AND 8),
@@ -371,6 +372,7 @@ ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS require_agent BOOLEAN NOT
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS block_vm BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS exam_type TEXT NOT NULL DEFAULT 'LAB';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS allow_viva_pause BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS viva_end_password TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS allow_file_create BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS allow_code_completion BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS assigned_invigilators JSONB NOT NULL DEFAULT '[]'::jsonb;

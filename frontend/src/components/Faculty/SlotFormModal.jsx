@@ -64,7 +64,8 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
     room: slot?.room || '',
     instructions: slot?.instructions || '',
     entry_password: editing ? '' : randomPw('entry-'),
-    viva_password: editing ? '' : randomPw('viva-'),
+    viva_password: editing ? '' : randomPw('viva-s-'),
+    viva_end_password: editing ? '' : randomPw('viva-e-'),
     finish_password: editing ? '' : randomPw('finish-'),
     duration_mins: slot?.duration_mins || (slot?.exam_type === 'MCQ' ? 60 : 180),
     num_sets: slot?.num_sets || 4,
@@ -216,16 +217,16 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
         delete body.exam_lab_id; delete body.auto_enroll;
         const wasVivaDisabled = slot?.allow_viva_pause === false || slot?.exam_type === 'MCQ';
         const nowVivaEnabled = body.exam_type !== 'MCQ' && body.allow_viva_pause !== false;
-        if (wasVivaDisabled && nowVivaEnabled && !String(body.viva_password || '').trim()) {
-          setError('Please set or generate a Viva password when enabling Viva Voce pause.');
+        if (wasVivaDisabled && nowVivaEnabled && (!String(body.viva_password || '').trim() || !String(body.viva_end_password || '').trim())) {
+          setError('Please set or generate both Viva Start and Viva End passwords when enabling Viva Voce pause.');
           setBusy(false);
           return;
         }
-        for (const pwKey of ['entry_password', 'viva_password', 'finish_password']) {
+        for (const pwKey of ['entry_password', 'viva_password', 'viva_end_password', 'finish_password']) {
           if (!String(body[pwKey] || '').trim()) {
             delete body[pwKey];
           } else if (String(body[pwKey]).trim().length < 4) {
-            setError(`${pwKey.replace('_', ' ')} must be at least 4 characters.`);
+            setError(`${pwKey.replace(/_/g, ' ')} must be at least 4 characters.`);
             setBusy(false);
             return;
           }
@@ -237,6 +238,10 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
         toast('Exam slot updated.', 'success');
         onSaved(res.slot || res);
       } else {
+        if (body.exam_type === 'MCQ' || !body.allow_viva_pause) {
+          delete body.viva_password;
+          delete body.viva_end_password;
+        }
         res = await facultyApi.createSlot(body);
         toast(`Created ${res.slot.exam_lab_id}${res.enrolled ? ` — ${res.enrolled} students enrolled & distributed across sets` : ''}.`, 'success', 7000);
         onSaved(res.slot, res.enrolled);
@@ -453,18 +458,23 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
               />
             </div>
             <div className="f-section-title">Passwords</div>
-            <div className={f.allow_viva_pause ? 'f-grid3' : 'f-grid2'}>
+            <div className="f-grid2">
               <Field label="Entry password" hint={editing ? 'Leave blank to keep current password' : 'Announced in the room to unlock login'}>
                 <div className="f-input-btn"><input required={!editing} minLength={editing ? undefined : 4} placeholder={editing ? 'Leave blank to keep current' : ''} value={f.entry_password} onChange={set('entry_password')} className="mono" disabled={live} />{!live && <button type="button" onClick={() => set('entry_password')(randomPw('entry-'))} title="Generate"><RefreshCw size={13} /></button>}</div>
               </Field>
-              {f.allow_viva_pause && (
-                <Field label="Viva password" hint={editing ? 'Leave blank to keep current password' : 'Lab assistant: pause / resume for viva'}>
-                  <div className="f-input-btn"><input required={!editing} minLength={editing ? undefined : 4} placeholder={editing ? 'Leave blank to keep current' : ''} value={f.viva_password} onChange={set('viva_password')} className="mono" disabled={live} />{!live && <button type="button" onClick={() => set('viva_password')(randomPw('viva-'))} title="Generate"><RefreshCw size={13} /></button>}</div>
-                </Field>
-              )}
               <Field label="Finish password" hint={editing ? 'Leave blank to keep current password' : 'Invigilator: authorise final submission'}>
                 <div className="f-input-btn"><input required={!editing} minLength={editing ? undefined : 4} placeholder={editing ? 'Leave blank to keep current' : ''} value={f.finish_password} onChange={set('finish_password')} className="mono" disabled={live} />{!live && <button type="button" onClick={() => set('finish_password')(randomPw('finish-'))} title="Generate"><RefreshCw size={13} /></button>}</div>
               </Field>
+              {f.allow_viva_pause && (
+                <>
+                  <Field label="Viva Start password" hint={editing ? 'Leave blank to keep current' : 'Shareable: pauses student exam for viva'}>
+                    <div className="f-input-btn"><input required={!editing} minLength={editing ? undefined : 4} placeholder={editing ? 'Leave blank to keep current' : ''} value={f.viva_password} onChange={set('viva_password')} className="mono" disabled={live} />{!live && <button type="button" onClick={() => set('viva_password')(randomPw('viva-s-'))} title="Generate"><RefreshCw size={13} /></button>}</div>
+                  </Field>
+                  <Field label="Viva End password" hint={editing ? 'Leave blank to keep current' : 'Restricted: resumes exam after viva'}>
+                    <div className="f-input-btn"><input required={!editing} minLength={editing ? undefined : 4} placeholder={editing ? 'Leave blank to keep current' : ''} value={f.viva_end_password} onChange={set('viva_end_password')} className="mono" disabled={live} />{!live && <button type="button" onClick={() => set('viva_end_password')(randomPw('viva-e-'))} title="Generate"><RefreshCw size={13} /></button>}</div>
+                  </Field>
+                </>
+              )}
             </div>
 
             <div className="f-section-title">Languages & SQL lab</div>

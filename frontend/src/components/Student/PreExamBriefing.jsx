@@ -43,7 +43,7 @@ const RULES = [
   ['Server-controlled timer', 'Your time is kept by the server. Reloading the page does not reset it; work auto-submits when time ends.'],
   ['Autosave', 'Your files are saved to the server every few seconds and on every run.'],
   ['Single session', 'Logging in from another computer or window closes this session and alerts the invigilator.'],
-  ['Viva & submission', 'Pausing for viva and the final submission need your lab assistant’s password.'],
+  ['Viva & submission', 'Pausing uses the Viva Start password; resuming uses the Viva End password and final submission uses the finish password.'],
 ];
 
 export default function PreExamBriefing({ state, agentOnline, agentSanitized = true, connected, onStarted, onLogout }) {

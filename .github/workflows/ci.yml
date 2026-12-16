@@ -298,6 +298,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Free Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af || true
+          df -h
+
       - name: Validate GPU Docker Compose configuration
         run: |
           EXAM_HMAC_SECRET=ci-dummy-hmac APP_SECRET_KEY=ci-dummy-app MYSQL_ROOT_PASSWORD=ci-mysql POSTGRES_PASSWORD=ci-pg \

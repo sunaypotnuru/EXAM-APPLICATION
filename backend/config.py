@@ -313,6 +313,7 @@ ALLOWED_EXTENSIONS = {
     ".yaml",
     ".yml",
     ".html",
+    ".htm",
     ".css",
     ".pdf",
     ".doc",

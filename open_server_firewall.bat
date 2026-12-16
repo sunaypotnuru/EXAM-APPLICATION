@@ -56,6 +56,18 @@ if %errorLevel% equ 0 (
     echo [WARNING] Failed to configure port %EXAM_PORT% rule
 )
 
+:: Free port 80 from IIS (W3SVC) if running and forward TCP 80 -> %EXAM_PORT% so :8473 is hidden
+powershell -NoProfile -Command "Stop-Service W3SVC, WAS -Force -ErrorAction SilentlyContinue; if (Get-Service W3SVC -ErrorAction SilentlyContinue) { Set-Service W3SVC -StartupType Disabled -ErrorAction SilentlyContinue }" >nul 2>&1
+netsh advfirewall firewall delete rule name="ExamProctor Server - HTTP 80" >nul 2>&1
+netsh advfirewall firewall add rule name="ExamProctor Server - HTTP 80" dir=in action=allow protocol=TCP localport=80 profile=any >nul 2>&1
+netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=80 >nul 2>&1
+netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=80 connectaddress=127.0.0.1 connectport=%EXAM_PORT% >nul 2>&1
+if %errorLevel% equ 0 (
+    echo [SUCCESS] Port 80 -^> %EXAM_PORT% forwarding ^& firewall enabled ^(port hidden URLs active^)
+) else (
+    echo [WARNING] Failed to configure port 80 forwarding rule
+)
+
 :: Allow Docker backend through firewall
 netsh advfirewall firewall delete rule name="UAI Exam - Docker Backend" >nul 2>&1
 netsh advfirewall firewall delete rule name="ExamProctor - Docker Backend" >nul 2>&1
@@ -85,9 +97,9 @@ echo ===========================================================================
 echo [SUCCESS] Server firewall configured!
 echo ===============================================================================
 echo.
-echo Students connect to: http://%SERVER_IP%:%EXAM_PORT%/
-echo Faculty portal:      http://%SERVER_IP%:%EXAM_PORT%/faculty
-echo Local access:        http://localhost:%EXAM_PORT%/
+echo Students connect to: http://%SERVER_IP%/  ^(or http://%SERVER_IP%:%EXAM_PORT%/^)
+echo Faculty portal:      http://%SERVER_IP%/faculty
+echo Local access:        http://localhost/  ^(or http://localhost:%EXAM_PORT%/^)
 echo.
 echo NEXT STEPS:
 echo 1. Verify server is running: docker ps

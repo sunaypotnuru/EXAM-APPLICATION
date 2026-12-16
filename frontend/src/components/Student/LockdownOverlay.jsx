@@ -155,7 +155,7 @@ export default function LockdownOverlay({ state, isFullscreen, connected, discon
                 <Unlock size={20} color="#38bdf8" /> Invigilator In-Person Unlock
               </h3>
               <p style={{ margin: '0 0 16px', fontSize: 13, color: '#94a3b8', lineHeight: 1.5 }}>
-                Enter the slot finish/viva password, or verified faculty/admin credentials to unlock this workstation immediately.
+                Enter the authorized invigilator unlock password or verified faculty credentials to unlock this workstation immediately.
               </p>
               {unlockErr && (
                 <div style={{ color: '#fca5a5', background: 'rgba(239, 68, 68, 0.2)', padding: '8px 12px', borderRadius: 6, fontSize: 13, marginBottom: 14, border: '1px solid rgba(239,68,68,0.4)' }}>
@@ -250,7 +250,7 @@ export default function LockdownOverlay({ state, isFullscreen, connected, discon
           <Clock size={46} color="#f59e0b" style={{ margin: '10px 0' }} />
           <h2 style={{ color: '#fef3c7' }}>VIVA VOCE IN PROGRESS</h2>
           <span className="ovl-pill">Examination timer paused</span>
-          <p>Your workspace is locked while you attend the viva. The lab assistant enters the viva password to resume.</p>
+          <p>Your workspace is locked while you attend the viva. The lab assistant enters the Viva End password to resume.</p>
           <button className="stu-btn stu-btn-primary" onClick={onResumeViva}><Key size={16} /> Resume examination</button>
         </div>
       </div>

@@ -840,7 +840,7 @@ class ExamService:
                 clean_mac = clean_mac_address(details.get("mac_address") or details.get("mac") or "")
             if not clean_mac:
                 clean_mac = clean_mac_address(_REQ_MAC_CTX.get(""))
-            if (not ip or not clean_mac) and slot_id and target:
+            if (not ip or not clean_mac) and slot_id and target and str(role or "").strip().upper() == "STUDENT":
                 try:
                     c = self.get_candidate(slot_id, target)
                     if c:
@@ -1046,6 +1046,7 @@ class ExamService:
                     "instructions": "Demo slot. Students: UAI05BT12500 / exam2026. Entry password exam2026.",
                     "entry_password": "exam2026",
                     "viva_password": "viva2026",
+                    "viva_end_password": "vivaend2026",
                     "finish_password": "finish2026",
                     "duration_mins": 180,
                     "num_sets": 4,
@@ -1106,6 +1107,7 @@ class ExamService:
             self._strip_slot_secrets_none(r)
             r.pop("entry_password", None)
             r.pop("viva_password", None)
+            r.pop("viva_end_password", None)
             r.pop("finish_password", None)
 
             if not user or user_role in ("SUPER_ADMIN", "EXAM_DEPT"):
@@ -1201,6 +1203,7 @@ class ExamService:
             "instructions",
             "entry_password",
             "viva_password",
+            "viva_end_password",
             "finish_password",
             "sql_dialect",
         ]
@@ -1377,6 +1380,7 @@ class ExamService:
             clean["viva_password"] = (
                 clean.get("viva_password") or f"NO_VIVA_{_sec.token_hex(4).upper()}"
             )
+            clean["viva_end_password"] = clean.get("viva_end_password") or ""
 
         if allow_viva:
             for f in ("entry_password", "viva_password", "finish_password"):
@@ -1385,6 +1389,31 @@ class ExamService:
                         400,
                         f"{f.replace('_', ' ').title()} must be at least 4 characters.",
                     )
+            v_end = str(clean.get("viva_end_password") or "").strip()
+            if v_end:
+                if len(v_end) < 4:
+                    raise ServiceError(
+                        400,
+                        "Viva End Password must be at least 4 characters.",
+                    )
+                clean["viva_end_password"] = v_end
+                if (
+                    len(
+                        {
+                            clean["entry_password"],
+                            clean["viva_password"],
+                            clean["viva_end_password"],
+                            clean["finish_password"],
+                        }
+                    )
+                    < 4
+                ):
+                    raise ServiceError(
+                        400,
+                        "Entry, Viva Start, Viva End and Finish passwords must all be different.",
+                    )
+            else:
+                clean["viva_end_password"] = ""
             if (
                 len(
                     {
@@ -1499,6 +1528,7 @@ class ExamService:
         if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot clone exam slots.")
         src = self.require_slot(slot_id)
+        self._assert_actor_slot_access(src, actor, require_owner=True, action_hint="clone_slot")
         data = {
             k: src.get(k)
             for k in (
@@ -1547,6 +1577,7 @@ class ExamService:
             # Generate fresh distinct passwords to prevent unintended cross-slot access or past credential reuse
             data["entry_password"] = f"E{_sec.token_hex(3).upper()}"
         data["viva_password"] = f"V{_sec.token_hex(3).upper()}"
+        data["viva_end_password"] = f"VE{_sec.token_hex(3).upper()}"
         data["finish_password"] = f"F{_sec.token_hex(3).upper()}"
         new_slot = self.create_slot(data, actor)
         for qs in repo.select("question_sets", {"slot_id": src["id"]}):
@@ -1616,6 +1647,14 @@ class ExamService:
                 for f in ("entry_password", "viva_password", "finish_password"):
                     if f in clean and len(clean[f]) < 4:
                         raise ServiceError(400, f"{f} must be at least 4 characters.")
+                merged_end = str(
+                    clean.get("viva_end_password")
+                    if "viva_end_password" in clean
+                    else (slot.get("viva_end_password") or "")
+                ).strip()
+                if "viva_end_password" in clean and clean["viva_end_password"]:
+                    if len(clean["viva_end_password"]) < 4:
+                        raise ServiceError(400, "viva_end_password must be at least 4 characters.")
                 merged_pw = {
                     "entry_password": clean.get(
                         "entry_password", slot.get("entry_password")
@@ -1628,6 +1667,14 @@ class ExamService:
                 if len(set(merged_pw.values())) < 3:
                     raise ServiceError(
                         400, "Entry, viva and finish passwords must all be different."
+                    )
+                if str(merged_pw["viva_password"] or "").startswith("NO_VIVA_"):
+                    raise ServiceError(
+                        400, "Please provide a valid Viva Start password when enabling Viva Voce pause."
+                    )
+                if merged_end and len(set(merged_pw.values()) | {merged_end}) < 4:
+                    raise ServiceError(
+                        400, "Entry, Viva Start, Viva End and Finish passwords must all be different."
                     )
             else:
                 for f in ("entry_password", "finish_password"):
@@ -1736,9 +1783,17 @@ class ExamService:
                 if empty:
                     raise ServiceError(409, f"Question paper missing for: {', '.join(empty)}")
             now = utcnow()
+            is_auto = bool(actor and actor.get("_auto_scheduled"))
+            upd_fields: Dict[str, Any] = {"status": "LAUNCHED", "launched_at": now, "updated_at": now}
+            early_override = False
+            if not is_auto and slot.get("scheduled_start"):
+                sched_dt = parse_ts(slot.get("scheduled_start"))
+                if sched_dt is not None and _now() < sched_dt:
+                    upd_fields["scheduled_start"] = None
+                    early_override = True
             repo.update(
                 "exam_slots",
-                {"status": "LAUNCHED", "launched_at": now, "updated_at": now},
+                upd_fields,
                 {"id": slot["id"]},
             )
             self._invalidate_slot(slot)
@@ -1750,15 +1805,15 @@ class ExamService:
             slot["exam_lab_id"],
             details=(
                 {"auto_scheduled": True, "scheduled_start": slot.get("scheduled_start") or now}
-                if (actor and actor.get("_auto_scheduled"))
-                else None
+                if is_auto
+                else ({"manual_early_launch": True, "cleared_scheduled_start": slot.get("scheduled_start")} if early_override else None)
             ),
         )
         hub.publish_faculty(
             "slot_changed",
             slot["id"],
             status="LAUNCHED",
-            auto_launched=bool(actor and actor.get("_auto_scheduled")),
+            auto_launched=is_auto,
         )
         return self.require_slot(slot["id"])
 
@@ -2510,6 +2565,7 @@ class ExamService:
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
             slot = self.require_slot(slot["id"])
+            self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="propagate_mcq_sets")
             return self._propagate_mcq_sets_locked(slot, master_code, actor)
 
     def _propagate_mcq_sets_locked(
@@ -3616,6 +3672,7 @@ class ExamService:
         self, slot_id: str, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="add_candidate")
         if slot["status"] == "COMPLETED":
             raise ServiceError(409, "Exam is completed.")
         try:
@@ -3697,6 +3754,7 @@ class ExamService:
         rolls: Optional[List[str]] = None,
     ) -> int:
         slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="enroll_candidates")
         if slot["status"] == "COMPLETED":
             raise ServiceError(409, "Exam is completed.")
         if rolls is not None:
@@ -3774,6 +3832,7 @@ class ExamService:
 
     def remove_candidate(self, slot_id: str, roll: str, actor: Dict[str, Any]) -> None:
         slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="remove_candidate")
         if slot["status"] == "COMPLETED":
             raise ServiceError(409, "Cannot remove candidates from a completed exam.")
         clean_roll = (roll or "").strip().upper()
@@ -3823,6 +3882,7 @@ class ExamService:
         self, slot_id: str, roll: str, set_code: str, actor: Dict[str, Any]
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="assign_set")
         set_code = set_code.upper()
         if set_code not in set_codes(slot["num_sets"]):
             raise ServiceError(400, "Invalid set.")
@@ -3855,6 +3915,7 @@ class ExamService:
         quiet: bool = False,
     ) -> int:
         slot = self.require_slot(slot_id)
+        self._assert_actor_slot_access(slot, actor, require_owner=True, action_hint="shuffle_sets")
         if slot.get("status") == "COMPLETED":
             raise ServiceError(409, "Cannot shuffle sets on a completed exam.")
         cands = [
@@ -8358,7 +8419,12 @@ th{{background:#f1f5f9;}}
                     if isinstance(f, dict) and f.get("file_path")
                 ]
                 runnable = [
-                    fp for fp in file_paths if sandbox.detect_language(fp) != "unknown"
+                    fp
+                    for fp in file_paths
+                    if (
+                        (lang_id := sandbox.detect_language(fp)) != "unknown"
+                        and sandbox.LANGUAGES.get(lang_id, {}).get("mode") != "preview"
+                    )
                 ]
                 entry = runnable[0] if runnable else (file_paths[0] if file_paths else "")
             return entry or ""

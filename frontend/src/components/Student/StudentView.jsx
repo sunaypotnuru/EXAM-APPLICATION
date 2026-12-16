@@ -1394,7 +1394,7 @@ export default function StudentView({
   const isVirtualPaperActive = Boolean(virtualPaperPath && activeFile === virtualPaperPath);
   const resolvedRunTarget = activeFile === PREVIEW_TAB ? previewSourceFile : activeFile;
   const hasPreviewable = useMemo(() => files.some((f) => isPreviewable(f.file_path)) || isPreviewable(activeFile), [files, activeFile]);
-  const isCssTarget = Boolean(resolvedRunTarget && /\.css$/i.test(resolvedRunTarget) && hasPreviewable);
+  const isCssTarget = Boolean(resolvedRunTarget && /\.css$/i.test(resolvedRunTarget));
   const isPreviewTarget = Boolean(resolvedRunTarget && !runLang(resolvedRunTarget) && (isPreviewable(resolvedRunTarget) || isCssTarget));
   const showPreviewActivity = hasPreviewable || allowed.length === 0 || allowed.some((l) => ['html', 'css', 'react'].includes(l));
   const canRun = Boolean(runLang(resolvedRunTarget) || isPreviewTarget) && !isVirtualPaperActive && workable && !timeOver;

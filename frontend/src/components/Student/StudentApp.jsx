@@ -412,6 +412,8 @@ export default function StudentApp() {
             setState(withAnchor(res.state));
             setAgentOnline(!!res.state.agent_online);
             setAgentSanitized(res.state.agent_sanitized !== false);
+          } else {
+            setRevoked('Invalid or missing launch session received from exam server. Please retry launching the exam.');
           }
           setBooting(false);
         })
@@ -448,6 +450,8 @@ export default function StudentApp() {
           if (attempt < 3) {
             retryTimer = setTimeout(() => loadState(attempt + 1), 1000 * (attempt + 1));
           } else {
+            tokens.setStudent(null);
+            setRevoked(err?.message || 'Unable to reconnect to the exam server. Check your network and sign in again.');
             setBooting(false);
           }
         });

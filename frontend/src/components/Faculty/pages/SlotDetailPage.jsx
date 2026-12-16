@@ -279,7 +279,10 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
             <div className="f-secrets">
               <Secret key={`${slotId}-entry`} label="Entry" field="entry_password" value={passwords?.entry_password} onReveal={doReveal} revealing={revealing} />
               {slot.exam_type !== 'MCQ' && slot.allow_viva_pause !== false && (
-                <Secret key={`${slotId}-viva`} label="Viva" field="viva_password" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
+                <>
+                  <Secret key={`${slotId}-viva`} label="Viva Start" field="viva_password" value={passwords?.viva_password} onReveal={doReveal} revealing={revealing} />
+                  <Secret key={`${slotId}-viva-end`} label="Viva End" field="viva_end_password" value={passwords ? (passwords.viva_end_password || passwords.viva_password || '') : undefined} onReveal={doReveal} revealing={revealing} />
+                </>
               )}
               <Secret key={`${slotId}-finish`} label="Finish" field="finish_password" value={passwords?.finish_password} onReveal={doReveal} revealing={revealing} />
             </div>

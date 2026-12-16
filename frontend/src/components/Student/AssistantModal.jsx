@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { Key, Eye, EyeOff } from 'lucide-react';
 
 const COPY = {
-  PAUSE: ['Pause for viva voce', 'The lab assistant enters the slot’s VIVA password to pause this workstation. The exam timer stops while paused.', 'Pause exam'],
-  RESUME: ['Resume after viva', 'The lab assistant enters the VIVA password to unlock the workstation and resume the timer.', 'Resume exam'],
+  PAUSE: ['Pause for viva voce', 'Enter the Viva Start password to pause this workstation. The exam timer stops while paused.', 'Pause exam'],
+  RESUME: ['Resume after viva', 'The invigilator or lab assistant enters the Viva End password to unlock the workstation and resume the timer.', 'Resume exam'],
   SUBMIT: ['Final Examination Submission', 'The invigilator inspects this workstation and enters the FINISH password. Your workspace files will be cryptographically sealed (HMAC-SHA256) and cannot be changed afterwards.', 'Seal & submit exam'],
 };
 
@@ -67,7 +67,7 @@ export default function AssistantModal({ action, onConfirm, onClose }) {
         )}
 
         <label className="stu-field" style={{ marginTop: 14 }}>
-          <span>{action === 'SUBMIT' ? 'Invigilator finish password *' : 'Lab assistant viva password *'}</span>
+          <span>{action === 'SUBMIT' ? 'Invigilator finish password *' : action === 'RESUME' ? 'Viva End password *' : 'Viva Start password *'}</span>
           <div className="stu-input-wrap">
             <Key size={16} />
             <input
