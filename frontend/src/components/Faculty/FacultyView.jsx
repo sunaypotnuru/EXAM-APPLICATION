@@ -77,7 +77,7 @@ function FacultyLogin({ onLogin }) {
     setBusy(true);
     try {
       const res = await facultyApi.login(email, password);
-      tokens.setFaculty(res.token, true);
+      tokens.setFaculty(res.token);
       onLogin(res.faculty);
     } catch (ex) {
       setError(ex.message);
@@ -217,7 +217,7 @@ function Shell({ user, setUser, onLogout }) {
       badgeText: '#1d4ed8',
       badgeBorder: 'rgba(37, 99, 235, 0.22)',
       hoverBg: 'rgba(15, 23, 42, 0.07)',
-      subtitle: user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : user?.role === 'DEAN' ? 'Dean Oversight Portal' : user?.role === 'EXAM_DEPT' ? 'Exam Department Portal' : 'Command Center',
+      subtitle: user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : user?.role === 'EXAM_DEPT' ? 'Exam Department Portal' : 'Command Center',
       online: !!live.connected,
       statusText: live.connected ? 'Live Feed' : 'Reconnecting',
     });
@@ -282,7 +282,7 @@ function Shell({ user, setUser, onLogout }) {
                 <Menu size={16} /> Menu
               </button>
               <span className="f-sub" style={{ fontWeight: 700, color: '#475569' }}>
-                {user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : user?.role === 'DEAN' ? 'Dean Office' : user?.role === 'EXAM_DEPT' ? 'Exam Department' : 'Faculty Command Center'}
+                {user?.role === 'INVIGILATOR' ? 'Invigilator Portal' : user?.role === 'EXAM_DEPT' ? 'Exam Department' : 'Faculty Command Center'}
               </span>
             </div>
             <div className="f-topbar-right">

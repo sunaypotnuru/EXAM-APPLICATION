@@ -38,14 +38,15 @@ export const draftStore = {
   remove: (key) => store.set(key, null),
 };
 
-const _isNativeAppRuntime = () => {
-  const { isStudentNative, isFacultyNative } = detectNativeRuntime();
-  return isStudentNative || isFacultyNative;
-};
-
 export const tokens = {
-  student: () => store.get('uai_student_token'),
-  setStudent: (t) => store.set('uai_student_token', t),
+  student: () => {
+    try { localStorage.removeItem('uai_student_token'); } catch { /* ignore */ }
+    return store.get('uai_student_token');
+  },
+  setStudent: (t) => {
+    store.set('uai_student_token', t);
+    try { localStorage.removeItem('uai_student_token'); } catch { /* ignore */ }
+  },
   portal: () => {
     try { localStorage.removeItem('uai_portal_token'); } catch { /* ignore */ }
     return store.get('uai_portal_token');
@@ -55,18 +56,12 @@ export const tokens = {
     try { localStorage.removeItem('uai_portal_token'); } catch { /* ignore */ }
   },
   faculty: () => {
-    if (_isNativeAppRuntime()) {
-      return store.get('uai_faculty_token') || (() => { try { return localStorage.getItem('uai_faculty_token'); } catch { return null; } })();
-    }
     try { localStorage.removeItem('uai_faculty_token'); } catch { /* ignore */ }
     return store.get('uai_faculty_token');
   },
-  setFaculty: (t, remember = true) => {
+  setFaculty: (t) => {
     store.set('uai_faculty_token', t);
-    try {
-      if (remember && t && _isNativeAppRuntime()) localStorage.setItem('uai_faculty_token', t);
-      else localStorage.removeItem('uai_faculty_token');
-    } catch { /* ignore */ }
+    try { localStorage.removeItem('uai_faculty_token'); } catch { /* ignore */ }
   },
 };
 

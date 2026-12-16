@@ -815,7 +815,7 @@ def faculty_auth(request: Request) -> Dict[str, Any]:
 
 
 def faculty_editor(user: Dict[str, Any] = Depends(faculty_auth)) -> Dict[str, Any]:
-    if user.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+    if user.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
         raise HTTPException(
             403, "Invigilators can monitor but not modify exam configuration."
         )
@@ -832,48 +832,39 @@ super_admin_auth = super_admin
 
 
 def _assert_slot_access(
-    slot: Dict[str, Any], user: Dict[str, Any], require_owner: bool = False
+    slot: Dict[str, Any], user: Dict[str, Any], require_owner: bool = False, action_hint: str = ""
 ) -> None:
     """
-    CRITICAL-002 FIX: Verify user has permission to access/modify exam slot.
+    Verify user permission against strict 4-role RBAC and cross-admin read-only oversight.
 
-    Access Rules:
-    - SUPER_ADMIN: Full access to all slots
-    - FACULTY: Owners (created_by / faculty_email) have full access; if not require_owner,
-      FACULTY listed in assigned_invigilators may open and monitor the slot.
-    - INVIGILATOR: Monitor access only to slots where listed in assigned_invigilators;
-      denied if require_owner=True.
-
-    Raises:
-        HTTPException(403): If user doesn't have access to this slot
+    - Strictly 4 roles: SUPER_ADMIN, EXAM_DEPT, FACULTY, INVIGILATOR.
+    - Slot creator (created_by / faculty_email) has full owner control.
+    - Other SUPER_ADMIN and EXAM_DEPT users have read-only oversight (require_owner=False);
+      any require_owner=True mutation attempt returns 403 and logs SLOT_CHANGE_BLOCKED on the slot.
     """
     role = str(user.get("role") or "").strip().upper()
     email = str(user.get("email") or "").strip().lower()
-
-    # SUPER_ADMIN has unrestricted access
-    if role == "SUPER_ADMIN":
-        return
-
     invigs = [
         str(x).strip().lower() for x in (slot.get("assigned_invigilators") or [])
     ]
 
-    if role in ("DEAN", "EXAM_DEPT"):
-        created_by = str(slot.get("created_by") or "").strip().lower()
-        faculty_email = str(slot.get("faculty_email") or "").strip().lower()
-        if not require_owner or email in (created_by, faculty_email):
+    if role in ("SUPER_ADMIN", "EXAM_DEPT"):
+        if not require_owner or service.is_slot_owner(slot, user):
             return
-        raise HTTPException(
-            403,
-            "Only the slot owner or Super Admin can alter exam configuration.",
+        msg = (
+            f"Only the slot creator ({slot.get('created_by') or 'owner'}) can alter this exam slot. "
+            "Other administrators have view-only oversight."
         )
+        service.audit_blocked_slot_change(slot, user, action_hint=action_hint, reason=msg)
+        raise HTTPException(403, msg)
 
     # INVIGILATOR: Must be in assigned_invigilators list
     if role == "INVIGILATOR":
         if require_owner:
-            raise HTTPException(
-                403, "Invigilators cannot modify exam configuration."
-            )
+            msg = "Invigilators cannot modify exam configuration."
+            if email in invigs:
+                service.audit_blocked_slot_change(slot, user, action_hint=action_hint, reason=msg)
+            raise HTTPException(403, msg)
         if email not in invigs:
             raise HTTPException(
                 403, "Invigilators can only access slots where they are assigned."
@@ -882,19 +873,14 @@ def _assert_slot_access(
 
     # FACULTY: Must be the creator/faculty_email, or assigned invigilator for non-owner access
     if role == "FACULTY":
-        created_by = str(slot.get("created_by") or "").strip().lower()
-        faculty_email = str(slot.get("faculty_email") or "").strip().lower()
-
-        if email == created_by or email == faculty_email:
+        if service.is_slot_owner(slot, user):
             return
         if not require_owner and email in invigs:
             return
-
-        # CRITICAL-002 FIX: Deny access - faculty trying to modify another faculty's slot
-        raise HTTPException(
-            403,
-            "You do not have permission to access this exam slot. Only the creator or assigned faculty can modify it.",
-        )
+        msg = "You do not have permission to modify this exam slot. Only the creator or faculty in charge can alter it."
+        if email in invigs:
+            service.audit_blocked_slot_change(slot, user, action_hint=action_hint, reason=msg)
+        raise HTTPException(403, msg)
 
     # Default: deny access for unknown roles
     raise HTTPException(403, "Insufficient permissions to access this exam slot.")
@@ -4872,6 +4858,13 @@ def create_slot(req: SlotIn, user=Depends(faculty_editor)):
 def get_slot(slot_id: str, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
+    service.audit_view_once(
+        user,
+        "SLOT_VIEWED",
+        slot["id"],
+        target=slot.get("exam_lab_id") or slot["id"],
+        details={"is_owner": service.is_slot_owner(slot, user), "status": slot.get("status")},
+    )
     include_papers = str(user.get("role") or "").upper() != "INVIGILATOR"
     return _slot_detail(slot_id, include_papers=include_papers)
 
@@ -4984,7 +4977,7 @@ def slot_candidates(slot_id: str, sort: str = "roll", user=Depends(faculty_auth)
     _assert_slot_access(slot, user)
     cands = service.candidate_summaries(slot["id"], sort_by=sort)
     role_up = str(user.get("role") or "").upper()
-    can_see_passwords = role_up in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
+    can_see_passwords = role_up in ("SUPER_ADMIN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
     if not can_see_passwords:
         for c in cands:
             c.pop("password_plain", None)
@@ -5553,6 +5546,13 @@ def candidates_bulk_import(
 def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
+    service.audit_view_once(
+        user,
+        "CANDIDATE_VIEWED",
+        slot["id"],
+        target=(roll or "").strip().upper(),
+        details={"exam_lab_id": slot.get("exam_lab_id") or "", "is_owner": service.is_slot_owner(slot, user)},
+    )
     cand = service.get_candidate(slot["id"], roll, fresh=True)
     if not cand:
         raise HTTPException(404, "Candidate not found.")
@@ -5648,7 +5648,7 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
 
             paper = service.get_student_mcq_paper(slot, cand)
             role_up = str(user.get("role") or "").upper()
-            can_see_keys = role_up in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
+            can_see_keys = role_up in ("SUPER_ADMIN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
             if can_see_keys:
                 for q in paper.get("questions") or []:
                     raw_q = raw_map.get(str(q.get("id"))) or {}
@@ -5674,7 +5674,7 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
     except Exception:
         cand_pub.setdefault("profile_pic_b64", "")
     role_up_cand = str(user.get("role") or "").upper()
-    if role_up_cand not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT") and not service.is_slot_owner(slot, user):
+    if role_up_cand not in ("SUPER_ADMIN", "EXAM_DEPT") and not service.is_slot_owner(slot, user):
         cand_pub.pop("password_plain", None)
     return {
         "candidate": cand_pub,
@@ -5897,8 +5897,16 @@ def slot_messages(slot_id: str, user=Depends(faculty_auth)):
 @app.get("/api/faculty/slots/{slot_id}/papers")
 def slot_papers(slot_id: str, user=Depends(faculty_editor)):
     slot = service.require_slot(slot_id)
-    require_owner = str(user.get("role") or "").upper() not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT")
+    require_owner = str(user.get("role") or "").upper() not in ("SUPER_ADMIN", "EXAM_DEPT")
     _assert_slot_access(slot, user, require_owner=require_owner)
+    service.audit_view_once(
+        user,
+        "PAPER_VIEWED",
+        slot["id"],
+        target=slot.get("exam_lab_id") or slot["id"],
+        details={"is_owner": service.is_slot_owner(slot, user), "sets": slot.get("num_sets")},
+        window_s=30.0,
+    )
     return {"question_sets": service.get_question_sets(slot["id"])}
 
 
@@ -5998,7 +6006,7 @@ def all_telemetry(
         raise HTTPException(
             403, "Invigilators do not have access to global system telemetry."
         )
-    if user.get("role") in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+    if user.get("role") in ("SUPER_ADMIN", "EXAM_DEPT"):
         import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_slots = pool.submit(service.list_slots, user)
@@ -7491,8 +7499,8 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
     if "@" not in email:
         raise HTTPException(400, "Valid email required.")
     clean_role = str(req.role or "").strip().upper()
-    if clean_role not in ("FACULTY", "DEAN", "EXAM_DEPT", "INVIGILATOR", "SUPER_ADMIN"):
-        raise HTTPException(400, "Invalid role.")
+    if clean_role not in ("FACULTY", "EXAM_DEPT", "INVIGILATOR", "SUPER_ADMIN"):
+        raise HTTPException(400, "Invalid role. Allowed roles: SUPER_ADMIN, EXAM_DEPT, FACULTY, INVIGILATOR.")
 
     # MEDIUM-002: Validate password strength
     is_valid, error_msg = validate_password_strength(req.password, min_length=8)
@@ -7506,7 +7514,7 @@ def add_faculty_user(req: FacultyUserIn, user=Depends(super_admin)):
     now_ts = utcnow()
     can_pub_tr = (
         True
-        if clean_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT")
+        if clean_role in ("SUPER_ADMIN", "EXAM_DEPT")
         else bool(req.can_publish_transcripts) if clean_role == "FACULTY" else False
     )
     # Hash password with validation disabled (already validated above)
@@ -7571,17 +7579,17 @@ def update_faculty_user(email: str, req: FacultyUserUpdate, user=Depends(super_a
 
     if req.role is not None:
         clean_role_upd = str(req.role).strip().upper()
-        if clean_role_upd not in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "FACULTY", "INVIGILATOR"):
+        if clean_role_upd not in ("SUPER_ADMIN", "EXAM_DEPT", "FACULTY", "INVIGILATOR"):
             raise HTTPException(400, f"Invalid role: {req.role}")
         upd["role"] = clean_role_upd
-        if clean_role_upd in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+        if clean_role_upd in ("SUPER_ADMIN", "EXAM_DEPT"):
             upd["can_publish_transcripts"] = True
         elif clean_role_upd == "INVIGILATOR":
             upd["can_publish_transcripts"] = False
 
     if req.can_publish_transcripts is not None:
         effective_role = upd.get("role") or str(target_user.get("role") or "FACULTY").upper()
-        if effective_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+        if effective_role in ("SUPER_ADMIN", "EXAM_DEPT"):
             upd["can_publish_transcripts"] = True
         elif effective_role == "INVIGILATOR":
             upd["can_publish_transcripts"] = False
@@ -7798,7 +7806,7 @@ async def ws_faculty(websocket: WebSocket):
     user_email = str(user.get("email") or "").strip().lower()
 
     def _ws_slot_ok(slot_obj: Optional[Dict[str, Any]]) -> bool:
-        if user_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+        if user_role in ("SUPER_ADMIN", "EXAM_DEPT"):
             return True
         if not slot_obj:
             return False
@@ -7930,6 +7938,10 @@ def _monitor_tick(scan_deadlines: bool) -> None:
             _sweep_jobs()
         except Exception as exc:
             logger.warning(f"Sweep warning: {_sanitize_log_message(exc)}")
+        try:
+            service.process_scheduled_auto_launches()
+        except Exception as exc:
+            logger.warning(f"Auto-launch scheduler warning: {_sanitize_log_message(exc)}")
     boot_grace = (
         time.time() - BOOT_TIME
         < max(HEARTBEAT_TIMEOUT_SECONDS, AGENT_TIMEOUT_SECONDS) + 10

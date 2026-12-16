@@ -4,7 +4,7 @@ Verification tests for:
 - macOS & Windows Bluetooth permission preflight & TCC wiring
 - Student clickable non-tabular anomaly summary endpoint & UI wiring
 - Role-based 2-option publishing (Marks Only vs Marks & Transcripts),
-  DEAN / EXAM_DEPT roles, Admin transcript grant, per-student transcript publish,
+  4 Roles (SUPER_ADMIN / EXAM_DEPT / FACULTY / INVIGILATOR), Admin transcript grant, per-student transcript publish,
   absent candidate grading, co-invigilator RBAC hardening, and legacy DB migration.
 """
 import os
@@ -131,25 +131,25 @@ def test_foreground_app_preservation_and_student_anomalies(client, fac):
     assert abs_sub["faculty_marks"] == 8.0 and abs_sub["score"] is None
 
 
-def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, fac):
-    """Verify 2-option publishing, DEAN/EXAM_DEPT access, admin grant, per-student transcript, absent grading & co-invig RBAC."""
+def test_role_based_publish_exam_dept_and_co_invigilator_hardening(client, fac):
+    """Verify strictly 4 roles, 2-option publishing, EXAM_DEPT access, admin grant, per-student transcript, absent grading & co-invig RBAC."""
     fac1_email = "prof.owner@example.test"
     fac2_email = "prof.coinvig@example.test"
-    dean_email = "dean.academics@example.test"
     exam_email = "controller.exams@example.test"
     pw = "SecurePass#2026"
 
-    for em in (fac1_email, fac2_email, dean_email, exam_email):
+    for em in (fac1_email, fac2_email, exam_email):
         client.delete(f"/api/faculty/users/{em}", headers=fac)
+
+    # DEAN role must be rejected (strictly 4 roles: SUPER_ADMIN, EXAM_DEPT, FACULTY, INVIGILATOR)
+    assert client.post("/api/faculty/users", headers=fac, json={"email": "legacy.dean@example.test", "password": pw, "full_name": "Legacy Dean", "role": "DEAN"}).status_code == 400
 
     assert client.post("/api/faculty/users", headers=fac, json={"email": fac1_email, "password": pw, "full_name": "Prof. Owner", "role": "FACULTY"}).status_code == 200
     assert client.post("/api/faculty/users", headers=fac, json={"email": fac2_email, "password": pw, "full_name": "Prof. CoInvig", "role": "FACULTY"}).status_code == 200
-    assert client.post("/api/faculty/users", headers=fac, json={"email": dean_email, "password": pw, "full_name": "Dr. Dean", "role": "DEAN"}).status_code == 200
     assert client.post("/api/faculty/users", headers=fac, json={"email": exam_email, "password": pw, "full_name": "Exam Controller", "role": "EXAM_DEPT"}).status_code == 200
 
     h_fac1 = _mk_headers(client.post("/api/faculty/login", json={"email": fac1_email, "password": pw}).json()["token"])
     h_fac2 = _mk_headers(client.post("/api/faculty/login", json={"email": fac2_email, "password": pw}).json()["token"])
-    h_dean = _mk_headers(client.post("/api/faculty/login", json={"email": dean_email, "password": pw}).json()["token"])
     h_exam = _mk_headers(client.post("/api/faculty/login", json={"email": exam_email, "password": pw}).json()["token"])
 
     # Owner creates an MCQ slot with co-invigilator fac2
@@ -158,7 +158,7 @@ def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, 
         headers=h_fac1,
         json={
             "exam_lab_id": "PUB-ROLE-01",
-            "exam_title": "Two-Option Publish & Dean Exam",
+            "exam_title": "Two-Option Publish & Exam Dept",
             "faculty_in_charge": "Prof. Owner",
             "target_year": "3rd Year",
             "duration_mins": 45,
@@ -198,10 +198,9 @@ def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, 
     assert client.post(f"/api/faculty/slots/{sid}/launch", headers=h_fac2).status_code == 403
     assert client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=h_fac2).status_code == 403
     assert client.get(f"/api/faculty/slots/{sid}/papers", headers=h_fac2).status_code == 403
-    # DEAN & EXAM_DEPT can read papers on non-owned slots, but cannot mutate papers
-    assert client.get(f"/api/faculty/slots/{sid}/papers", headers=h_dean).status_code == 200
+    # EXAM_DEPT can read papers on non-owned slots, but cannot mutate papers
     assert client.get(f"/api/faculty/slots/{sid}/papers", headers=h_exam).status_code == 200
-    assert client.put(f"/api/faculty/slots/{sid}/papers/SET_A", headers=h_dean, json={"title": "Blocked"}).status_code == 403
+    assert client.put(f"/api/faculty/slots/{sid}/papers/SET_A", headers=h_exam, json={"title": "Blocked"}).status_code == 403
     co_cands = client.get(f"/api/faculty/slots/{sid}/candidates", headers=h_fac2).json()["candidates"]
     assert all("password_plain" not in c for c in co_cands)
     co_files = client.get(f"/api/faculty/slots/{sid}/candidates/{roll1}/files", headers=h_fac2).json()
@@ -249,8 +248,8 @@ def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, 
     assert p2_slot["transcript_published"] is False
     assert client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p2).status_code == 403
 
-    # DEAN publishes individual student transcript ONLY for roll1 -> faculty cannot unpublish transcripts
-    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll1}/publish-transcript", headers=h_dean, json={"published": True}).status_code == 200
+    # EXAM_DEPT publishes individual student transcript ONLY for roll1 -> faculty cannot unpublish transcripts
+    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll1}/publish-transcript", headers=h_exam, json={"published": True}).status_code == 200
     tr_r1 = client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p1)
     assert tr_r1.status_code == 200
     assert tr_r1.json()["examination"].get("results_published_at")
@@ -265,7 +264,7 @@ def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, 
     # EXAM_DEPT publishes slot-wide Marks & Transcripts, then revokes roll2 only
     assert client.post(f"/api/faculty/slots/{sid}/publish-results", headers=h_exam, json={"mode": "MARKS_AND_TRANSCRIPTS"}).status_code == 200
     assert client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p2).status_code == 200
-    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll2}/publish-transcript", headers=h_dean, json={"published": False}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll2}/publish-transcript", headers=h_exam, json={"published": False}).status_code == 200
     assert client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p1).status_code == 200
     assert client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p2).status_code == 403
 
@@ -275,7 +274,7 @@ def test_role_based_publish_dean_exam_dept_and_co_invigilator_hardening(client, 
     assert client.get(f"/api/student/portal/exams/{sid}/transcript", headers=p2).status_code == 200
 
     # Cleanup test users
-    for em in (fac1_email, fac2_email, dean_email, exam_email):
+    for em in (fac1_email, fac2_email, exam_email):
         client.delete(f"/api/faculty/users/{em}", headers=fac)
 
 
@@ -308,7 +307,7 @@ def test_bluetooth_and_ui_structural_wiring():
 
 
 def test_sqlite_legacy_faculty_role_check_migration():
-    """Verify legacy 3-role SQLite faculty_users tables migrate cleanly to accept DEAN and EXAM_DEPT."""
+    """Verify legacy SQLite faculty_users tables migrate cleanly to 4 roles (DEAN -> EXAM_DEPT)."""
     from database import SQLiteBackend
 
     with tempfile.TemporaryDirectory() as td:
@@ -322,7 +321,7 @@ def test_sqlite_legacy_faculty_role_check_migration():
                 full_name TEXT NOT NULL,
                 designation TEXT NOT NULL DEFAULT 'Assistant Professor',
                 department TEXT NOT NULL DEFAULT 'CS',
-                role TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'FACULTY', 'INVIGILATOR')),
+                role TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'FACULTY', 'INVIGILATOR')),
                 is_active INTEGER NOT NULL DEFAULT 1,
                 token_version INTEGER NOT NULL DEFAULT 1,
                 created_by TEXT,
@@ -336,23 +335,28 @@ def test_sqlite_legacy_faculty_role_check_migration():
         conn.execute(
             "INSERT INTO faculty_users (email, password_hash, full_name, role) VALUES ('old@test.edu', 'h', 'Old Fac', 'FACULTY')"
         )
+        conn.execute(
+            "INSERT INTO faculty_users (email, password_hash, full_name, role) VALUES ('legacydean@test.edu', 'h2', 'Legacy Dean', 'DEAN')"
+        )
         conn.commit()
         conn.close()
 
         sb = SQLiteBackend(str(db_file))
         try:
+            migrated = sb.select("faculty_users", {"email": "legacydean@test.edu"})
+            assert migrated and migrated[0]["role"] == "EXAM_DEPT" and migrated[0]["can_publish_transcripts"] is True
             sb.insert(
                 "faculty_users",
                 {
-                    "email": "dean@test.edu",
-                    "password_hash": "h2",
-                    "full_name": "Dean",
-                    "role": "DEAN",
+                    "email": "controller@test.edu",
+                    "password_hash": "h3",
+                    "full_name": "Exam Controller",
+                    "role": "EXAM_DEPT",
                     "can_publish_transcripts": True,
                 },
             )
-            rows = sb.select("faculty_users", {"email": "dean@test.edu"})
-            assert rows and rows[0]["role"] == "DEAN" and rows[0]["can_publish_transcripts"] is True
+            rows = sb.select("faculty_users", {"email": "controller@test.edu"})
+            assert rows and rows[0]["role"] == "EXAM_DEPT" and rows[0]["can_publish_transcripts"] is True
         finally:
             sb.close()
 
@@ -996,4 +1000,106 @@ def test_clean_role_options_publish_options_default_zero_marks_and_macos_compat(
     assert '"LSMinimumSystemVersion" string "12.0"' in mac_build
     assert '"NSSupportsAutomaticGraphicsSwitching" bool "true"' in mac_build
     assert "--disable-features=CalculateNativeWinOcclusion" in ws_src
+
+
+def test_scheduled_auto_launch_and_cross_admin_oversight_audit(client, fac):
+    """Verify scheduled_start auto-launch, stop auto-launch, cross-admin read-only oversight, and full view/tamper slot audit."""
+    from datetime import datetime, timedelta, timezone
+    from main import service
+
+    admin2_email = "second.admin@example.test"
+    pw = "AdminSecond#2026"
+    client.delete(f"/api/faculty/users/{admin2_email}", headers=fac)
+    assert (
+        client.post(
+            "/api/faculty/users",
+            headers=fac,
+            json={"email": admin2_email, "password": pw, "full_name": "Second Admin", "role": "SUPER_ADMIN"},
+        ).status_code
+        == 200
+    )
+    h_admin2 = _mk_headers(client.post("/api/faculty/login", json={"email": admin2_email, "password": pw}).json()["token"])
+
+    future_ts = (datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat()
+    past_ts = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+
+    cr = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "AUTOL-RBAC-01",
+            "exam_title": "Scheduled Auto Launch & Oversight Exam",
+            "faculty_in_charge": "Admin Creator",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "scheduled_start": future_ts,
+            "entry_password": "entry-al-1",
+            "viva_password": "viva-al-1",
+            "finish_password": "finish-al-1",
+        },
+    )
+    assert cr.status_code == 200, cr.text
+    sid = cr.json()["slot"]["id"]
+
+    # Add paper & candidate
+    assert client.put(f"/api/faculty/slots/{sid}/papers/SET_A", headers=fac, json={"title": "Set A", "description": "Solve", "files": [{"file_path": "main.py", "file_content": "print(1)\n"}]}).status_code == 200
+    assert client.post("/api/faculty/students", headers=fac, json={"roll_number": "ALSTU01", "full_name": "Auto Student", "year": "1st Year", "password": "pw"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": "ALSTU01", "full_name": "Auto Student", "password": "pw"}).status_code == 200
+
+    # Future schedule must not launch yet
+    assert sid not in service.process_scheduled_auto_launches()
+    assert service.require_slot(sid)["status"] == "DRAFT"
+
+    # Second SUPER_ADMIN can view slot, papers, and candidates (logged!) but cannot modify (403 + SLOT_CHANGE_BLOCKED logged!)
+    assert client.get(f"/api/faculty/slots/{sid}", headers=h_admin2).status_code == 200
+    assert client.get(f"/api/faculty/slots/{sid}/papers", headers=h_admin2).status_code == 200
+    assert client.get(f"/api/faculty/slots/{sid}/candidates/ALSTU01/files", headers=h_admin2).status_code == 200
+
+    assert client.put(f"/api/faculty/slots/{sid}", headers=h_admin2, json={"duration_mins": 90}).status_code == 403
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=h_admin2).status_code == 403
+    assert client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=h_admin2).status_code == 403
+    assert client.put(f"/api/faculty/slots/{sid}/papers/SET_A", headers=h_admin2, json={"title": "Tampered"}).status_code == 403
+
+    audit_rows = client.get(f"/api/faculty/slots/{sid}/audit", headers=h_admin2).json()["audit"]
+    actions_by_admin2 = {r["action"] for r in audit_rows if r["actor"] == admin2_email}
+    assert {"SLOT_VIEWED", "PAPER_VIEWED", "CANDIDATE_VIEWED", "SLOT_CHANGE_BLOCKED"}.issubset(actions_by_admin2)
+
+    # Owner stops auto-launch (scheduled_start = None), then reschedules to past timestamp -> auto-launches cleanly!
+    stop_res = client.put(f"/api/faculty/slots/{sid}", headers=fac, json={"scheduled_start": None})
+    assert stop_res.status_code == 200 and not stop_res.json().get("scheduled_start")
+    assert sid not in service.process_scheduled_auto_launches()
+    assert service.require_slot(sid)["status"] == "DRAFT"
+
+    resched = client.put(f"/api/faculty/slots/{sid}", headers=fac, json={"scheduled_start": past_ts})
+    assert resched.status_code == 200
+    launched = service.process_scheduled_auto_launches()
+    assert sid in launched
+    assert service.require_slot(sid)["status"] == "LAUNCHED"
+
+    # Cleanup
+    client.post(f"/api/faculty/slots/{sid}/complete", headers=fac)
+    client.delete(f"/api/faculty/slots/{sid}", headers=fac)
+    client.delete(f"/api/faculty/users/{admin2_email}", headers=fac)
+
+
+def test_fresh_login_and_web_preview_run_and_ui_contracts():
+    """Verify volatile session purge on reopen, HTML/CSS/React Run->Preview wiring, and strict 4-role UI."""
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert "NoPersistentCookies" in ws_src and "AllowPersistentCookies" not in ws_src
+
+    api_src = (ROOT / "frontend" / "src" / "services" / "api.js").read_text(encoding="utf-8")
+    main_src = (ROOT / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    assert "uai_tab_alive_ts" in main_src and "uai_tab_unload_ts" in main_src
+    assert "_isNativeAppRuntime" not in api_src
+
+    sv_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
+    tp_src = (ROOT / "frontend" / "src" / "components" / "Student" / "TerminalPanel.jsx").read_text(encoding="utf-8")
+    assert "handleRunOverride" in sv_src and "isPreviewTarget" in sv_src and "onRunOverride" in tp_src
+
+    sd_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "SlotDetailPage.jsx").read_text(encoding="utf-8")
+    act_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "ActivityTab.jsx").read_text(encoding="utf-8")
+    set_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "SettingsPage.jsx").read_text(encoding="utf-8")
+    assert "doStopAutoLaunch" in sd_src and "Scheduled for automatic launch:" in sd_src and "View-Only Oversight" in sd_src
+    assert "MAC Address" in act_src and "selectedAudit" in act_src
+    assert '<option value="DEAN">' not in set_src
 

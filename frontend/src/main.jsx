@@ -142,9 +142,45 @@ declare namespace JSX {
 }
 
 try {
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-    sessionStorage.removeItem('uai_chunk_reloaded');
-    sessionStorage.removeItem('uai_chunk_err_reloaded');
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem('uai_student_token');
+      localStorage.removeItem('uai_portal_token');
+      localStorage.removeItem('uai_faculty_token');
+    } catch { /* ignore */ }
+    if (window.sessionStorage) {
+      sessionStorage.removeItem('uai_chunk_reloaded');
+      sessionStorage.removeItem('uai_chunk_err_reloaded');
+
+      // Require fresh login whenever app/browser window is closed and reopened (including
+      // Chrome "Continue where you left off" / tab restoration), while keeping quick F5 reloads
+      // and bootstrap_token exam handoffs seamless.
+      const params = new URLSearchParams(window.location.search || '');
+      const hasBootstrap = Boolean((params.get('bootstrap_token') || '').trim());
+      if (!hasBootstrap) {
+        const navEntries = window.performance?.getEntriesByType?.('navigation');
+        const navType = (navEntries && navEntries[0]?.type) || '';
+        const unloadTs = Number(sessionStorage.getItem('uai_tab_unload_ts') || 0);
+        const aliveTs = Number(sessionStorage.getItem('uai_tab_alive_ts') || 0);
+        const lastTs = unloadTs || aliveTs;
+        const isQuickReload = navType === 'reload' && lastTs > 0 && (Date.now() - lastTs) <= 3500;
+        if (!isQuickReload) {
+          sessionStorage.removeItem('uai_student_token');
+          sessionStorage.removeItem('uai_portal_token');
+          sessionStorage.removeItem('uai_faculty_token');
+          sessionStorage.removeItem('uai_kiosk');
+        }
+      }
+      sessionStorage.removeItem('uai_tab_unload_ts');
+      const pulseAlive = () => {
+        try { sessionStorage.setItem('uai_tab_alive_ts', String(Date.now())); } catch { /* ignore */ }
+      };
+      pulseAlive();
+      window.setInterval(pulseAlive, 1000);
+      window.addEventListener('pagehide', () => {
+        try { sessionStorage.setItem('uai_tab_unload_ts', String(Date.now())); } catch { /* ignore */ }
+      });
+    }
   }
 } catch {
   /* ignore */

@@ -109,11 +109,12 @@ export default function CandidateDrawer(props) {
 function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, initialTab }) {
   const isEditor = editor ?? (user?.role !== 'INVIGILATOR');
   const roleUp = String(user?.role || '').toUpperCase();
-  const canPublishTranscripts = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
+  const canPublishTranscripts = ['SUPER_ADMIN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
+  const createdBy = (slot?.created_by || '').trim().toLowerCase();
   const isOwner = user ? (
-    roleUp === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
+    [slot?.created_by, slot?.faculty_email].some(
       (e) => e && user.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
-    )
+    ) || (roleUp === 'SUPER_ADMIN' && (!createdBy || createdBy === 'system'))
   ) : isEditor;
   const toast = useToast();
   const [tab, setTab] = useState(initialTab || (slot?.exam_type === 'MCQ' ? 'mcq' : 'code'));

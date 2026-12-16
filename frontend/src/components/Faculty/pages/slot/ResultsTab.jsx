@@ -8,12 +8,13 @@ import { useLiveEvent } from '../../../../hooks/useFacultySocket';
 
 export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, onSlotUpdated }) {
   const roleUp = String(user?.role || '').toUpperCase();
-  const isOwner = isOwnerProp ?? (roleUp === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
+  const createdBy = (slot?.created_by || '').trim().toLowerCase();
+  const isOwner = isOwnerProp ?? ([slot?.created_by, slot?.faculty_email].some(
     (e) => e && user?.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
-  ));
+  ) || (roleUp === 'SUPER_ADMIN' && (!createdBy || createdBy === 'system')));
   const isRestricted = roleUp === 'INVIGILATOR' || !editor;
-  const canPublishTranscripts = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
-  const canPublishMarks = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(roleUp) || !!isOwner;
+  const canPublishTranscripts = ['SUPER_ADMIN', 'EXAM_DEPT'].includes(roleUp) || (roleUp === 'FACULTY' && !!user?.can_publish_transcripts);
+  const canPublishMarks = ['SUPER_ADMIN', 'EXAM_DEPT'].includes(roleUp) || !!isOwner;
   const toast = useToast();
   const { data, loading, error, reload } = useAsync(() => (isRestricted ? Promise.resolve({ candidates: [] }) : facultyApi.candidates(slot.id)), [slot.id, isRestricted]);
   const subs = useAsync(() => (isRestricted ? Promise.resolve({ submissions: [] }) : facultyApi.submissions(slot.id)), [slot.id, isRestricted]);
@@ -159,7 +160,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
         mode === 'MARKS_AND_TRANSCRIPTS'
           ? 'Marks and official transcripts published to all students.'
           : mode === 'MARKS_ONLY'
-            ? 'Summary marks published to students (transcripts withheld pending Dean / Exam Dept approval).'
+            ? 'Summary marks published to students (transcripts withheld pending Exam Dept / Admin approval).'
             : 'Marks and transcripts unpublished from student portals.';
       toast(msg, nextPub ? 'success' : 'info');
       setPublishModalOpen(false);

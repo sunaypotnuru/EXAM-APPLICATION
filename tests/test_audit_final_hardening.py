@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from config import PROJECT_ROOT
+from config import PROJECT_ROOT, SUPER_ADMIN_EMAIL
 from database import repo
 from events import EventHub
 from exam_service import ServiceError, service
@@ -439,7 +439,7 @@ def test_slot_passwords_reveal(client, fac):
         "duration_mins": 60,
     }
     slot = service.create_slot(
-        slot_data, {"email": "prof@universalai.in", "role": "FACULTY"}
+        slot_data, {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"}
     )
     res = client.post(f"/api/faculty/slots/{slot['id']}/passwords/reveal", headers=fac)
     assert res.status_code == 200
@@ -508,7 +508,7 @@ def test_export_job_202_async_workflow(client, fac):
             "faculty_in_charge": "T",
             "duration_mins": 60,
         },
-        {"email": "t@x", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
 
     res = client.post(f"/api/faculty/slots/{slot['id']}/export-job", headers=fac)
@@ -556,7 +556,7 @@ def test_evaluate_all_async_workflow(client, fac):
             "faculty_in_charge": "T",
             "duration_mins": 60,
         },
-        {"email": "t@x", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
 
     res = client.post(
@@ -593,7 +593,7 @@ def test_export_job_error_state(client, fac, monkeypatch):
             "faculty_in_charge": "T",
             "duration_mins": 60,
         },
-        {"email": "t@x", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
 
     def _failing_build(sid):
@@ -638,7 +638,7 @@ def test_evaluate_all_async_error_state(client, fac, monkeypatch):
             "faculty_in_charge": "T",
             "duration_mins": 60,
         },
-        {"email": "t@x", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
     cand = service.add_candidate(
         slot["id"],
@@ -648,9 +648,9 @@ def test_evaluate_all_async_error_state(client, fac, monkeypatch):
             "password": "p",
             "assigned_set": "SET_A",
         },
-        {"email": "t@x", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
-    service.launch_slot(slot["id"], {"email": "t@x", "role": "FACULTY"})
+    service.launch_slot(slot["id"], {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"})
     slot = service.require_slot(slot["id"])
     cand = service.start_exam(slot, cand)
     service.seal_submission(slot, cand, mode="MANUAL")

@@ -26,7 +26,7 @@ CREATE TABLE IF NOT EXISTS public.faculty_users (
     full_name        TEXT NOT NULL,
     designation      TEXT NOT NULL DEFAULT 'Assistant Professor',
     department       TEXT NOT NULL DEFAULT 'Computer Science & AI',
-    role             TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
+    role             TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
     can_publish_transcripts BOOLEAN NOT NULL DEFAULT FALSE,
     profile_pic_b64  TEXT NOT NULL DEFAULT '',
     is_active        BOOLEAN NOT NULL DEFAULT TRUE,
@@ -345,8 +345,9 @@ ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS created_by TEXT NOT NU
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS can_publish_transcripts BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE public.faculty_users ADD COLUMN IF NOT EXISTS profile_pic_b64 TEXT NOT NULL DEFAULT '';
+UPDATE public.faculty_users SET role = 'EXAM_DEPT', can_publish_transcripts = TRUE WHERE UPPER(role) = 'DEAN';
 ALTER TABLE public.faculty_users DROP CONSTRAINT IF EXISTS faculty_users_role_check;
-ALTER TABLE public.faculty_users ADD CONSTRAINT faculty_users_role_check CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR'));
+ALTER TABLE public.faculty_users ADD CONSTRAINT faculty_users_role_check CHECK (role IN ('SUPER_ADMIN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR'));
 
 -- 2. Academic Registry
 ALTER TABLE public.academic_subjects ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT 'Computer Science & AI';

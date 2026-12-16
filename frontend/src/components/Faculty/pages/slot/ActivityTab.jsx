@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { MessageSquare, ScrollText, RefreshCw, Filter } from 'lucide-react';
-import { Empty } from '../../common';
+import { MessageSquare, ScrollText, RefreshCw, Filter, Eye } from 'lucide-react';
+import { Empty, Modal } from '../../common';
 import { useAsync, fmtDateTime, useThrottled, useToast } from '../../facultyUtils';
 import { facultyApi } from '../../../../services/api';
 import { LiveContext, useLiveEvent } from '../../../../hooks/useFacultySocket';
@@ -14,6 +14,7 @@ export default function ActivityTab({ slot }) {
   const reloadAudit = audit.reload;
   const [actorFilter, setActorFilter] = useState('ALL');
   const [actionFilter, setActionFilter] = useState('ALL');
+  const [selectedAudit, setSelectedAudit] = useState(null);
   const wasConnectedRef = useRef(!!live?.connected);
 
   const throttledMsgsReload = useThrottled(reloadMsgs, 600);
@@ -115,16 +116,80 @@ export default function ActivityTab({ slot }) {
           </div>
           {filteredAudit.length === 0 ? <Empty text="No actions recorded." /> : (
             <div className="f-table-wrap" style={{ maxHeight: 560 }}>
-              <table className="f-table">
-                <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>IP Address</th></tr></thead>
-                <tbody>{filteredAudit.map((a) => (
-                  <tr key={a.id}><td className="nowrap">{fmtDateTime(a.created_at)}</td><td>{a.actor}<div className="f-sub">{a.actor_role}</div></td><td><span className="f-tag">{a.action}</span></td><td className="mono">{a.target}</td><td className="mono" style={{ fontSize: '.82rem' }}>{a.ip || '—'}</td></tr>
-                ))}</tbody>
+              <table className="f-table f-audit-table">
+                <thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>MAC Address</th><th>IP Address</th><th style={{ textAlign: 'center' }}>Details</th></tr></thead>
+                <tbody>{filteredAudit.map((a, idx) => {
+                  const macVal = a.mac_address || a.details?.mac_address || '';
+                  return (
+                    <tr key={a.id || `${a.created_at || ''}-${a.actor || ''}-${idx}`}>
+                      <td className="nowrap">{fmtDateTime(a.created_at)}</td>
+                      <td>{a.actor}<div className="f-sub">{a.actor_role}</div></td>
+                      <td><span className="f-tag">{a.action}</span></td>
+                      <td className="mono">{a.target || '—'}</td>
+                      <td className="mono nowrap" style={{ fontSize: '.82rem' }}>{macVal || '—'}</td>
+                      <td className="mono nowrap" style={{ fontSize: '.82rem' }}>{a.ip || '—'}</td>
+                      <td className="nowrap" style={{ textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          title="View complete activity details"
+                          aria-label="View activity details"
+                          onClick={() => setSelectedAudit(a)}
+                        >
+                          <Eye size={15} />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}</tbody>
               </table>
             </div>
           )}
         </section>
       </div>
+      {selectedAudit && (
+        <Modal
+          title={`Audit Activity Details — ${selectedAudit.action}`}
+          subtitle={fmtDateTime(selectedAudit.created_at)}
+          onClose={() => setSelectedAudit(null)}
+          width={580}
+          footer={<button type="button" className="f-btn f-btn-primary" onClick={() => setSelectedAudit(null)}>Close</button>}
+        >
+          <div className="f-kv-grid" style={{ marginBottom: 14 }}>
+            <div><span>Actor</span><b>{selectedAudit.actor || '—'}</b></div>
+            <div><span>Role</span><b>{selectedAudit.actor_role || '—'}</b></div>
+            <div><span>Action</span><b>{selectedAudit.action || '—'}</b></div>
+            <div><span>Target</span><b className="mono">{selectedAudit.target || '—'}</b></div>
+            <div><span>Slot ID</span><b className="mono">{selectedAudit.slot_id || '—'}</b></div>
+            <div><span>Timestamp</span><b>{fmtDateTime(selectedAudit.created_at)}</b></div>
+            <div><span>IP Address</span><b className="mono">{selectedAudit.ip || '—'}</b></div>
+            <div><span>MAC Address</span><b className="mono">{selectedAudit.mac_address || selectedAudit.details?.mac_address || '—'}</b></div>
+          </div>
+          <div style={{ fontSize: '.78rem', fontWeight: 700, color: '#475569', marginBottom: 6, textTransform: 'uppercase', letterSpacing: '.04em' }}>
+            Complete Activity Payload
+          </div>
+          <pre
+            className="mono"
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: 12,
+              fontSize: '.78rem',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              maxHeight: 280,
+              overflowY: 'auto',
+              margin: 0,
+              color: '#0f172a',
+            }}
+          >
+            {selectedAudit.details && Object.keys(selectedAudit.details).length
+              ? JSON.stringify(selectedAudit.details, null, 2)
+              : 'No additional payload recorded for this action.'}
+          </pre>
+        </Modal>
+      )}
     </div>
   );
 }

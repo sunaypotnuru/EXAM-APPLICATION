@@ -164,6 +164,15 @@ export default function SlotsPage({ go, user }) {
                 <div className="f-slot-top">
                   <span className="f-slot-code">{s.subject_code || 'SUBJECT'}</span>
                   <StatusBadge status={s.status} />
+                  {s.status === 'DRAFT' && s.scheduled_start && (
+                    <span
+                      className="f-tag"
+                      style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      title={`Scheduled automatic launch: ${fmtDateTime(s.scheduled_start)}`}
+                    >
+                      <Clock size={11} /> Auto-launch
+                    </span>
+                  )}
                   {s.status === 'LAUNCHED' && <span className="f-live-dot"><Radio size={12} /> LIVE</span>}
                 </div>
                 <div className="f-slot-subject">{s.subject_name || 'Subject not set'}</div>
@@ -184,7 +193,15 @@ export default function SlotsPage({ go, user }) {
                   {s.status === 'LAUNCHED' && <span><Radio size={13} color="#2563eb" /> {s.active_candidates} writing</span>}
                   <span className={Number(s.total_violations) ? 'warn' : ''}><AlertTriangle size={13} /> {s.total_violations} anomalies</span>
                 </div>
-                <div className="f-slot-date">{s.status === 'LAUNCHED' ? `Launched ${fmtDateTime(s.launched_at)}` : s.status === 'COMPLETED' ? `Completed ${fmtDateTime(s.completed_at)}` : `Created ${fmtDateTime(s.created_at)}`}</div>
+                <div className="f-slot-date">
+                  {s.status === 'LAUNCHED'
+                    ? `Launched ${fmtDateTime(s.launched_at)}`
+                    : s.status === 'COMPLETED'
+                      ? `Completed ${fmtDateTime(s.completed_at)}`
+                      : s.scheduled_start
+                        ? `Auto-launch: ${fmtDateTime(s.scheduled_start)}`
+                        : `Created ${fmtDateTime(s.created_at)}`}
+                </div>
 
                 {/* Card Action Row */}
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '12px', borderTop: '1px solid var(--f-border)', paddingTop: '10px' }} onClick={(e) => e.stopPropagation()}>
@@ -195,7 +212,7 @@ export default function SlotsPage({ go, user }) {
                   >
                     Enter Slot <ArrowRight size={13} />
                   </button>
-                  {(isSuperAdmin || [s.created_by, s.faculty_email].some((em) => em && userEmail && em.trim().toLowerCase() === userEmail)) && (
+                  {([s.created_by, s.faculty_email].some((em) => em && userEmail && em.trim().toLowerCase() === userEmail) || (isSuperAdmin && (!s.created_by || s.created_by.trim().toLowerCase() === 'system'))) && (
                     <button
                       className="f-btn sm"
                       title="Clone this slot configuration"
@@ -204,7 +221,7 @@ export default function SlotsPage({ go, user }) {
                       <Copy size={13} /> Clone
                     </button>
                   )}
-                  {(isSuperAdmin || [s.created_by, s.faculty_email].some((em) => em && userEmail && em.trim().toLowerCase() === userEmail)) && s.status !== 'LAUNCHED' && (
+                  {([s.created_by, s.faculty_email].some((em) => em && userEmail && em.trim().toLowerCase() === userEmail) || (isSuperAdmin && (!s.created_by || s.created_by.trim().toLowerCase() === 'system'))) && s.status !== 'LAUNCHED' && (
                     <button
                       className="f-btn sm f-btn-ghost-danger"
                       title="Delete Slot"

@@ -668,7 +668,9 @@ def test_student_faculty_runtime_and_installer_isolation():
 
     ws_src = (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
     assert "QApplication.instance() or _ExamQApplication(clean_argv)" in ws_src
-    assert 'QWebEngineProfile("ExamProctorFaculty", self)' in ws_src
+    assert 'self._profile.setPersistentCookiesPolicy(' in ws_src
+    assert 'QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies' in ws_src
+    assert 'AllowPersistentCookies' not in ws_src
 
     for wxs_name in ("Product.wxs", "FacultyProduct.wxs"):
         wxs_path = ROOT / "installer" / "windows" / wxs_name

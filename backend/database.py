@@ -1611,7 +1611,7 @@ class SQLiteBackend:
             )
             fu_row = cur.fetchone()
             fu_sql = str(fu_row["sql"] if fu_row and "sql" in fu_row.keys() else "")
-            if fu_sql and "EXAM_DEPT" not in fu_sql:
+            if fu_sql and ("EXAM_DEPT" not in fu_sql or "'DEAN'" in fu_sql):
                 cur.execute("ALTER TABLE faculty_users RENAME TO _faculty_users_legacy")
                 cur.execute(
                     """
@@ -1621,7 +1621,7 @@ class SQLiteBackend:
                         full_name TEXT NOT NULL,
                         designation TEXT NOT NULL DEFAULT 'Assistant Professor',
                         department TEXT NOT NULL DEFAULT 'Computer Science & AI',
-                        role TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'DEAN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
+                        role TEXT NOT NULL DEFAULT 'FACULTY' CHECK (role IN ('SUPER_ADMIN', 'EXAM_DEPT', 'FACULTY', 'INVIGILATOR')),
                         can_publish_transcripts INTEGER NOT NULL DEFAULT 0,
                         profile_pic_b64 TEXT NOT NULL DEFAULT '',
                         is_active INTEGER NOT NULL DEFAULT 1,
@@ -1642,8 +1642,10 @@ class SQLiteBackend:
                         created_by, created_at, last_login_at, password_changed_at, updated_at
                     )
                     SELECT
-                        email, password_hash, full_name, designation, department, role,
-                        COALESCE(can_publish_transcripts, 0), COALESCE(profile_pic_b64, ''),
+                        email, password_hash, full_name, designation, department,
+                        CASE WHEN UPPER(role) = 'DEAN' THEN 'EXAM_DEPT' ELSE role END,
+                        CASE WHEN UPPER(role) = 'DEAN' THEN 1 ELSE COALESCE(can_publish_transcripts, 0) END,
+                        COALESCE(profile_pic_b64, ''),
                         COALESCE(is_active, 1), COALESCE(token_version, 1),
                         created_by, created_at, last_login_at, password_changed_at, updated_at
                     FROM _faculty_users_legacy

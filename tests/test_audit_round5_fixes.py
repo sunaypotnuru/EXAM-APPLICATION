@@ -2,7 +2,7 @@ import io
 import json
 import zipfile
 
-from config import HMAC_SECRET_KEY, PROJECT_ROOT
+from config import HMAC_SECRET_KEY, PROJECT_ROOT, SUPER_ADMIN_EMAIL
 from evidence_packager import package_draft_files, verify_and_unpack
 from exam_service import EVENT_RULES, service
 from security import RateLimiter
@@ -166,7 +166,7 @@ def test_slot_paper_test_non_dict_json(client, fac):
             "finish_password": "fp-pass",
             "duration_mins": 60,
         },
-        {"email": "prof@universalai.in", "role": "FACULTY"},
+        {"email": SUPER_ADMIN_EMAIL, "role": "SUPER_ADMIN"},
     )
 
     # Send a JSON array instead of a JSON object

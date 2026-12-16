@@ -592,7 +592,7 @@ function Notifications() {
           Test Alert Chime
         </button>
       </div>
-      <p className="f-muted" style={{ marginBottom: 12 }}>Proctoring anomalies pop up in real time on every page of the portal (Faculty, Invigilator, Dean, Exam Dept &amp; Admin).</p>
+      <p className="f-muted" style={{ marginBottom: 12 }}>Proctoring anomalies pop up in real time on every page of the portal (Faculty, Invigilator, Exam Dept &amp; Admin).</p>
       <Toggle
         checked={sound}
         onChange={(v) => {
@@ -652,7 +652,7 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
         designation: designation.trim() || 'Assistant Professor',
         department: department.trim() || 'Computer Science & AI',
         role,
-        can_publish_transcripts: ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(role)
+        can_publish_transcripts: ['SUPER_ADMIN', 'EXAM_DEPT'].includes(role)
           ? true
           : role === 'FACULTY'
             ? !!canPublishTranscripts
@@ -781,7 +781,6 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
               style={isSelf ? { background: '#f8fafc', cursor: 'not-allowed' } : {}}
             >
               <option value="FACULTY">Faculty</option>
-              <option value="DEAN">Dean</option>
               <option value="EXAM_DEPT">Exam Dept</option>
               <option value="INVIGILATOR">Invigilator</option>
               <option value="SUPER_ADMIN">Super Admin</option>
@@ -991,8 +990,6 @@ function Access({ user, setUser }) {
     switch (role) {
       case 'SUPER_ADMIN':
         return <span className="f-tag" style={{ background: '#ede9fe', color: '#6d28d9', borderColor: '#ddd6fe', fontWeight: 700 }}>SUPER ADMIN</span>;
-      case 'DEAN':
-        return <span className="f-tag" style={{ background: '#ecfeff', color: '#0e7490', borderColor: '#a5f3fc', fontWeight: 700 }}>DEAN</span>;
       case 'EXAM_DEPT':
         return <span className="f-tag" style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0', fontWeight: 700 }}>EXAM DEPT</span>;
       case 'INVIGILATOR':
@@ -1018,7 +1015,7 @@ function Access({ user, setUser }) {
       setData(await facultyApi.addUser({
         ...f,
         full_name: formattedName,
-        can_publish_transcripts: ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(f.role) ? true : (f.role === 'FACULTY' ? !!f.can_publish_transcripts : false),
+        can_publish_transcripts: ['SUPER_ADMIN', 'EXAM_DEPT'].includes(f.role) ? true : (f.role === 'FACULTY' ? !!f.can_publish_transcripts : false),
       }));
       toast(`Access granted to ${formattedName}`, 'success');
       setF({ ...f, email: '', full_name: '', password: '' });
@@ -1163,7 +1160,6 @@ function Access({ user, setUser }) {
           <Field label="Role">
             <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
               <option value="FACULTY">Faculty</option>
-              <option value="DEAN">Dean</option>
               <option value="EXAM_DEPT">Exam Dept</option>
               <option value="INVIGILATOR">Invigilator</option>
               <option value="SUPER_ADMIN">Super Admin</option>

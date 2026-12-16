@@ -129,10 +129,12 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
     if (['slot_changed', 'submission', 'submission_removed', 'candidate_changed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) refresh();
   }, [slotId]);
   const isInvigilator = user?.role === 'INVIGILATOR';
-  const isInstitutional = ['SUPER_ADMIN', 'DEAN', 'EXAM_DEPT'].includes(user?.role);
-  const isOwner = user?.role === 'SUPER_ADMIN' || [slot?.created_by, slot?.faculty_email].some(
+  const isInstitutional = ['SUPER_ADMIN', 'EXAM_DEPT'].includes(user?.role);
+  const createdBy = (slot?.created_by || '').trim().toLowerCase();
+  const isOwner = [slot?.created_by, slot?.faculty_email].some(
     (e) => e && user?.email && e.trim().toLowerCase() === user.email.trim().toLowerCase()
-  );
+  ) || (user?.role === 'SUPER_ADMIN' && (!createdBy || createdBy === 'system'));
+  const isViewOnlyOversight = isInstitutional && !isOwner;
 
   const accessibleTabs = (isInvigilator || (!isOwner && !isInstitutional))
     ? [
@@ -169,6 +171,10 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
     try { const r = await fn(); toast(msg(r), 'success', 6000); setConfirm(null); if (!skipReload) reload(); return r; } catch (e) { toast(e.message, 'error', 7000); return null; } finally { setBusy(false); }
   };
   const doLaunch = () => act(() => facultyApi.launch(slot.id), () => `${slot.exam_lab_id} is LIVE. Students can log in now.`);
+  const doStopAutoLaunch = () => act(
+    () => facultyApi.updateSlot(slot.id, { scheduled_start: null }),
+    () => 'Scheduled automatic launch stopped. Slot remains in manual DRAFT mode.',
+  );
   const doComplete = () => act(() => facultyApi.complete(slot.id), (r) => `Exam concluded. ${r?.sealed ?? 0} unsubmitted workspace(s) sealed automatically.`);
   const doReopen = () => act(() => facultyApi.reopen(slot.id), () => 'Exam re-opened.');
   const doDelete = async () => {
@@ -234,6 +240,24 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
           <div className="f-slot-header-top">
             <span className="f-slot-code">{slot.subject_code || 'SUBJECT'}</span>
             <StatusBadge status={slot.status} />
+            {slot.status === 'DRAFT' && slot.scheduled_start && (
+              <span
+                className="f-tag"
+                style={{ background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                title={`Scheduled automatic launch: ${fmtDateTime(slot.scheduled_start)}`}
+              >
+                <Clock size={12} /> Auto-launch: {fmtDateTime(slot.scheduled_start)}
+              </span>
+            )}
+            {isViewOnlyOversight && (
+              <span
+                className="f-tag"
+                style={{ background: '#fef3c7', color: '#92400e', borderColor: '#fde68a', fontWeight: 700 }}
+                title={`Created by ${slot.created_by || slot.faculty_in_charge || 'another administrator'} — read-only oversight mode`}
+              >
+                View-Only Oversight ({slot.created_by || 'Another Admin'})
+              </span>
+            )}
             <span className="mono f-muted">{slot.exam_lab_id}</span>
           </div>
           <h1>{slot.subject_name || slot.exam_title}</h1>
@@ -274,7 +298,7 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
             {isOwner && slot.status !== 'COMPLETED' && <button className="f-btn" onClick={() => setEditing(true)}><Pencil size={14} /> Edit</button>}
             {isOwner && <button className="f-btn" onClick={openCloneModal}><Copy size={14} /> Clone</button>}
             {isOwner && <button className="f-btn" disabled={archiving} onClick={doArchive}><Download size={14} /> {archiving ? 'Preparing ZIP...' : 'Archive ZIP'}</button>}
-            {isOwner && <button className="f-btn" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.xlsx`, `${slot.exam_lab_id}_results.xlsx`).catch((e) => toast(e.message, 'error'))}><FileSpreadsheet size={14} /> Results</button>}
+            {(isOwner || isInstitutional) && <button className="f-btn" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/results.xlsx`, `${slot.exam_lab_id}_results.xlsx`).catch((e) => toast(e.message, 'error'))}><FileSpreadsheet size={14} /> Results</button>}
             {isOwner && slot.status === 'COMPLETED' && (
               <button className="f-btn f-btn-ghost-danger" onClick={() => setConfirm('delete')} title="Delete slot and free storage">
                 <Trash2 size={14} /> Delete slot
@@ -288,6 +312,47 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
           </div>
         </div>
       </div>
+
+      {slot.status === 'DRAFT' && slot.scheduled_start && (
+        <div
+          style={{
+            marginTop: 12,
+            marginBottom: 14,
+            padding: '12px 16px',
+            borderRadius: 10,
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#1e3a8a', fontSize: '.9rem' }}>
+            <Clock size={17} />
+            <div>
+              <b>Scheduled for automatic launch:</b> {fmtDateTime(slot.scheduled_start)}
+              <div style={{ fontSize: '.78rem', color: '#1d4ed8', marginTop: 2 }}>
+                This exam will start automatically at the scheduled time, or you can launch early, reschedule, or stop auto-launch.
+              </div>
+            </div>
+          </div>
+          {isOwner && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="f-btn sm f-btn-success" disabled={busy} onClick={() => setConfirm('launch')}>
+                <Rocket size={13} /> Launch now
+              </button>
+              <button className="f-btn sm" disabled={busy} onClick={() => setEditing(true)}>
+                <Pencil size={13} /> Change launch time
+              </button>
+              <button className="f-btn sm f-btn-ghost-danger" disabled={busy} onClick={doStopAutoLaunch}>
+                Stop auto-launch
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="f-tabs">
         {accessibleTabs.map(([k, Icon, l]) => (

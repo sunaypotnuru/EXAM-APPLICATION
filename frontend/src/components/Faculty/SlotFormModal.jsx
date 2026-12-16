@@ -396,7 +396,25 @@ export default function SlotFormModal({ slot, user, onClose, onSaved }) {
           >
             <input type="number" min={0} max={1440} value={f.late_entry_mins} onChange={set('late_entry_mins')} onFocus={(e) => e.target.select()} onBlur={handleNumBlur('late_entry_mins', 30, 0, 1440)} />
           </Field>
-          <Field label={<span style={{ whiteSpace: 'nowrap' }}>Exam start time</span>} hint="Scheduled start date & time"><input type="datetime-local" value={f.scheduled_start} onChange={set('scheduled_start')} disabled={live} /></Field>
+          <Field
+            label={<span style={{ whiteSpace: 'nowrap' }}>Auto-launch date &amp; time</span>}
+            hint={f.scheduled_start ? (
+              <span>
+                Auto-launches at selected local time ·{' '}
+                <button
+                  type="button"
+                  className="f-link"
+                  style={{ fontSize: '.7rem', padding: 0, textDecoration: 'underline' }}
+                  disabled={live}
+                  onClick={() => setF((prev) => ({ ...prev, scheduled_start: '' }))}
+                >
+                  Clear schedule
+                </button>
+              </span>
+            ) : 'Optional: automatically launch exam at this time (local timezone)'}
+          >
+            <input type="datetime-local" value={f.scheduled_start} onChange={set('scheduled_start')} disabled={live} />
+          </Field>
         </div>
 
         {f.exam_type === 'MCQ' ? (

@@ -1392,9 +1392,13 @@ export default function StudentView({
     : null;
 
   const isVirtualPaperActive = Boolean(virtualPaperPath && activeFile === virtualPaperPath);
+  const resolvedRunTarget = activeFile === PREVIEW_TAB ? previewSourceFile : activeFile;
   const hasPreviewable = useMemo(() => files.some((f) => isPreviewable(f.file_path)) || isPreviewable(activeFile), [files, activeFile]);
+  const isCssTarget = Boolean(resolvedRunTarget && /\.css$/i.test(resolvedRunTarget) && hasPreviewable);
+  const isPreviewTarget = Boolean(resolvedRunTarget && !runLang(resolvedRunTarget) && (isPreviewable(resolvedRunTarget) || isCssTarget));
   const showPreviewActivity = hasPreviewable || allowed.length === 0 || allowed.some((l) => ['html', 'css', 'react'].includes(l));
-  const canRun = !!runLang(activeFile) && !isVirtualPaperActive && workable && !timeOver;
+  const canRun = Boolean(runLang(resolvedRunTarget) || isPreviewTarget) && !isVirtualPaperActive && workable && !timeOver;
+  const runEntryFile = (runLang(resolvedRunTarget) || isPreviewTarget) ? resolvedRunTarget : null;
   const hasSql = (allowed.length === 0 || allowed.includes('sql'));
   const dirtyCount = Object.values(dirty).filter(Boolean).length;
   const vp = state.violation_points || 0;
@@ -1444,6 +1448,20 @@ export default function StudentView({
     }
   }, [toast]);
 
+  const handleRunOverride = useCallback(async (targetFile, term) => {
+    const rawTarget = targetFile || (activeFile === PREVIEW_TAB ? previewSourceFile : activeFile);
+    if (!rawTarget || runLang(rawTarget)) return false;
+    const isCss = /\.css$/i.test(rawTarget);
+    if (!isPreviewable(rawTarget) && !isCss) return false;
+    await saveAll();
+    const previewEntry = isPreviewable(rawTarget)
+      ? rawTarget
+      : (files.find((f) => isPreviewable(f.file_path))?.file_path || 'index.html');
+    openPreview(previewEntry);
+    if (term) term.writeln(`\r\n\x1b[32m▶ Live Preview opened for ${previewEntry}\x1b[0m`);
+    return true;
+  }, [activeFile, files, openPreview, previewSourceFile, saveAll]);
+
   return (
     <div className="ide" style={clippedHeight ? { height: `${clippedHeight}px` } : undefined}>
       {/* ---------- top bar ---------- */}
@@ -1484,9 +1502,9 @@ export default function StudentView({
             className="stu-btn stu-btn-success sm"
             onClick={() => termRef.current && termRef.current.run()}
             disabled={!canRun || running}
-            title={runLang(activeFile) ? `Run (${MOD}+Enter)` : 'Open a runnable source file'}
+            title={runLang(resolvedRunTarget) ? `Run (${MOD}+Enter)` : isPreviewTarget ? `Run & Live Preview (${MOD}+Enter)` : 'Open a runnable or previewable source file'}
           >
-            {running ? <Loader2 size={13} className="spin" /> : <Play size={13} fill="#fff" />} {running ? 'Running…' : 'Run'}
+            {running ? <Loader2 size={13} className="spin" /> : <Play size={13} fill="#fff" />} {running ? 'Running…' : isPreviewTarget ? 'Run / Preview' : 'Run'}
           </button>
           {hasPreviewable && (
             <button
@@ -2008,7 +2026,16 @@ export default function StudentView({
           </div>
 
           <div className="ide-terminal" style={{ height: `${terminalHeight}px` }}>
-            <TerminalPanel ref={termRef} entryFile={runLang(activeFile) ? activeFile : null} onBeforeRun={() => saveAll()} onDiagnostics={setDiagnostics} onRunningChange={handleRunningChange} disabled={!canRun} theme={theme} />
+            <TerminalPanel
+              ref={termRef}
+              entryFile={runEntryFile}
+              onBeforeRun={() => saveAll()}
+              onRunOverride={handleRunOverride}
+              onDiagnostics={setDiagnostics}
+              onRunningChange={handleRunningChange}
+              disabled={!canRun}
+              theme={theme}
+            />
           </div>
         </section>
       </div>

@@ -2062,22 +2062,22 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self.setWindowTitle(app_display_name)
             self._apply_resolved_icon()
 
-            # Persistent isolated WebEngine profile ONLY for Faculty so instructors stay signed in;
-            # Student sessions ALWAYS use ephemeral off-the-record profiles so closing the app clears credentials.
+            # BOTH Student and Faculty sessions strictly use ephemeral off-the-record
+            # WebEngine profiles (memory-only, zero persistent cookies/tokens) so closing
+            # and reopening the app ALWAYS requires fresh authentication.
             if is_faculty_role:
-                fac_storage, fac_cache = _role_webengine_storage_dirs("ExamProctorFaculty")
-                self._profile = QWebEngineProfile("ExamProctorFaculty", self)
-                self._profile.setPersistentStoragePath(str(fac_storage))
-                self._profile.setCachePath(str(fac_cache))
-                self._profile.setPersistentCookiesPolicy(
-                    QWebEngineProfile.PersistentCookiesPolicy.AllowPersistentCookies
-                )
-            else:
-                self._profile = QWebEngineProfile(self)
-                self._profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
-                self._profile.setPersistentCookiesPolicy(
-                    QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies
-                )
+                try:
+                    import shutil as _shutil
+                    fac_storage, fac_cache = _role_webengine_storage_dirs("ExamProctorFaculty")
+                    _shutil.rmtree(fac_storage, ignore_errors=True)
+                    _shutil.rmtree(fac_cache, ignore_errors=True)
+                except Exception:
+                    pass
+            self._profile = QWebEngineProfile(self)
+            self._profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.NoCache)
+            self._profile.setPersistentCookiesPolicy(
+                QWebEngineProfile.PersistentCookiesPolicy.NoPersistentCookies
+            )
 
             base_ua = self._profile.httpUserAgent() or ""
             ua_tag = "ExamProctorFaculty/2.0" if is_faculty_role else "ExamProctor/2.0"

@@ -170,7 +170,7 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda: tmp_path / "missing_prefs.json")
     monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda: "")
     assert app_main.load_saved_server_url() == app_main.DEFAULT_SERVER_URL
-    assert app_main.DEFAULT_SERVER_URL == "http://10.0.28.79:8473"
+    assert app_main.DEFAULT_SERVER_URL == "http://10.0.11.155:8473"
 
     # Prefs JSON works without secrets when no system/build URL is installed
     prefs = tmp_path / "prefs.json"
@@ -179,8 +179,8 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     assert app_main.load_saved_server_url() == "https://exam.uni.edu"
 
     # Installed build/system URL takes precedence over stale prefs.json from earlier installs
-    monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda *a: "http://10.0.28.79:8473")
-    assert app_main.load_saved_server_url() == "http://10.0.28.79:8473"
+    monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda *a: "http://10.0.11.155:8473")
+    assert app_main.load_saved_server_url() == "http://10.0.11.155:8473"
 
     # verify_webengine_resources configures QTWEBENGINEPROCESS_PATH & QTWEBENGINE_RESOURCES_PATH
     import web_shell
@@ -632,7 +632,9 @@ def test_direct_lab_login_removed_and_single_window_frontend_wiring():
     assert "ExamProctorShell?.finishExamSession" in stu_app
     assert "localStorage.removeItem('uai_portal_token')" in api_js
     assert "localStorage.setItem('uai_portal_token'" not in api_js
-    assert "_isNativeAppRuntime" in api_js
+    assert "localStorage.removeItem('uai_faculty_token')" in api_js
+    assert "localStorage.setItem('uai_faculty_token'" not in api_js
+    assert "_isNativeAppRuntime" not in api_js
     assert "lockControls: Boolean(launchModal || launchBusy)" in stu_dash
     ws_src = (CLIENT_AGENT / "web_shell.py").read_text(encoding="utf-8")
     assert "set_window_controls_locked" in ws_src
@@ -1667,8 +1669,8 @@ def test_watchdog_init_fields_and_loopback_bridge_save_guard(tmp_path, monkeypat
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda role="student": prefs)
     app_main.save_server_url("http://127.0.0.1:54321")
     assert not prefs.exists(), "Ephemeral _LocalhostTcpBridge 127.0.0.1 address must not overwrite prefs.json"
-    app_main.save_server_url("http://10.0.28.79:8473/")
-    assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.28.79:8473"
+    app_main.save_server_url("http://10.0.11.155:8473/")
+    assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.11.155:8473"
 
 
 

@@ -94,6 +94,7 @@ const TerminalPanel = forwardRef(function TerminalPanel({
   wsParams = null,
   getInitPayload = null,
   onRestFallback = null,
+  onRunOverride = null,
   title = 'TERMINAL',
 }, ref) {
   const hostRef = useRef(null);
@@ -105,9 +106,9 @@ const TerminalPanel = forwardRef(function TerminalPanel({
   const runningRef = useRef(false);
   const [running, setRunning] = useState(false);
 
-  const cfgRef = useRef({ entryFile, wsPath, getToken, wsParams, getInitPayload, onRestFallback });
+  const cfgRef = useRef({ entryFile, wsPath, getToken, wsParams, getInitPayload, onRestFallback, onRunOverride });
   useEffect(() => {
-    cfgRef.current = { entryFile, wsPath, getToken, wsParams, getInitPayload, onRestFallback };
+    cfgRef.current = { entryFile, wsPath, getToken, wsParams, getInitPayload, onRestFallback, onRunOverride };
   });
 
   // High-throughput output buffering
@@ -300,6 +301,15 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     const activeEntry = overrideEntry || cfg.entryFile;
     const term = termRef.current;
     if (!term || !activeEntry || runningRef.current || running || disabled) return;
+    if (cfg.onRunOverride) {
+      try {
+        const handled = await cfg.onRunOverride(activeEntry, term);
+        if (handled) return;
+      } catch (e) {
+        term.writeln(`\r\n\x1b[31m[RUN ERROR] ${e.message || 'Execution error'}\x1b[0m`);
+        return;
+      }
+    }
     setRun(true);
     try {
       if (onBeforeRun) await onBeforeRun();

@@ -706,6 +706,8 @@ class ExamService:
         self._launch_tickets: Dict[str, Dict[str, Any]] = {}
         self._bootstrap_tokens: Dict[str, Dict[str, Any]] = {}
         self._deleted_slot_acl: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._auto_launch_blocked_warned: Dict[str, str] = {}
+        self._view_audit_cache: Dict[Tuple[str, str, str, str], float] = {}
 
     def _remember_deleted_slot_acl(self, slot: Dict[str, Any]) -> None:
         """Retain minimal slot ownership metadata briefly so deleted-slot WS events pass RBAC."""
@@ -883,6 +885,70 @@ class ExamService:
             )
             print(f"[AUDIT WARNING] {exc}")
 
+    def audit_view_once(
+        self,
+        actor: Optional[Dict[str, Any]],
+        action: str,
+        slot_id: str,
+        target: str = "",
+        details: Optional[Dict[str, Any]] = None,
+        window_s: float = 60.0,
+    ) -> None:
+        """Record a deduplicated read/view inspection event on a slot's audit trail."""
+        if not actor or not slot_id:
+            return
+        actor_email = str(actor.get("email") or "").strip().lower()
+        role = str(actor.get("role") or "").strip().upper()
+        if not actor_email:
+            return
+        key = (actor_email, str(slot_id), str(action), str(target or ""))
+        now = time.time()
+        with self._cache_lock:
+            if len(self._view_audit_cache) > 5000:
+                cutoff = now - max(window_s, 120.0)
+                self._view_audit_cache = {
+                    k: v for k, v in self._view_audit_cache.items() if v >= cutoff
+                }
+            prev = self._view_audit_cache.get(key)
+            if prev is not None and (now - prev) < window_s:
+                return
+            self._view_audit_cache[key] = now
+        self.audit(
+            actor_email,
+            role,
+            action,
+            slot_id=str(slot_id),
+            target=target or "",
+            details=details or {},
+        )
+
+    def audit_blocked_slot_change(
+        self,
+        slot: Dict[str, Any],
+        actor: Optional[Dict[str, Any]],
+        action_hint: str = "",
+        reason: str = "",
+    ) -> None:
+        """Record any denied/unauthorized slot modification attempt for tamper forensics."""
+        if not actor or not slot or not slot.get("id"):
+            return
+        actor_email = str(actor.get("email") or "").strip().lower()
+        role = str(actor.get("role") or "").strip().upper()
+        if not actor_email:
+            return
+        self.audit(
+            actor_email,
+            role or "UNKNOWN",
+            "SLOT_CHANGE_BLOCKED",
+            slot_id=str(slot["id"]),
+            target=str(slot.get("exam_lab_id") or slot["id"]),
+            details={
+                "attempted_action": action_hint or "modify_slot",
+                "reason": reason or "Access denied: non-owner modification attempt",
+                "slot_created_by": slot.get("created_by") or "",
+            },
+        )
+
     # ------------------------------------------------------------------ seeding
     def seed(self) -> None:
         # Create super admin without password validation (allow configured password as-is)
@@ -1042,7 +1108,7 @@ class ExamService:
             r.pop("viva_password", None)
             r.pop("finish_password", None)
 
-            if not user or user_role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT"):
+            if not user or user_role in ("SUPER_ADMIN", "EXAM_DEPT"):
                 out.append(r)
                 continue
 
@@ -1217,58 +1283,61 @@ class ExamService:
         slot: Dict[str, Any],
         actor: Optional[Dict[str, Any]],
         require_owner: bool = False,
+        action_hint: str = "",
     ) -> None:
         """
-        CRITICAL-002 FIX: Enforce role-based access control for slot access/modifications.
+        Enforce strict 4-role access control and cross-admin read-only oversight.
 
         Access Rules:
-        - SUPER_ADMIN: Full access to all slots
-        - FACULTY: Owners (created_by / faculty_email) have full access; if not require_owner,
-          FACULTY listed in assigned_invigilators may open and monitor the slot.
-        - INVIGILATOR: Monitor access only to slots where listed in assigned_invigilators;
-          denied if require_owner=True.
+        - Strictly 4 roles: SUPER_ADMIN, EXAM_DEPT, FACULTY, INVIGILATOR.
+        - Slot creator (created_by / faculty_email) has full owner control.
+        - Another SUPER_ADMIN or EXAM_DEPT has full read-only oversight across slots,
+          while blocked from owner-only mutations (403 + SLOT_CHANGE_BLOCKED logged).
+        - FACULTY listed in assigned_invigilators may monitor (non-owner); otherwise denied.
+        - INVIGILATOR may monitor only slots where listed in assigned_invigilators.
         """
         if not actor:
             return
         role = str(actor.get("role") or "").strip().upper()
-        if role in ("SUPER_ADMIN", "SERVER"):
+        if role == "SERVER":
             return
 
         actor_email = str(actor.get("email") or "").strip().lower()
+        created_by = str(slot.get("created_by") or "").strip().lower()
         invigs = [
             str(x).strip().lower()
             for x in (slot.get("assigned_invigilators") or [])
         ]
 
-        if role in ("DEAN", "EXAM_DEPT"):
-            created_by = str(slot.get("created_by") or "").strip().lower()
-            faculty_email = str(slot.get("faculty_email") or "").strip().lower()
-            if not require_owner or actor_email in (created_by, faculty_email):
+        if role in ("SUPER_ADMIN", "EXAM_DEPT"):
+            if not require_owner or self.is_slot_owner(slot, actor):
                 return
-            raise ServiceError(
-                403,
-                f"Only the slot owner ({slot.get('created_by', 'faculty')}) or Super Admin can alter exam configuration.",
+            msg = (
+                f"Only the slot creator ({slot.get('created_by') or 'owner'}) can alter this exam slot. "
+                "Other administrators and Exam Dept have view-only oversight."
             )
+            self.audit_blocked_slot_change(slot, actor, action_hint=action_hint, reason=msg)
+            raise ServiceError(403, msg)
 
         if role == "FACULTY":
-            created_by = str(slot.get("created_by") or "").strip().lower()
-            faculty_email = str(slot.get("faculty_email") or "").strip().lower()
-            is_owner = actor_email in (created_by, faculty_email)
-            if is_owner:
+            if self.is_slot_owner(slot, actor):
                 return
             if not require_owner and actor_email in invigs:
                 return
-            raise ServiceError(
-                403,
-                f"Faculty can only modify slots they created or are assigned to. This slot belongs to {slot.get('created_by', 'another faculty')}.",
+            msg = (
+                f"Faculty can only modify slots they created or are assigned to. "
+                f"This slot belongs to {created_by or 'another faculty'}."
             )
+            if actor_email in invigs:
+                self.audit_blocked_slot_change(slot, actor, action_hint=action_hint, reason=msg)
+            raise ServiceError(403, msg)
 
         if role == "INVIGILATOR":
             if require_owner:
-                raise ServiceError(
-                    403,
-                    "Invigilators cannot alter exam configuration or administrative settings.",
-                )
+                msg = "Invigilators cannot alter exam configuration or administrative settings."
+                if actor_email in invigs:
+                    self.audit_blocked_slot_change(slot, actor, action_hint=action_hint, reason=msg)
+                raise ServiceError(403, msg)
             if actor_email not in invigs:
                 raise ServiceError(
                     403,
@@ -1281,7 +1350,7 @@ class ExamService:
     def create_slot(
         self, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot create exam slots.")
         lab_id = re.sub(
             r"[^A-Z0-9\-_]", "", str(data.get("exam_lab_id", "")).strip().upper()
@@ -1427,7 +1496,7 @@ class ExamService:
         actor: Dict[str, Any],
         entry_password: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot clone exam slots.")
         src = self.require_slot(slot_id)
         data = {
@@ -1498,7 +1567,7 @@ class ExamService:
     def update_slot(
         self, slot_id: str, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot modify exam configuration.")
         slot = self.require_slot(slot_id)
 
@@ -1635,7 +1704,7 @@ class ExamService:
         return updated_slot
 
     def launch_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot launch exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1679,12 +1748,66 @@ class ExamService:
             "SLOT_LAUNCHED",
             slot["id"],
             slot["exam_lab_id"],
+            details=(
+                {"auto_scheduled": True, "scheduled_start": slot.get("scheduled_start") or now}
+                if (actor and actor.get("_auto_scheduled"))
+                else None
+            ),
         )
-        hub.publish_faculty("slot_changed", slot["id"], status="LAUNCHED")
+        hub.publish_faculty(
+            "slot_changed",
+            slot["id"],
+            status="LAUNCHED",
+            auto_launched=bool(actor and actor.get("_auto_scheduled")),
+        )
         return self.require_slot(slot["id"])
 
+    def process_scheduled_auto_launches(self) -> List[str]:
+        """Automatically launch DRAFT slots whose scheduled_start timestamp has arrived."""
+        import logging
+
+        logger = logging.getLogger("exam_service")
+        drafts = repo.select("exam_slots", {"status": "DRAFT"})
+        if not drafts:
+            return []
+        now_dt = _now()
+        launched_ids: List[str] = []
+        for slot in drafts:
+            raw_sched = slot.get("scheduled_start")
+            if not raw_sched:
+                continue
+            sched_dt = parse_ts(raw_sched)
+            if sched_dt is None or now_dt < sched_dt:
+                continue
+            sid = slot["id"]
+            stamp = f"{slot.get('updated_at') or ''}:{raw_sched}"
+            owner_email = str(slot.get("created_by") or slot.get("faculty_email") or "system-scheduler").strip().lower()
+            try:
+                self.launch_slot(
+                    sid,
+                    actor={"email": owner_email, "role": "SUPER_ADMIN", "_auto_scheduled": True},
+                )
+                self._auto_launch_blocked_warned.pop(sid, None)
+                launched_ids.append(sid)
+                logger.info(
+                    f"[AUTO-LAUNCH] Slot {slot.get('exam_lab_id')} ({sid}) launched automatically at scheduled_start={raw_sched}"
+                )
+            except ServiceError as exc:
+                if self._auto_launch_blocked_warned.get(sid) != stamp:
+                    self._auto_launch_blocked_warned[sid] = stamp
+                    self.audit(
+                        owner_email,
+                        "SYSTEM",
+                        "SLOT_AUTO_LAUNCH_BLOCKED",
+                        sid,
+                        slot.get("exam_lab_id") or sid,
+                        details={"reason": exc.detail, "scheduled_start": raw_sched},
+                    )
+                    hub.publish_faculty("slot_changed", sid, auto_launch_blocked=exc.detail)
+        return launched_ids
+
     def complete_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot conclude exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1791,7 +1914,7 @@ class ExamService:
         }
 
     def reopen_slot(self, slot_id: str, actor: Dict[str, Any]) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot reopen exam slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -1846,7 +1969,7 @@ class ExamService:
         return self.require_slot(slot["id"])
 
     def delete_slot(self, slot_id: str, actor: Dict[str, Any]) -> None:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot delete slots.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -2294,7 +2417,7 @@ class ExamService:
     def update_question_set(
         self, slot_id: str, code: str, data: Dict[str, Any], actor: Dict[str, Any]
     ) -> Dict[str, Any]:
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(403, "Invigilators cannot alter question papers.")
         slot = self.require_slot(slot_id)
         with self.slot_lock_for(slot["id"]):
@@ -4534,20 +4657,23 @@ class ExamService:
         if not actor:
             return True
         role = str(actor.get("role") or "").strip().upper()
-        if role in ("SUPER_ADMIN", "SERVER"):
+        if role == "SERVER":
             return True
         email = str(actor.get("email") or "").strip().lower()
-        return email in (
-            str(slot.get("created_by") or "").strip().lower(),
-            str(slot.get("faculty_email") or "").strip().lower(),
-        )
+        created_by = str(slot.get("created_by") or "").strip().lower()
+        faculty_email = str(slot.get("faculty_email") or "").strip().lower()
+        if email and email in (created_by, faculty_email):
+            return True
+        if role == "SUPER_ADMIN" and (not created_by or created_by == "system"):
+            return True
+        return False
 
     @staticmethod
     def can_user_publish_transcripts(actor: Optional[Dict[str, Any]]) -> bool:
         if not actor:
             return True
         role = str(actor.get("role") or "").strip().upper()
-        if role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "SERVER"):
+        if role in ("SUPER_ADMIN", "EXAM_DEPT", "SERVER"):
             return True
         if role == "FACULTY":
             return bool(actor.get("can_publish_transcripts", False))
@@ -4558,7 +4684,7 @@ class ExamService:
         if not actor:
             return True
         role = str(actor.get("role") or "").strip().upper()
-        if role in ("SUPER_ADMIN", "DEAN", "EXAM_DEPT", "SERVER"):
+        if role in ("SUPER_ADMIN", "EXAM_DEPT", "SERVER"):
             return True
         if role == "FACULTY":
             return cls.is_slot_owner(slot, actor)
@@ -4578,7 +4704,7 @@ class ExamService:
                 role = str((actor or {}).get("role") or "").upper()
                 if role == "INVIGILATOR":
                     raise ServiceError(403, "Invigilators cannot publish or unpublish examination results.")
-                raise ServiceError(403, "Only the slot owner, Dean, Exam Dept, or Super Admin can publish marks.")
+                raise ServiceError(403, "Only the slot owner, Exam Dept, or Super Admin can publish marks.")
 
             raw_mode = str(mode or "").strip().upper()
             if raw_mode:
@@ -4598,7 +4724,7 @@ class ExamService:
             if resolved_mode == "MARKS_AND_TRANSCRIPTS" and not self.can_user_publish_transcripts(actor):
                 raise ServiceError(
                     403,
-                    "Transcript publishing is restricted to Dean, Exam Dept, Super Admin, or Admin-authorized faculty. You may publish 'Marks Only'.",
+                    "Transcript publishing is restricted to Exam Dept, Super Admin, or Admin-authorized faculty. You may publish 'Marks Only'.",
                 )
             if resolved_mode in ("NONE", "MARKS_ONLY") and not self.can_user_publish_transcripts(actor):
                 slot_has_tr = bool(slot.get("results_published"))
@@ -4617,7 +4743,7 @@ class ExamService:
                 if slot_has_tr or cand_has_tr:
                     raise ServiceError(
                         403,
-                        "Published student transcripts can only be withdrawn or downgraded by Dean, Exam Dept, Super Admin, or Admin-authorized faculty.",
+                        "Published student transcripts can only be withdrawn or downgraded by Exam Dept, Super Admin, or Admin-authorized faculty.",
                     )
 
             if resolved_mode != "NONE" and str(slot.get("status") or "").upper() != "COMPLETED":
@@ -4725,7 +4851,7 @@ class ExamService:
         if not self.can_user_publish_transcripts(actor):
             raise ServiceError(
                 403,
-                "Only Dean, Exam Dept, Super Admin, or Admin-authorized faculty can publish individual student transcripts.",
+                "Only Exam Dept, Super Admin, or Admin-authorized faculty can publish individual student transcripts.",
             )
         slot = self.require_slot(slot_id)
         clean_roll = (roll or "").strip().upper()
@@ -4795,7 +4921,7 @@ class ExamService:
                     self._slots_overview_cache = None
         self.audit(
             actor_email,
-            (actor or {}).get("role") or "DEAN",
+            (actor or {}).get("role") or "EXAM_DEPT",
             "CANDIDATE_TRANSCRIPT_PUBLISHED" if published else "CANDIDATE_TRANSCRIPT_UNPUBLISHED",
             slot["id"],
             clean_roll,
@@ -4821,7 +4947,7 @@ class ExamService:
             if bool(slot.get("marks_published", False)):
                 raise ServiceError(
                     403,
-                    "Only summary marks have been published so far. Official detailed transcript release is pending approval from Dean / Exam Dept.",
+                    "Only summary marks have been published so far. Official detailed transcript release is pending approval from Exam Dept / Admin.",
                 )
             raise ServiceError(
                 403, "Marks and transcript have not been published by faculty yet."
@@ -8052,7 +8178,7 @@ th{{background:#f1f5f9;}}
     ) -> Dict[str, Any]:
         slot = self.require_slot(slot_id)
         self._assert_actor_slot_access(slot, actor, require_owner=True)
-        if actor and actor.get("role") not in ("FACULTY", "DEAN", "EXAM_DEPT", "SUPER_ADMIN"):
+        if actor and actor.get("role") not in ("FACULTY", "EXAM_DEPT", "SUPER_ADMIN"):
             raise ServiceError(
                 403, "Invigilators cannot enter or alter candidate marks."
             )
