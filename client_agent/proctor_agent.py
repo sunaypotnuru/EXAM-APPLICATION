@@ -2608,6 +2608,7 @@ class Watchdog:
         self._last_fn_hit_ts: float = 0.0
         self._last_restricted_hit_ts: float = 0.0
         self._lock = threading.Lock()
+        self._base_stop_lock = threading.RLock()
         self._wake_event = threading.Event()
         self._hook_q: "queue.SimpleQueue" = queue.SimpleQueue()
         self._worker_threads: List[threading.Thread] = []
@@ -2876,8 +2877,10 @@ class Watchdog:
                             else:
                                 self._mac_grace_deadline = max(self._mac_grace_deadline, time.monotonic() + 5.0)
                 is_evac = cmd == "evacuate" or resp.get("evacuated") is True or status == "EVACUATED"
+                is_evicted = status in ("EVICTED", "EXPIRED")
                 is_finished = (
                     is_evac or
+                    is_evicted or
                     cmd in ("exit", "finish", "finished", "submitted") or
                     resp.get("exam_finished") is True or
                     resp.get("finished") is True or
@@ -2895,7 +2898,7 @@ class Watchdog:
                         print("[AGENT] Exam submitted / concluded — releasing workstation.")
                         self.report("AGENT_STOPPED_CLEANLY", "Exam finished; agent exiting.")
                     self._flush_final()
-                    if not is_evac and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+                    if not is_evac and not is_evicted and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
                         # Allow "Exam completed." voice announcement to finish before closing the embedded kiosk window.
                         time.sleep(6.5)
                         if hasattr(self, "wait_for_speech_completion"):
@@ -5620,9 +5623,14 @@ class Watchdog:
 
     def stop(self) -> None:
         global _hook_handle, _mouse_hook_handle, _hook_thread_id, _winevent_hook
-        if getattr(self, "_stopped", False):
-            return
-        self._stopped = True
+        stop_lock = getattr(self, "_base_stop_lock", None)
+        if stop_lock is None:
+            stop_lock = threading.RLock()
+            self._base_stop_lock = stop_lock
+        with stop_lock:
+            if getattr(self, "_stopped", False):
+                return
+            self._stopped = True
         try:
             atexit.unregister(self.stop)
         except Exception:

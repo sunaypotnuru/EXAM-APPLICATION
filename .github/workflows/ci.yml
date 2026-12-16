@@ -134,7 +134,7 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist/
-          retention-days: 7
+          retention-days: 3
 
   # =============================================================================
   # 2. BACKEND CROSS-PLATFORM MATRIX TEST JOB
@@ -282,7 +282,7 @@ jobs:
           path: |
             test-results-*.xml
             backend/test-results-*.xml
-          retention-days: 7
+          retention-days: 3
 
   # =============================================================================
   # 3. DOCKER BUILD & CONTAINER VERIFICATION JOB
@@ -447,9 +447,13 @@ jobs:
             out_glob: build/windows/out/*
             build_target: all
           - os: macos-latest
-            artifact: macos-arm64-installers
+            artifact: macos-arm64-student-installers
             out_glob: build/macos/out/*
-            build_target: all
+            build_target: student
+          - os: macos-latest
+            artifact: macos-arm64-faculty-installers
+            out_glob: build/macos/out/*
+            build_target: faculty
           - os: macos-15-intel
             artifact: macos-x86_64-student-installers
             out_glob: build/macos/out/*
@@ -467,6 +471,8 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: ${{ runner.os == 'macOS' && '3.12' || '3.10' }}
+          cache: 'pip'
+          cache-dependency-path: .github/workflows/ci.yml
 
       - name: Build Windows Nuitka + WiX v5 Installer
         if: runner.os == 'Windows'
@@ -771,7 +777,7 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.out_glob }}
-          retention-days: 14
+          retention-days: 3
 
   # =============================================================================
   # 4. RELEASE ASSET PACKAGING JOB (Collects Installers & SHA256SUMS)
@@ -806,7 +812,7 @@ jobs:
         with:
           name: kiosk-release-assets
           path: release-assets/*
-          retention-days: 14
+          retention-days: 3
 
   # =============================================================================
   # 5. GITHUB RELEASE ATTACHMENT JOB (ON RELEASE TAGS)

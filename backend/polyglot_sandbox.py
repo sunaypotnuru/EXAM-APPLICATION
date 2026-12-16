@@ -1675,6 +1675,11 @@ async def _run_capture(
         ):
             await asyncio.to_thread(kill_uid, uid, exclude_pid=getattr(proc, "pid", None))
 
+    if proc.returncode is None:
+        try:
+            await asyncio.to_thread(proc.wait, 3)
+        except Exception:
+            pass
     code = proc.returncode
     stderr = err_buf.decode("utf-8", errors="replace")
     if timed_out:
@@ -3069,7 +3074,7 @@ async def _pipe_session(
         if IS_POSIX:
             await asyncio.to_thread(_kill_proc_by_env_token, job_token, exclude_pid=getattr(proc, "pid", None))
         if uid is not None and not (slot_id and roll and has_active_processes(slot_id, roll)):
-            await asyncio.to_thread(kill_uid, uid)
+            await asyncio.to_thread(kill_uid, uid, exclude_pid=getattr(proc, "pid", None))
     try:
         await asyncio.wait_for(proc.wait(), timeout=3)
     except asyncio.TimeoutError:
@@ -3384,7 +3389,7 @@ async def _pty_session(
         if IS_POSIX:
             await asyncio.to_thread(_kill_proc_by_env_token, job_token, exclude_pid=getattr(proc, "pid", None))
         if uid is not None and not (slot_id and roll and has_active_processes(slot_id, roll)):
-            await asyncio.to_thread(kill_uid, uid)
+            await asyncio.to_thread(kill_uid, uid, exclude_pid=getattr(proc, "pid", None))
         # Drain remaining output (EIO after child exit ends the reader).
         try:
             await asyncio.wait_for(writer_task, timeout=2)
@@ -3401,6 +3406,11 @@ async def _pty_session(
         try:
             os.close(master)
         except OSError:
+            pass
+    if proc.returncode is None:
+        try:
+            await asyncio.to_thread(proc.wait, 3)
+        except Exception:
             pass
     code = proc.returncode
     if code is None:

@@ -32,7 +32,7 @@ import weakref
 from datetime import datetime, timezone
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import httpx
 
@@ -82,7 +82,6 @@ BOOL_COLUMNS = {
     "results_published",
     "transcript_published",
     "can_publish_transcripts",
-    "is_active",
     "is_locked",
     "is_paused",
     "is_directory",

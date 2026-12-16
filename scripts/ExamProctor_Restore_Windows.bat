@@ -68,10 +68,19 @@ for /f "tokens=*" %%S in ('reg query HKU 2^>nul ^| findstr /R /I "^HKEY_USERS\\S
     for %%K in (DisableTaskMgr DisableLockWorkstation DisableChangePassword DisableRegistryTools HideFastUserSwitching NoLogoff) do (
         reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Policies\System" /v "%%K" /f >nul 2>&1
     )
-    for %%K in (NoWinKeys NoDesktop NoTrayContextMenu NoViewContextMenu DisabledHotkeys DisableVirtualDesktopManager NoWindowsHotKey ClassicShell NoLogoff NoClose) do (
+    for %%K in (NoWinKeys NoDesktop NoTrayContextMenu NoViewContextMenu DisabledHotkeys DisableVirtualDesktopManager NoWindowsHotKey ClassicShell NoLogoff NoClose DisableNotificationCenter) do (
         reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer" /v "%%K" /f >nul 2>&1
         reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\Explorer" /v "%%K" /f >nul 2>&1
     )
+    reg add "%%S\Software\Microsoft\Windows\CurrentVersion\PushNotifications" /v "ToastEnabled" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg add "%%S\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_TOASTS_ENABLED" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg add "%%S\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK" /f >nul 2>&1
+    reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK" /f >nul 2>&1
+    reg add "%%S\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "EnableBalloonTips" /t REG_DWORD /d 1 /f >nul 2>&1
+    reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v "AppCaptureEnabled" /f >nul 2>&1
+    reg delete "%%S\System\GameConfigStore" /v "GameDVR_Enabled" /f >nul 2>&1
+    reg add "%%S\Control Panel\Desktop" /v "ForegroundLockTimeout" /t REG_DWORD /d 0 /f >nul 2>&1
     reg delete "%%S\SOFTWARE\Policies\Microsoft\Windows\System" /v "AllowClipboardHistory" /f >nul 2>&1
     reg delete "%%S\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "DisabledHotkeys" /f >nul 2>&1
     reg add "%%S\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "TaskbarSd" /t REG_DWORD /d 1 /f >nul 2>&1
@@ -206,10 +215,22 @@ tasklist /FI "IMAGENAME eq explorer.exe" 2>nul | find /I "explorer.exe" >nul
 if errorlevel 1 (
     start "" "%SystemRoot%\explorer.exe"
 )
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications" /v "ToastEnabled" /t REG_DWORD /d 1 /f >nul 2>&1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_TOASTS_ENABLED" /t REG_DWORD /d 1 /f >nul 2>&1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND" /t REG_DWORD /d 1 /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK" /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings" /v "NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK" /f >nul 2>&1
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced" /v "EnableBalloonTips" /t REG_DWORD /d 1 /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR" /v "AppCaptureEnabled" /f >nul 2>&1
+reg delete "HKCU\System\GameConfigStore" /v "GameDVR_Enabled" /f >nul 2>&1
+for %%H in (HKCU HKLM) do (
+    reg delete "%%H\Software\Policies\Microsoft\Windows\Explorer" /v "DisableNotificationCenter" /f >nul 2>&1
+)
 tasklist /FI "IMAGENAME eq ExamProctor.exe" 2>nul | find /I "ExamProctor.exe" >nul
 if errorlevel 1 (
-    for %%F in (recovery_checkpoint.json touchpad_lock_backup.json orig_bt_radio.json) do (
+    for %%F in (recovery_checkpoint.json touchpad_lock_backup.json orig_bt_radio.json notification_state.json) do (
         if exist "%ProgramData%\ExamProctor\state\%%F" del /F /Q "%ProgramData%\ExamProctor\state\%%F" >nul 2>&1
+        if exist "%ProgramData%\ExamProctor\%%F" del /F /Q "%ProgramData%\ExamProctor\%%F" >nul 2>&1
     )
 )
 

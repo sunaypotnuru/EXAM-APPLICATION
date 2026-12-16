@@ -89,7 +89,7 @@ jobs:
             backend/bandit-report.json
             backend/safety-report.json
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
 
   npm-security:
     name: NPM Dependency Security Scan
@@ -120,7 +120,7 @@ jobs:
         with:
           name: npm-audit-report
           path: frontend/npm-audit-report.json
-          retention-days: 14
+          retention-days: 3
 
   docker-security:
     name: Docker Image Security Scan (Trivy)
@@ -167,7 +167,7 @@ jobs:
         with:
           name: trivy-report
           path: trivy-report.json
-          retention-days: 14
+          retention-days: 3
 
   security-summary:
     name: Generate Security Summary

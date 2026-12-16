@@ -2194,6 +2194,33 @@ def test_agent_bt_lock_posix_deferred_restore_and_packaging_guards(tmp_path):
         assert "CREATE_STARTMENU_SHORTCUT" not in theme_xml
 
 
+def test_posix_exam_title_word_boundaries_preclean_and_win_stop_lock(tmp_path):
+    """Verify word-boundaried title check, _startup_preclean fix, and thread-safe Windows Watchdog.stop()."""
+    WatchdogCls = px._make_watchdog_class()
+    wd = WatchdogCls("http://localhost:8000", "slot-t", "ROLL1", "KEY1", str(tmp_path))
+
+    # 1. Word-boundaried blacklisted title detection avoids 'bing' false positive on 'Describing BST'
+    assert wd._is_exam_title("ExamProctor - Describing BST") is True
+    assert wd._is_exam_title("Bing Search Results - Exam") is False
+
+    # 2. _startup_preclean invokes _scan_processes(..., pre_exam=True) instead of non-existent _scan_and_kill_processes
+    seen_calls = []
+    with patch.object(px, "preclean_posix", return_value=0), patch.object(
+        px, "process_snapshot", return_value=[(101, 1, "python3", "/usr/bin/python3")]
+    ), patch.object(wd, "_scan_processes", side_effect=lambda p, pre_exam=False: seen_calls.append((p, pre_exam))):
+        wd._startup_preclean()
+    assert seen_calls == [([(101, 1, "python3", "/usr/bin/python3")], True)]
+
+    # 3. Windows Watchdog.stop() initializes & acquires _base_stop_lock cleanly across repeated calls
+    import proctor_agent as pa
+    win_wd = pa.Watchdog("http://localhost:8000", "slot-w", "ROLLW", "KEYW", str(tmp_path))
+    assert hasattr(win_wd, "_base_stop_lock")
+    win_wd.stop()
+    win_wd.stop()
+    assert win_wd._stopped is True
+
+
+
 
 
 

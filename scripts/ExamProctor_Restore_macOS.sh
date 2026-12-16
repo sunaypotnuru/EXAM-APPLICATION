@@ -117,6 +117,24 @@ try:
                 subprocess.run(["defaults", "write", "com.apple.HIToolbox", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
             else:
                 subprocess.run(["defaults", "write", "com.apple.HIToolbox", k, "-int", str(v)], check=False)
+        elif prefix == "nc":
+            if v is None:
+                subprocess.run(["defaults", "-currentHost", "delete", "com.apple.notificationcenterui", k], check=False)
+            elif k == "doNotDisturb":
+                subprocess.run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+            else:
+                subprocess.run(["defaults", "-currentHost", "write", "com.apple.notificationcenterui", k, "-float", str(v)], check=False)
+        elif prefix == "handoff":
+            if v is None:
+                subprocess.run(["defaults", "write", "com.apple.coreservices.useractivityd", k, "-bool", "true"], check=False)
+                subprocess.run(["defaults", "delete", "com.apple.coreservices.useractivityd", k], check=False)
+            else:
+                subprocess.run(["defaults", "write", "com.apple.coreservices.useractivityd", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
+        elif prefix == "examproctor_sleep":
+            if v is None:
+                subprocess.run(["defaults", "delete", "in.universalai.examproctor", k], check=False)
+            else:
+                subprocess.run(["defaults", "write", "in.universalai.examproctor", k, "-bool", "true" if v in ("1", "true", True) else "false"], check=False)
         elif prefix == "symhotkeys" and k == "xml":
             if v:
                 with tempfile.NamedTemporaryFile(suffix=".plist", delete=False) as tf:
@@ -165,9 +183,18 @@ if [ "$RESTORED_FROM_SNAPSHOT" -eq 0 ]; then
     run_as_user defaults write com.apple.WindowManager EnableTilingOptionAccelerator -bool true
     run_as_user defaults write com.apple.HIToolbox AppleFnUsageType -int 2
     run_as_user defaults write com.apple.HIToolbox AppleDictationAutoEnable -bool true
+    for NC_K in doNotDisturb dndStart dndEnd; do
+        run_as_user defaults -currentHost delete com.apple.notificationcenterui "$NC_K"
+    done
+    for HA_K in ActivityAdvertisingAllowed ActivityReceivingAllowed; do
+        run_as_user defaults write com.apple.coreservices.useractivityd "$HA_K" -bool true
+        run_as_user defaults delete com.apple.coreservices.useractivityd "$HA_K"
+    done
+    run_as_user defaults delete in.universalai.examproctor NSAppSleepDisabled
 else
     echo "[3/6] Verified snapshot restore of Dock, WindowManager & HIToolbox."
 fi
+run_as_user killall -HUP NotificationCenter
 
 # 4. Restore 3-finger & 4-finger Trackpad + Magic Mouse Swipe / Pinch / Scroll Gestures
 echo "[4/6] Restoring 3-finger & 4-finger Trackpad & Mouse gestures..."

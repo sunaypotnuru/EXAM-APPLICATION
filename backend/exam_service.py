@@ -4835,16 +4835,12 @@ class ExamService:
                     "results_publish_mode": "MARKS_ONLY",
                     "updated_at": now_ts,
                 }
-                cand_patch = (
-                    {
-                        "transcript_published": False,
-                        "transcript_published_at": None,
-                        "transcript_published_by": "",
-                        "updated_at": now_ts,
-                    }
-                    if bool(slot.get("results_published"))
-                    else None
-                )
+                cand_patch = {
+                    "transcript_published": False,
+                    "transcript_published_at": None,
+                    "transcript_published_by": "",
+                    "updated_at": now_ts,
+                }
             else:
                 patch = {
                     "marks_published": False,

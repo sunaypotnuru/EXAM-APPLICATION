@@ -1017,11 +1017,29 @@ class WindowsRecoveryCoordinator:
                 except Exception as exc:
                     _LOG.error("Failed applying HKLM/HKU exam lock: %s", exc)
         elif op_name == "restore_all":
+            notif_paths = [
+                self.state_dir / "notification_state.json",
+                self.state_dir.parent / "notification_state.json",
+            ]
+            bt_paths = [
+                self.state_dir / "orig_bt_radio.json",
+                self.state_dir.parent / "orig_bt_radio.json",
+            ]
             if pa is not None:
                 try:
                     pa.Watchdog._restore_system_policies(str(self.state_dir))
                 except Exception as exc:
                     _LOG.error("_restore_system_policies failed during recovery: %s", exc)
+                if not notif_paths[0].is_file() and notif_paths[1].is_file():
+                    try:
+                        pa._restore_windows_notifications_and_focus(str(self.state_dir.parent))
+                    except Exception:
+                        pass
+                if not bt_paths[0].is_file() and bt_paths[1].is_file():
+                    try:
+                        pa.Watchdog._restore_system_policies(str(self.state_dir.parent))
+                    except Exception:
+                        pass
             # Also restore all interactive user hives loaded under HKEY_USERS when running in Session 0 (LocalSystem)
             try:
                 import winreg
@@ -1029,6 +1047,24 @@ class WindowsRecoveryCoordinator:
                 tp_backup_file = self.state_dir / "touchpad_lock_backup.json"
                 has_tp_backup = tp_backup_file.exists()
                 tp_snap = _read_json(tp_backup_file) or {}
+                notif_file = next((p for p in notif_paths if p.is_file()), None)
+                notif_snap = (_read_json(notif_file) or {}) if notif_file is not None else {}
+                notif_keys = getattr(
+                    pa,
+                    "_WIN_NOTIF_FOCUS_KEYS",
+                    (
+                        (r"Software\Microsoft\Windows\CurrentVersion\PushNotifications", "ToastEnabled", 0),
+                        (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_TOASTS_ENABLED", 0),
+                        (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND", 0),
+                        (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_CRITICAL_TOASTS_ABOVE_LOCK", 0),
+                        (r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK", 0),
+                        (r"Software\Policies\Microsoft\Windows\Explorer", "DisableNotificationCenter", 1),
+                        (r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "EnableBalloonTips", 0),
+                        (r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
+                        (r"System\GameConfigStore", "GameDVR_Enabled", 0),
+                        (r"Control Panel\Desktop", "ForegroundLockTimeout", 200000),
+                    ),
+                )
                 ptp_defaults = _PRECISION_TOUCHPAD_KEYS
 
                 loaded_sids: List[str] = []
@@ -1148,6 +1184,42 @@ class WindowsRecoveryCoordinator:
                     try:
                         with winreg.OpenKey(winreg.HKEY_USERS, f"{sid}\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", 0, winreg.KEY_SET_VALUE) as wk:
                             winreg.SetValueEx(wk, "AutoRestartShell", 0, winreg.REG_DWORD, 1)
+                    except OSError:
+                        pass
+                    for n_subkey, n_val_name, _n_exam_val in notif_keys:
+                        n_bkey = f"{n_subkey}\\{n_val_name}"
+                        n_meta = notif_snap.get(n_bkey) if isinstance(notif_snap, dict) else None
+                        try:
+                            if isinstance(n_meta, dict):
+                                if n_meta.get("exists"):
+                                    with winreg.CreateKeyEx(winreg.HKEY_USERS, f"{sid}\\{n_subkey}", 0, winreg.KEY_SET_VALUE) as nk:
+                                        winreg.SetValueEx(nk, n_val_name, 0, int(n_meta.get("type", winreg.REG_DWORD)), n_meta.get("value"))
+                                else:
+                                    with winreg.OpenKey(winreg.HKEY_USERS, f"{sid}\\{n_subkey}", 0, winreg.KEY_SET_VALUE) as nk:
+                                        try:
+                                            winreg.DeleteValue(nk, n_val_name)
+                                        except FileNotFoundError:
+                                            pass
+                            elif n_val_name == "DisableNotificationCenter":
+                                with winreg.OpenKey(winreg.HKEY_USERS, f"{sid}\\{n_subkey}", 0, winreg.KEY_SET_VALUE) as nk:
+                                    try:
+                                        winreg.DeleteValue(nk, n_val_name)
+                                    except FileNotFoundError:
+                                        pass
+                            elif n_val_name == "ForegroundLockTimeout":
+                                with winreg.OpenKey(winreg.HKEY_USERS, f"{sid}\\{n_subkey}", 0, winreg.KEY_SET_VALUE) as nk:
+                                    winreg.SetValueEx(nk, n_val_name, 0, winreg.REG_DWORD, 0)
+                        except OSError:
+                            pass
+                for pol_root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                    try:
+                        with winreg.OpenKey(pol_root, r"SOFTWARE\Policies\Microsoft\Windows\Explorer", 0, winreg.KEY_SET_VALUE) as pk:
+                            winreg.DeleteValue(pk, "DisableNotificationCenter")
+                    except OSError:
+                        pass
+                for np in notif_paths:
+                    try:
+                        np.unlink(missing_ok=True)
                     except OSError:
                         pass
                 try:

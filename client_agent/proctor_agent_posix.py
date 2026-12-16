@@ -4233,7 +4233,7 @@ def _make_watchdog_class():
             if not title:
                 return False
             low = title.lower()
-            if any(k in low for k in BLACKLIST_WINDOW_TITLES):
+            if matches_blacklisted_title(low):
                 return False
             return "uai lab" in low or "exam" in low or "lockdown" in low or "examination" in low or bool(self._server_host and self._server_host in low)
 
@@ -4608,8 +4608,8 @@ def _make_watchdog_class():
             threading.Thread(target=_worker, args=(svc_cmds,), daemon=True).start()
 
         # ---- main watchdog ----------------------------------------------------------------------
-        def _scan_processes(self, procs) -> None:
-            if not self._is_exam_active():
+        def _scan_processes(self, procs, pre_exam: bool = False) -> None:
+            if not pre_exam and not self._is_exam_active():
                 return
             keep = protected_pids(procs)
             killed_labels = set()
@@ -4678,11 +4678,20 @@ def _make_watchdog_class():
             if self._vm:
                 self.report("VIRTUAL_MACHINE_DETECTED", f"Workstation appears to be a virtual machine: {self._vm}", throttle_s=600)
             active_ticks = 0
+            briefing_ticks = 0
             while self.running:
                 try:
-                    if not getattr(self, "enforcing", True) or not self._is_exam_active():
+                    if not getattr(self, "enforcing", True):
                         time.sleep(0.25)
                         continue
+                    if not self._is_exam_active():
+                        if not os.environ.get("PYTEST_CURRENT_TEST"):
+                            briefing_ticks += 1
+                            if briefing_ticks % 10 == 1:
+                                self._scan_processes(process_snapshot(), pre_exam=True)
+                        time.sleep(0.25)
+                        continue
+                    briefing_ticks = 0
                     active_ticks += 1
                     monitors = count_displays()
                     if monitors > 1:
@@ -5228,7 +5237,7 @@ def _make_watchdog_class():
             except Exception:
                 pass
             try:
-                self._scan_and_kill_processes()
+                self._scan_processes(process_snapshot(), pre_exam=True)
             except Exception:
                 self._is_sanitized = True
 
@@ -5759,7 +5768,7 @@ def preclean_posix() -> int:
         if rem == 0:
             break
         time.sleep(0.25)
-    return 0
+    return 1 if rem > 0 else 0
 
 
 def run_policy(action: str, server: str, state_dir: str) -> int:

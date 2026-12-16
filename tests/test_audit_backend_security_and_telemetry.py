@@ -564,3 +564,91 @@ def test_agent_offline_differentiates_agent_kill_vs_simultaneous_sleep(audit_env
     assert "if (unloading) return;" in hook_src
     assert "navigator.onLine === false" in hook_src
     assert "clearTimeout(unloadTimer)" in hook_src
+
+
+def test_viva_resume_clears_paused_mcq_session_reset_and_epoch_zero_eviction(monkeypatch):
+    """Verify RESUME clears paused MCQ state, session_reset skips HEARTBEAT_LOST, and epoch=0 triggers EVICTED."""
+    import sys as _sys
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    import main as backend_main
+    from main import agent_key
+
+    monkeypatch.setattr(_sys.modules[_monitor_tick.__module__], "BOOT_TIME", time.time() - 600)
+    uid = uuid.uuid4().hex[:6].upper()
+    fac = {"email": f"fac_{uid}@uai.edu", "role": "FACULTY", "full_name": "Viva Fac"}
+    slot = service.create_slot(
+        {
+            "exam_lab_id": f"VIVA-{uid}",
+            "exam_title": "MCQ Resume & Epoch Test",
+            "faculty_in_charge": "Viva Fac",
+            "entry_password": "enter-viva-pw",
+            "viva_password": "viva-start-pw",
+            "viva_end_password": "viva-end-pw",
+            "finish_password": "finish-viva-pw",
+            "duration_mins": 60,
+            "exam_type": "MCQ",
+            "allow_viva_pause": False,
+            "require_agent": False,
+        },
+        fac,
+    )
+    roll = f"VR-{uid}"
+    service.add_candidate(
+        slot["id"],
+        {"roll_number": roll, "full_name": "Viva Student", "password": "pw", "assigned_set": "SET_A"},
+        fac,
+    )
+    slot = service.launch_slot(slot["id"], fac)
+    client = TestClient(backend_main.app)
+
+    login_r = client.post(
+        "/api/student/login",
+        json={"exam_lab_id": slot["exam_lab_id"], "roll_number": roll, "password": "pw", "entry_password": "enter-viva-pw"},
+    )
+    assert login_r.status_code == 200, login_r.text
+    st_tok = login_r.json()["token"]
+    hdrs = {"Authorization": f"Bearer {st_tok}"}
+    assert client.post("/api/student/start", json={}, headers=hdrs).status_code == 200
+
+    # Stale paused flag should be rescuable via RESUME even on MCQ / allow_viva_pause=False
+    service._update_candidate(slot["id"], roll, {"is_paused": True})
+    res_p = client.post("/api/student/viva", json={"action": "PAUSE", "password": "viva-start-pw"}, headers=hdrs)
+    assert res_p.status_code == 400
+    res_r = client.post("/api/student/viva", json={"action": "RESUME", "password": "viva-end-pw"}, headers=hdrs)
+    assert res_r.status_code == 200, res_r.text
+    assert service.get_candidate(slot["id"], roll, fresh=True)["is_paused"] is False
+
+    # Reset session bumps epoch >= 1 and sets session_reset; old epoch=0 heartbeat must receive EVICTED,
+    # and _monitor_tick must NOT log HEARTBEAT_LOST for reset candidate.
+    presence.clear_candidate(slot["id"], roll)
+    service.reset_session(slot["id"], roll, fac)
+    service._update_candidate(
+        slot["id"],
+        roll,
+        {"status": "ACTIVE", "start_time": (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()},
+    )
+    _monitor_tick(scan_deadlines=False)
+    hb_lost = repo.select("security_telemetry", {"slot_id": slot["id"], "roll_number": roll, "event_type": "HEARTBEAT_LOST"})
+    assert hb_lost == []
+
+    # Simulate candidate re-enrolling cleanly (clears session_reset while keeping session_epoch >= 1)
+    c_now = service.get_candidate(slot["id"], roll, fresh=True)
+    ai = dict(c_now.get("agent_info") or {})
+    ai.pop("session_reset", None)
+    ai["session_epoch"] = max(1, int(ai.get("session_epoch") or 1))
+    service._update_candidate(slot["id"], roll, {"agent_info": ai})
+
+    hb_old = client.post(
+        "/api/agent/heartbeat",
+        json={
+            "slot_id": slot["id"],
+            "roll_number": roll,
+            "agent_key": agent_key(slot["id"], roll),
+            "info": {"session_epoch": 0},
+        },
+    )
+    assert hb_old.status_code == 200, hb_old.text
+    assert hb_old.json()["status"] == "EVICTED"
+    assert hb_old.json()["command"] == "exit"
+

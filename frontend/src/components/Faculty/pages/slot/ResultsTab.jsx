@@ -197,6 +197,8 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
 
   const marksPublished = !!(slot.marks_published || slot.results_published);
   const fullTranscriptsPublished = !!slot.results_published;
+  const anyCandTranscriptPublished = (data?.candidates || []).some((c) => !!c.transcript_published);
+  const anyTranscriptsLive = fullTranscriptsPublished || anyCandTranscriptPublished;
 
   return (
     <div>
@@ -221,7 +223,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
         <div className="f-toolbar-right">
           {canPublishMarks && (
             <>
-              {!fullTranscriptsPublished && (
+              {(!anyTranscriptsLive || canPublishTranscripts) && !fullTranscriptsPublished && (
                 <button
                   className="f-btn sm f-btn-primary"
                   disabled={publishing || slot.status !== 'COMPLETED'}
@@ -235,7 +237,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
                   <Award size={14} /> {publishing ? 'Updating…' : (marksPublished ? 'Update Publish Scope' : 'Publish Results')}
                 </button>
               )}
-              {marksPublished && (!fullTranscriptsPublished || canPublishTranscripts) && (
+              {marksPublished && (!anyTranscriptsLive || canPublishTranscripts) && (
                 <button
                   className="f-btn sm"
                   disabled={publishing}
@@ -407,7 +409,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
             <button
               type="button"
               className="f-card"
-              disabled={publishing}
+              disabled={publishing || (anyTranscriptsLive && !canPublishTranscripts)}
               onClick={() => executePublishMode('MARKS_ONLY')}
               style={{ textAlign: 'left', cursor: publishing ? 'not-allowed' : 'pointer', border: '1.5px solid #93c5fd', background: '#eff6ff', padding: 14, borderRadius: 10 }}
             >

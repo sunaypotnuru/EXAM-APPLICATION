@@ -317,7 +317,8 @@ export default function StudentApp() {
     if (typeof window !== 'undefined' && window.ExamProctorShell?.finishExamSession) {
       const prevTok = tokens.student();
       tokens.setStudent(null);
-      window.ExamProctorShell.finishExamSession(exitReason || 'submitted')
+      const safeReason = typeof exitReason === 'string' && exitReason ? exitReason : 'submitted';
+      Promise.resolve(window.ExamProctorShell.finishExamSession(safeReason))
         .then((res) => {
           if (res && res.ok === false) {
             if (prevTok) tokens.setStudent(prevTok);
@@ -872,7 +873,7 @@ export default function StudentApp() {
     setCloseAttempted(false);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     if (typeof window !== 'undefined' && window.ExamProctorShell?.finishExamSession) {
-      window.ExamProctorShell.finishExamSession('logout')
+      Promise.resolve(window.ExamProctorShell.finishExamSession('logout'))
         .then((res) => {
           if (res && res.ok === false) {
             setRevoked('Session closed. Unable to unlock native window automatically.');
@@ -980,7 +981,7 @@ export default function StudentApp() {
             <div style={{ display: 'flex', gap: 10, justifyContent: 'center', marginTop: 14 }}>
               <button
                 className="stu-btn stu-btn-ghost"
-                onClick={attemptWindowClose}
+                onClick={() => attemptWindowClose('submitted')}
               >
                 Close Window
               </button>
@@ -1029,7 +1030,7 @@ export default function StudentApp() {
               {!inNativeShell && (
                 <button
                   className="stu-btn stu-btn-ghost"
-                  onClick={attemptWindowClose}
+                  onClick={() => attemptWindowClose('submitted')}
                 >
                   Close Window
                 </button>

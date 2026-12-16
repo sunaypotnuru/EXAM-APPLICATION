@@ -2041,12 +2041,6 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
     )
     if fresh_cand.get("status") in ("SUBMITTED", "COMPLETED", "TERMINATED"):
         raise HTTPException(403, "Examination has already been submitted and sealed.")
-    if fresh_slot.get("exam_type") == "MCQ":
-        raise HTTPException(
-            400, "Viva voce pause is not permitted for MCQ examinations."
-        )
-    if not fresh_slot.get("allow_viva_pause", True):
-        raise HTTPException(400, "Viva voce pause is disabled for this examination.")
     action = req.action.strip().upper()
     valid_actions = {"PAUSE", "PAUSE_VIVA", "RESUME", "RESUME_VIVA"}
     if action not in valid_actions:
@@ -2054,6 +2048,13 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
             400,
             f"Invalid viva action '{action}'. Valid actions are: {', '.join(sorted(valid_actions))}",
         )
+    if action in ("PAUSE", "PAUSE_VIVA"):
+        if fresh_slot.get("exam_type") == "MCQ":
+            raise HTTPException(
+                400, "Viva voce pause is not permitted for MCQ examinations."
+            )
+        if not fresh_slot.get("allow_viva_pause", True):
+            raise HTTPException(400, "Viva voce pause is disabled for this examination.")
     pw = req.password.strip()
     ov_key = f"ov|{fresh_slot['id']}|{fresh_cand['roll_number']}"
     if _override_lockout.is_locked(ov_key):
@@ -3052,7 +3053,7 @@ def _agent_ctx(slot_id: str, roll: str, key: str, fresh: bool = False):
     roll = roll.strip().upper()
     if not _agent_key_ok(slot_id, roll, key):
         raise HTTPException(401, "Invalid agent key.")
-    slot = service.get_slot(slot_id, use_cache=True)
+    slot = service.get_slot(slot_id, use_cache=not fresh)
     cand = service.get_candidate(slot["id"], roll, fresh=fresh) if slot else None
     if not slot or not cand:
         raise HTTPException(404, "Candidate not enrolled in this exam.")
@@ -3249,6 +3250,7 @@ def agent_register(req: AgentRegister, request: Request):
         "roll_number": cand["roll_number"],
         "agent_key": agent_key(slot["id"], cand["roll_number"]),
         "exam_title": slot["exam_title"],
+        "session_epoch": int(((cand.get("agent_info") or {}).get("session_epoch")) or 0),
     }
 
 
@@ -3311,8 +3313,12 @@ def agent_heartbeat(req: AgentBeat, request: Request):
     req_epoch = info.get("session_epoch")
     srv_epoch = int(((cand.get("agent_info") or {}).get("session_epoch")) or 0)
     is_evac_flag = bool((cand.get("agent_info") or {}).get("evacuated", False))
+    try:
+        parsed_req_epoch = int(req_epoch) if req_epoch is not None else None
+    except (TypeError, ValueError):
+        parsed_req_epoch = None
     is_superseded_epoch = bool(
-        req_epoch is not None and int(req_epoch or 0) > 0 and srv_epoch > int(req_epoch or 0)
+        parsed_req_epoch is not None and srv_epoch > parsed_req_epoch
     )
     is_session_reset = bool((cand.get("agent_info") or {}).get("session_reset", False))
     if (is_superseded_epoch or is_session_reset) and not is_evac_flag:
@@ -7949,9 +7955,17 @@ def _monitor_tick(scan_deadlines: bool) -> None:
         sl = service.get_slot(sid, use_cache=True)
         if sl and sl["status"] == "LAUNCHED":
             active_slot_ids.add(sid)
+    _monitor_cols = (
+        "id,slot_id,roll_number,full_name,assigned_set,status,is_paused,"
+        "pause_started_at,paused_total_secs,extra_mins,start_time,end_time,"
+        "is_locked,lock_reason,violation_points,strike_reset_at,agent_info,"
+        "active_session_id,last_seen_at,agent_last_seen_at"
+    )
     for sid in active_slot_ids:
         try:
-            cands_list = repo.select("candidates", {"slot_id": sid}, limit=10000)
+            cands_list = repo.select(
+                "candidates", {"slot_id": sid}, limit=10000, columns=_monitor_cols
+            )
             slot_cands_cache[sid] = {
                 str(c.get("roll_number") or "").upper(): c for c in cands_list
             }
@@ -7968,13 +7982,15 @@ def _monitor_tick(scan_deadlines: bool) -> None:
         cand = (slot_cands_cache.get(slot_id) or {}).get(roll.upper())
         if cand is None:
             cand = service.get_candidate(slot_id, roll, fresh=True)
-        is_cand_evac = presence.is_evacuated(slot_id, roll) or (
-            bool(
-                cand
-                and isinstance(cand.get("agent_info"), dict)
-                and cand["agent_info"].get("evacuated")
-            )
+        cand_info = (
+            cand.get("agent_info")
+            if cand and isinstance(cand.get("agent_info"), dict)
+            else {}
         )
+        is_cand_evac = presence.is_evacuated(slot_id, roll) or bool(
+            cand_info.get("evacuated")
+        )
+        is_session_reset = bool(cand_info.get("session_reset"))
         _ended_statuses = (
             "SUBMITTED",
             "COMPLETED",
@@ -7992,8 +8008,9 @@ def _monitor_tick(scan_deadlines: bool) -> None:
             not cand
             or cand.get("status") in _ended_statuses
             or is_cand_evac
+            or is_session_reset
         ):
-            if cand and cand.get("status") in _ended_statuses:
+            if (cand and cand.get("status") in _ended_statuses) or is_session_reset or is_cand_evac:
                 presence.clear_candidate(slot_id, roll)
             continue
         if cand.get("status") != "ACTIVE" or cand.get("is_paused"):
@@ -8112,16 +8129,20 @@ def _monitor_tick(scan_deadlines: bool) -> None:
                     submitted_by="system-deadline",
                 )
             else:
+                full_cand = service.get_candidate(sl["id"], c_row["roll_number"], fresh=True) or c_row
                 service.seal_submission(
                     sl,
-                    c_row,
+                    full_cand,
                     mode="TIMEOUT",
                     submitted_by="system-deadline",
                 )
 
         for sid, slot in live_slots.items():
             active_cands = repo.select(
-                "candidates", {"slot_id": sid, "status": "ACTIVE"}, limit=5000
+                "candidates",
+                {"slot_id": sid, "status": "ACTIVE"},
+                limit=5000,
+                columns=_monitor_cols,
             )
             expired = [
                 c
@@ -8146,10 +8167,17 @@ def _monitor_tick(scan_deadlines: bool) -> None:
                                 f"Auto-submit warning for {rn}: {_sanitize_log_message(exc)}"
                             )
             for cand in active_cands:
+                c_info = (
+                    cand.get("agent_info")
+                    if isinstance(cand.get("agent_info"), dict)
+                    else {}
+                )
                 if (
                     cand.get("status") != "ACTIVE"
                     or cand.get("is_paused")
                     or presence.is_evacuated(sid, cand["roll_number"])
+                    or bool(c_info.get("evacuated"))
+                    or bool(c_info.get("session_reset"))
                 ):
                     continue
                 key = (sid, cand["roll_number"])
@@ -8289,16 +8317,6 @@ def _scope_client_ip(scope: Dict[str, Any]) -> str:
         if peer == "testclient":
             return "127.0.0.1"
     return peer
-
-
-def client_mac(request: Request) -> str:
-    if not request:
-        return ""
-    raw = request.headers.get("x-device-mac", "") or ""
-    if not raw:
-        return ""
-    from exam_service import clean_mac_address
-    return clean_mac_address(raw)
 
 
 class _WsConnectionGuard:

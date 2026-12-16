@@ -385,14 +385,28 @@ class SqlEngines:
     def _pg_admin(dbname: Optional[str] = None):
         import psycopg2
 
-        conn = psycopg2.connect(
-            host=POSTGRES_HOST,
-            port=POSTGRES_PORT,
-            user=POSTGRES_USER,
-            password=POSTGRES_PASSWORD,
-            dbname=dbname or POSTGRES_DB,
-            connect_timeout=5,
-        )
+        target_db = dbname or POSTGRES_DB or "postgres"
+        try:
+            conn = psycopg2.connect(
+                host=POSTGRES_HOST,
+                port=POSTGRES_PORT,
+                user=POSTGRES_USER,
+                password=POSTGRES_PASSWORD,
+                dbname=target_db,
+                connect_timeout=5,
+            )
+        except Exception as exc:
+            if not dbname and target_db != "postgres" and "does not exist" in str(exc).lower():
+                conn = psycopg2.connect(
+                    host=POSTGRES_HOST,
+                    port=POSTGRES_PORT,
+                    user=POSTGRES_USER,
+                    password=POSTGRES_PASSWORD,
+                    dbname="postgres",
+                    connect_timeout=5,
+                )
+            else:
+                raise
         conn.autocommit = True
         return conn
 
