@@ -478,18 +478,22 @@ export const studentApi = {
   portalUpdateProfile: (profile_pic_b64) => pApi('POST', '/student/portal/profile', { profile_pic_b64 }),
   portalChangePassword: (current_password, new_password) => pApi('POST', '/student/portal/change-password', { current_password, new_password }),
   issueLaunchTicket: () => s('POST', '/student/launch-ticket', {}),
-  installerUrl: (os = 'windows', arch = '') => {
+  installerUrl: (os = 'windows', arch = '', format = '') => {
     const effArch = _resolveInstallerArch(os, arch);
-    return `${API}/kiosk/installer/${enc(os)}${effArch ? `?arch=${enc(effArch)}` : ''}`;
+    const params = [];
+    if (effArch) params.push(`arch=${enc(effArch)}`);
+    if (format) params.push(`format=${enc(format)}`);
+    return `${API}/kiosk/installer/${enc(os)}${params.length ? `?${params.join('&')}` : ''}`;
   },
-  downloadInstaller: (os = 'windows', arch = '') => {
+  downloadInstaller: (os = 'windows', arch = '', format = '') => {
     const effArch = _resolveInstallerArch(os, arch);
+    const ext = format || (os === 'macos' ? 'pkg' : os === 'linux' ? 'deb' : 'exe');
     const fallback = os === 'macos'
-      ? `ExamProctor-${effArch || 'arm64'}.pkg`
+      ? `ExamProctor-${effArch || 'arm64'}.${ext}`
       : os === 'linux'
-        ? 'examproctor.deb'
-        : 'ExamProctorSetup-x64.exe';
-    return downloadNativeInstallerUrl(studentApi.installerUrl(os, arch), fallback);
+        ? `examproctor.${ext}`
+        : (ext === 'msi' ? 'ExamProctor-x64.msi' : 'ExamProctorSetup-x64.exe');
+    return downloadNativeInstallerUrl(studentApi.installerUrl(os, arch, format), fallback);
   },
   restoreScriptUrl: (os = 'windows') => {
     const target = os === 'macos' ? 'macos' : 'windows';
@@ -725,16 +729,20 @@ export const facultyApi = {
   deleteUser: (email) => f('DELETE', `/faculty/users/${enc(email)}`),
   resetUserPassword: (email, password) => f('POST', `/faculty/users/${enc(email)}/reset-password`, { password }),
   updateProfile: (data) => f('PATCH', '/faculty/profile', data),
-  installerUrl: (os = 'windows', arch = '') => {
+  installerUrl: (os = 'windows', arch = '', format = '') => {
     const effArch = _resolveInstallerArch(os, arch);
-    return `${API}/kiosk/installer/${os === 'macos' ? 'faculty-macos' : 'faculty-windows'}${effArch ? `?arch=${enc(effArch)}` : ''}`;
+    const params = [];
+    if (effArch) params.push(`arch=${enc(effArch)}`);
+    if (format) params.push(`format=${enc(format)}`);
+    return `${API}/kiosk/installer/${os === 'macos' ? 'faculty-macos' : 'faculty-windows'}${params.length ? `?${params.join('&')}` : ''}`;
   },
-  downloadInstaller: (os = 'windows', arch = '') => {
+  downloadInstaller: (os = 'windows', arch = '', format = '') => {
     const effArch = _resolveInstallerArch(os, arch);
+    const ext = format || (os === 'macos' ? 'dmg' : 'exe');
     const fallback = os === 'macos'
-      ? `ExamProctorFaculty-${effArch || 'arm64'}.dmg`
-      : 'ExamProctorFacultySetup-x64.exe';
-    return downloadNativeInstallerUrl(facultyApi.installerUrl(os, arch), fallback);
+      ? `ExamProctorFaculty-${effArch || 'arm64'}.${ext}`
+      : (ext === 'msi' ? 'ExamProctorFaculty-x64.msi' : 'ExamProctorFacultySetup-x64.exe');
+    return downloadNativeInstallerUrl(facultyApi.installerUrl(os, arch, format), fallback);
   },
   getBranding: () => f('GET', '/faculty/settings/branding'),
   updateBranding: (body) => f('PUT', '/faculty/settings/branding', body),

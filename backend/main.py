@@ -3061,33 +3061,64 @@ def _agent_ctx(slot_id: str, roll: str, key: str, fresh: bool = False):
 
 @app.head("/api/kiosk/installer/{os_name}")
 @app.get("/api/kiosk/installer/{os_name}")
-def download_native_installer(os_name: str, arch: str = ""):
+def download_native_installer(os_name: str, arch: str = "", format: str = ""):
     """Serve native v2 desktop installers (.exe/.msi/.dmg/.pkg/.deb/.rpm/.AppImage) from release-assets or build out."""
     clean_os = (os_name or "").strip().lower()
     clean_arch = (arch or "").strip().lower()
+    clean_fmt = (format or "").strip().lower().lstrip(".")
     is_mac_intel = clean_arch in ("x86_64", "intel", "amd64", "x64")
     is_mac_arm = clean_arch in ("arm64", "aarch64", "apple-silicon", "m1", "m2", "m3", "m4")
 
     if clean_os in ("faculty-macos", "faculty-mac"):
-        if is_mac_intel:
+        if clean_fmt == "pkg":
+            if is_mac_intel:
+                patterns = ("ExamProctorFaculty-*x86_64.pkg", "ExamProctorFaculty-*universal2.pkg", "ExamProctorFaculty-*x86_64.dmg")
+            elif is_mac_arm:
+                patterns = ("ExamProctorFaculty-*arm64.pkg", "ExamProctorFaculty-*universal2.pkg", "ExamProctorFaculty-*arm64.dmg")
+            else:
+                patterns = ("ExamProctorFaculty-*.pkg", "ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*.dmg")
+        elif clean_fmt == "dmg":
+            if is_mac_intel:
+                patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*x86_64.dmg", "ExamProctorFaculty-*x86_64.pkg")
+            elif is_mac_arm:
+                patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*arm64.dmg", "ExamProctorFaculty-*arm64.pkg")
+            else:
+                patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*.dmg", "ExamProctorFaculty-*.pkg")
+        elif is_mac_intel:
             patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*x86_64.dmg", "ExamProctorFaculty-*x86_64.pkg")
         elif is_mac_arm:
             patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*arm64.dmg", "ExamProctorFaculty-*arm64.pkg")
         else:
             patterns = ("ExamProctorFaculty-*universal2.dmg", "ExamProctorFaculty-*.dmg", "ExamProctorFaculty-*.pkg")
     elif clean_os in ("macos", "mac", "darwin"):
-        if is_mac_intel:
+        if clean_fmt == "dmg":
+            if is_mac_intel:
+                patterns = ("ExamProctor-*x86_64.dmg", "ExamProctor-*universal2.dmg", "ExamProctor-*x86_64.pkg")
+            elif is_mac_arm:
+                patterns = ("ExamProctor-*arm64.dmg", "ExamProctor-*universal2.dmg", "ExamProctor-*arm64.pkg")
+            else:
+                patterns = ("ExamProctor-*.dmg", "ExamProctor-*.pkg")
+        elif clean_fmt == "pkg":
+            if is_mac_intel:
+                patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*x86_64.pkg", "ExamProctor-*x86_64.dmg")
+            elif is_mac_arm:
+                patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*arm64.pkg", "ExamProctor-*arm64.dmg")
+            else:
+                patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*.pkg", "Install ExamProctor.pkg", "ExamProctor-*.dmg")
+        elif is_mac_intel:
             patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*x86_64.pkg", "ExamProctor-*x86_64.dmg", "ExamProctorSetup-universal2.dmg")
         elif is_mac_arm:
             patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*arm64.pkg", "ExamProctor-*arm64.dmg", "ExamProctorSetup-universal2.dmg")
         else:
             patterns = ("ExamProctor-*universal2.pkg", "ExamProctor-*.pkg", "Install ExamProctor.pkg", "ExamProctor-*.dmg", "ExamProctorSetup-universal2.dmg")
     else:
+        win_stu = ("ExamProctor-x64.msi", "ExamProctor.msi", "ExamProctorSetup-x64.exe") if clean_fmt == "msi" else ("ExamProctorSetup-x64.exe", "ExamProctor-x64.msi", "ExamProctor.msi")
+        win_fac = ("ExamProctorFaculty-x64.msi", "ExamProctorFacultySetup-x64.exe") if clean_fmt == "msi" else ("ExamProctorFacultySetup-x64.exe", "ExamProctorFaculty-x64.msi")
         patterns = {
-            "windows": ("ExamProctorSetup-x64.exe", "ExamProctor-x64.msi", "ExamProctor.msi"),
-            "win": ("ExamProctorSetup-x64.exe", "ExamProctor-x64.msi", "ExamProctor.msi"),
-            "faculty-windows": ("ExamProctorFacultySetup-x64.exe", "ExamProctorFaculty-x64.msi"),
-            "faculty-win": ("ExamProctorFacultySetup-x64.exe", "ExamProctorFaculty-x64.msi"),
+            "windows": win_stu,
+            "win": win_stu,
+            "faculty-windows": win_fac,
+            "faculty-win": win_fac,
             "linux": ("examproctor*.deb", "examproctor*.rpm", "ExamProctor-*.AppImage"),
         }.get(clean_os)
     if not patterns:

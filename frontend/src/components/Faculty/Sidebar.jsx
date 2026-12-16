@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { LayoutDashboard, CalendarClock, Radar, Users, ScrollText, Settings, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { LayoutDashboard, CalendarClock, Radar, Users, ScrollText, Download, Settings, LogOut, Wifi, WifiOff } from 'lucide-react';
 import { useLive } from '../../hooks/useFacultySocket';
 import { useBranding } from '../../hooks/useBranding';
 import ExamLogo from '../Common/ExamLogo';
@@ -101,6 +101,9 @@ export default function Sidebar({ page, go, user, connected, onLogout, mobileOpe
       </nav>
       <div className="f-side-bottom">
         <div className={`f-live ${connected ? 'on' : ''}`}>{connected ? <Wifi size={13} /> : <WifiOff size={13} />} {connected ? 'Live feed connected' : 'Live feed reconnecting…'}</div>
+        <button className={`f-nav-settings ${page === 'downloads' ? 'on' : ''}`} onClick={() => navGo('downloads')}>
+          <Download size={18} /><span>Download Apps</span>
+        </button>
         <button className={`f-nav-settings ${page === 'settings' ? 'on' : ''}`} onClick={() => navGo('settings')}>
           <Settings size={18} /><span>{user?.role === 'INVIGILATOR' ? 'Profile & Password' : 'Settings'}</span>
         </button>

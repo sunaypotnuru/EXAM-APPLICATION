@@ -229,3 +229,35 @@ for (const [got, exp] of checks) {
         timeout=10,
     )
     assert r.returncode == 0, r.stderr or r.stdout
+
+
+def test_installer_endpoint_respects_explicit_format_and_arch(client, tmp_path, monkeypatch):
+    """Verify /api/kiosk/installer/{os} serves .msi/.exe/.dmg/.pkg accurately when format= is specified."""
+    import main as main_mod
+
+    fake_rel = tmp_path / "proj" / "release-assets"
+    fake_rel.mkdir(parents=True, exist_ok=True)
+    files = {
+        "ExamProctorSetup-x64.exe": b"WIN-STU-EXE",
+        "ExamProctor-x64.msi": b"WIN-STU-MSI",
+        "ExamProctorFacultySetup-x64.exe": b"WIN-FAC-EXE",
+        "ExamProctorFaculty-x64.msi": b"WIN-FAC-MSI",
+        "ExamProctor-1.0.0-arm64.pkg": b"MAC-STU-ARM-PKG",
+        "ExamProctor-1.0.0-arm64.dmg": b"MAC-STU-ARM-DMG",
+        "ExamProctorFaculty-1.0.0-x86_64.dmg": b"MAC-FAC-X64-DMG",
+        "ExamProctorFaculty-1.0.0-x86_64.pkg": b"MAC-FAC-X64-PKG",
+    }
+    for name, body in files.items():
+        (fake_rel / name).write_bytes(body)
+
+    fake_root_sub = tmp_path / "proj" / "backend"
+    fake_root_sub.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(main_mod, "PROJECT_ROOT", fake_root_sub)
+
+    assert "ExamProctor-x64.msi" in client.get("/api/kiosk/installer/windows?format=msi").headers.get("content-disposition", "")
+    assert "ExamProctorSetup-x64.exe" in client.get("/api/kiosk/installer/windows?format=exe").headers.get("content-disposition", "")
+    assert "ExamProctorFaculty-x64.msi" in client.get("/api/kiosk/installer/faculty-windows?format=msi").headers.get("content-disposition", "")
+    assert "ExamProctor-1.0.0-arm64.dmg" in client.get("/api/kiosk/installer/macos?arch=arm64&format=dmg").headers.get("content-disposition", "")
+    assert "ExamProctor-1.0.0-arm64.pkg" in client.get("/api/kiosk/installer/macos?arch=arm64&format=pkg").headers.get("content-disposition", "")
+    assert "ExamProctorFaculty-1.0.0-x86_64.pkg" in client.get("/api/kiosk/installer/faculty-macos?arch=x86_64&format=pkg").headers.get("content-disposition", "")
+    assert "ExamProctorFaculty-1.0.0-x86_64.dmg" in client.get("/api/kiosk/installer/faculty-macos?arch=x86_64&format=dmg").headers.get("content-disposition", "")

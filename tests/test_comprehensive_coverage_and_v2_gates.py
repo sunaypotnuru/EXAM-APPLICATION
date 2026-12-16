@@ -645,8 +645,13 @@ if (chr.rt.isStudentNative || chr.rt.isFacultyNative || chr.br.allowed) process.
     assert "installerUrl(" not in pre_login_block
 
     fac_view_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "FacultyView.jsx").read_text(encoding="utf-8")
-    assert "FacultyDownloadGate" in fac_view_src and "isFacultyNative" in fac_view_src
-    assert "FacultyBrowserPortal" in fac_view_src
+    fac_sidebar_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "Sidebar.jsx").read_text(encoding="utf-8")
+    downloads_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "DownloadsPage.jsx").read_text(encoding="utf-8")
+    assert "DownloadsPage" in fac_view_src and "isFacultyNative" in fac_view_src
+    assert "FacultyDownloadGate" not in fac_view_src
+    assert "isUnsupportedMobile" in fac_view_src
+    assert "Download Apps" in fac_sidebar_src and "navGo('downloads')" in fac_sidebar_src
+    assert "ExamProctor Faculty Desktop" in downloads_src and "ExamProctor Student Kiosk" in downloads_src
     fac_portal_src = (ROOT / "frontend" / "src" / "components" / "Faculty" / "FacultyBrowserPortal.jsx").read_text(encoding="utf-8")
     assert "My Exam Slots" in fac_portal_src and "Profile & Password" in fac_portal_src and "facultyApi.changePassword" in fac_portal_src
 

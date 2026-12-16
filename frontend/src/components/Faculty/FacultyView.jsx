@@ -10,12 +10,12 @@ import SlotDetailPage from './pages/SlotDetailPage';
 import AnomaliesPage from './pages/AnomaliesPage';
 import StudentsPage from './pages/StudentsPage';
 import AuditPage from './pages/AuditPage';
+import DownloadsPage from './pages/DownloadsPage';
 import SettingsPage from './pages/SettingsPage';
 import { ToastProvider } from './ToastContext';
 import { useToast } from './facultyUtils';
-import FacultyBrowserPortal from './FacultyBrowserPortal';
 import useFacultySocket, { LiveContext, useLiveEvent } from '../../hooks/useFacultySocket';
-import { facultyApi, detectNativeRuntime, syncDesktopChrome, tokens } from '../../services/api';
+import { facultyApi, detectNativeRuntime, detectPlatform, syncDesktopChrome, tokens } from '../../services/api';
 import { installAppZoomHandler } from '../../utils/appZoom';
 import { playFacultyAnomalyBeep } from '../../utils/facultyAudio';
 import '../../styles/faculty.css';
@@ -176,7 +176,7 @@ function LiveAlerts() {
   return null;
 }
 
-function Shell({ user, setUser, onLogout }) {
+function Shell({ user, setUser, onLogout, isFacultyNative = false }) {
   const [route, go] = useHashRoute();
   const live = useFacultySocket(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -243,6 +243,8 @@ function Shell({ user, setUser, onLogout }) {
       : (isInvigilator ? <SlotsPage go={go} user={user} /> : <DashboardPage go={go} user={user} />);
   } else if (page === 'audit') {
     content = isSuperAdmin ? <AuditPage /> : (isInvigilator ? <SlotsPage go={go} user={user} /> : <DashboardPage go={go} user={user} />);
+  } else if (page === 'downloads') {
+    content = <DownloadsPage user={user} />;
   } else if (page === 'settings') {
     const rawSec = rest[0] || 'profile';
     const mappedSec = ['academic_years', 'departments'].includes(rawSec) ? 'academic_structure' : rawSec;
@@ -286,6 +288,16 @@ function Shell({ user, setUser, onLogout }) {
               </span>
             </div>
             <div className="f-topbar-right">
+              {!isFacultyNative && (
+                <button
+                  type="button"
+                  className="f-btn sm"
+                  onClick={() => go('downloads')}
+                  title="Download ExamProctor Faculty or Student desktop apps"
+                >
+                  Download Apps
+                </button>
+              )}
               <span className={`f-conn-pill ${live.connected ? 'on' : ''}`}>
                 {live.connected ? <Wifi size={13} /> : <WifiOff size={13} />}
                 {live.connected ? 'Connected' : 'Reconnecting'}
@@ -316,14 +328,12 @@ function Shell({ user, setUser, onLogout }) {
   );
 }
 
-// Keep symbol alias for automated runtime-gate verification
-const FacultyDownloadGate = FacultyBrowserPortal;
-
 export default function FacultyView() {
   const [user, setUser] = useState(null);
   const [checking, setChecking] = useState(!!tokens.faculty());
   const [bootError, setBootError] = useState('');
   const { isFacultyNative } = detectNativeRuntime();
+  const isUnsupportedMobile = detectPlatform() === 'unsupported';
 
   const runSessionCheck = () => {
     let alive = true;
@@ -422,9 +432,19 @@ export default function FacultyView() {
               </div>
             </div>
           )
+          : isUnsupportedMobile ? (
+            <div className="f-center" style={{ padding: 24 }}>
+              <div className="f-card" style={{ maxWidth: 440, padding: 28, textAlign: 'center' }}>
+                <AlertCircle size={32} color="#ef4444" style={{ marginBottom: 10 }} />
+                <h3 style={{ margin: '0 0 8px' }}>Desktop Browser or App Required</h3>
+                <p className="f-muted" style={{ margin: '0 0 18px', fontSize: '.88rem' }}>
+                  Smartphones and tablets cannot manage live examinations. Open ExamProctor Faculty from Google Chrome or the desktop app on Windows or macOS.
+                </p>
+              </div>
+            </div>
+          )
           : !user ? <FacultyLogin onLogin={(u) => { setBootError(''); setUser(u); if (!window.location.hash || u?.role === 'INVIGILATOR') window.location.hash = '#/slots'; }} />
-            : !isFacultyNative ? <FacultyDownloadGate user={user} setUser={setUser} onLogout={logout} />
-              : <Shell user={user} setUser={setUser} onLogout={logout} />}
+            : <Shell user={user} setUser={setUser} onLogout={logout} isFacultyNative={isFacultyNative} />}
       </div>
     </ToastProvider>
   );
