@@ -245,7 +245,6 @@ class SupabaseBackend:
             "roll_number",
             "full_name",
             "password_hash",
-            "password_plain",
             "assigned_set",
             "status",
             "is_locked",
@@ -1516,7 +1515,6 @@ class SQLiteBackend:
             _ensure_cols("candidates", {r["name"] for r in cur.fetchall()}, [
                 ("strike_reset_at", "TEXT"),
                 ("mcq_responses", "TEXT DEFAULT '{}'"),
-                ("password_plain", "TEXT DEFAULT ''"),
                 ("is_paused", "INTEGER DEFAULT 0"),
                 ("pause_started_at", "TEXT"),
                 ("paused_total_secs", "INTEGER DEFAULT 0"),

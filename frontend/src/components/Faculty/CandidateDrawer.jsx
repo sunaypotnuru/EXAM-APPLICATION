@@ -4,9 +4,9 @@ import {
   Lock, Unlock, PauseCircle, PlayCircle, TimerReset, MessageSquare, RotateCcw,
   Send, Download, FlaskConical, Code2, History, ShieldAlert, ShieldCheck, ShieldOff,
   AlertTriangle, Info, RefreshCw, Undo2, LifeBuoy, Award, CheckCircle, Save, Camera,
-  Play, Terminal, Copy, Check, Loader2, X, Volume2, VolumeX, KeyRound,
+  Play, Terminal, Copy, Check, Loader2, X, Volume2, VolumeX,
 } from 'lucide-react';
-import { Drawer, CandidateStatus, SetBadge, Modal, AuthImage, Field } from './common';
+import { Drawer, CandidateStatus, SetBadge, Modal, AuthImage } from './common';
 import { useToast, fmtClock, fmtTime, fmtDateTime } from './facultyUtils';
 import AnomalyTable from './AnomalyTable';
 import CandidateMCQReview from './CandidateMCQReview';
@@ -56,17 +56,6 @@ function Base64PdfFrame({ dataUri, title }) {
     />
   );
 }
-
-const genTempPassword = () => {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const buf = new Uint8Array(6);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(buf);
-  } else {
-    for (let i = 0; i < buf.length; i += 1) buf[i] = Math.floor(Math.random() * 256);
-  }
-  return `TMP-${Array.from(buf, (b) => chars[b % chars.length]).join('')}`;
-};
 
 const lang = (p) => ({
   py: 'python', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
@@ -143,7 +132,6 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
   const [showStdinBox, setShowStdinBox] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
   const [showTerm, setShowTerm] = useState(false);
-  const [tempPw, setTempPw] = useState('');
   const [copiedStdout, setCopiedStdout] = useState(false);
   const [trBusy, setTrBusy] = useState(false);
   const [zoomSnap, setZoomSnap] = useState(null);
@@ -683,17 +671,6 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
             {isOwner && c.status === 'SUBMITTED' && slot?.exam_type !== 'MCQ' && (
               <button className="f-btn sm" onClick={() => facultyApi.downloadFile(`/faculty/slots/${slot.id}/candidates/${roll}/evidence`, `${roll}_evidence.py`).catch((e) => toast(e.message, 'error'))}>
                 <Download size={14} /> Evidence
-              </button>
-            )}
-
-            {isOwner && !isExamConcluded && c.status !== 'SUBMITTED' && (
-              <button
-                className="f-btn sm"
-                disabled={busy}
-                onClick={() => { setTempPw(genTempPassword()); setDialog('temp-pw'); }}
-                title="Issue a slot-only temporary login password (leaves Admin directory password unchanged)"
-              >
-                <KeyRound size={14} /> Temp Password
               </button>
             )}
 
@@ -1586,74 +1563,6 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
       {dialog === 'unsubmit' && (
         <Modal title={`Unsubmit ${roll}?`} subtitle="Restores candidate status to ACTIVE and grants additional time if the timer has expired, allowing them to resume writing." onClose={() => setDialog(null)} closeDisabled={busy} width={500}
           footer={<><button className="f-btn" disabled={busy} onClick={() => setDialog(null)}>Cancel</button><button className="f-btn f-btn-primary" disabled={busy} onClick={() => run('unsubmit', {}, 'Candidate unsubmitted')}>Unsubmit</button></>} />
-      )}
-      {dialog === 'temp-pw' && (
-        <Modal
-          title={`Temporary Exam Password — ${roll}`}
-          subtitle="Updates ONLY this candidate's password for this exam slot (even after launch). The student's permanent directory password set by Admin is NOT changed."
-          onClose={() => setDialog(null)}
-          closeDisabled={busy}
-          width={480}
-          footer={
-            <>
-              <button className="f-btn" onClick={() => setDialog(null)} disabled={busy}>Cancel</button>
-              <button
-                className="f-btn f-btn-primary"
-                disabled={busy || !tempPw.trim()}
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    await facultyApi.resetCandidatePassword(slot.id, roll, tempPw.trim());
-                    toast(`Temporary password set for ${roll} (this exam slot only).`, 'success');
-                    setDialog(null);
-                    await load();
-                    onChanged();
-                  } catch (e) {
-                    toast(e.message, 'error');
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                <KeyRound size={14} /> Apply Temp Password
-              </button>
-            </>
-          }
-        >
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <Field label="Temporary password (this exam slot only)">
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="f-input mono"
-                  autoFocus
-                  value={tempPw}
-                  onChange={(e) => setTempPw(e.target.value)}
-                  placeholder="e.g. TMP-8K2P9Q"
-                />
-                <button
-                  type="button"
-                  className="f-btn sm"
-                  onClick={() => setTempPw(genTempPassword())}
-                  title="Generate a fresh temporary password"
-                >
-                  <RefreshCw size={13} /> Generate
-                </button>
-                <button
-                  type="button"
-                  className="f-btn sm"
-                  onClick={() => {
-                    if (tempPw.trim() && navigator.clipboard?.writeText) {
-                      navigator.clipboard.writeText(tempPw.trim()).then(() => toast('Password copied', 'info')).catch(() => {});
-                    }
-                  }}
-                  title="Copy password"
-                >
-                  <Copy size={13} />
-                </button>
-              </div>
-            </Field>
-          </div>
-        </Modal>
       )}
     </Drawer>
   );

@@ -4990,11 +4990,8 @@ def slot_candidates(slot_id: str, sort: str = "roll", user=Depends(faculty_auth)
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
     cands = service.candidate_summaries(slot["id"], sort_by=sort)
-    role_up = str(user.get("role") or "").upper()
-    can_see_passwords = role_up in ("SUPER_ADMIN", "EXAM_DEPT") or service.is_slot_owner(slot, user)
-    if not can_see_passwords:
-        for c in cands:
-            c.pop("password_plain", None)
+    for c in cands:
+        c.pop("password_plain", None)
     return {"candidates": cands}
 
 
@@ -5055,15 +5052,11 @@ def remove_candidate(slot_id: str, roll: str, user=Depends(faculty_editor)):
 
 
 def _public_candidate(c: Dict[str, Any], role: str = "FACULTY") -> Dict[str, Any]:
-    excluded = {"password_hash", "active_session_id"}
-    if role == "INVIGILATOR":
-        excluded.add("password_plain")
+    excluded = {"password_hash", "password_plain", "active_session_id"}
     pub = {k: v for k, v in c.items() if k not in excluded}
     ai = pub.get("agent_info")
     if isinstance(ai, dict):
         pub["is_evacuated"] = bool(ai.get("evacuated"))
-    if role != "INVIGILATOR" and not pub.get("password_plain"):
-        pub["password_plain"] = ""
     return pub
 
 
@@ -5473,51 +5466,6 @@ def cand_incident_note(
     return {"success": True, "roll_number": roll.upper(), "note": note_text}
 
 
-@app.post("/api/faculty/slots/{slot_id}/candidates/{roll}/reset-password")
-def cand_reset_password(
-    slot_id: str, roll: str, req: ResetPw, user=Depends(faculty_editor)
-):
-    slot = service.require_slot(slot_id)
-    _assert_slot_access(slot, user, require_owner=True, action_hint="reset_candidate_password")
-    if str(slot.get("status") or "").strip().upper() == "COMPLETED":
-        raise HTTPException(
-            409, "Cannot issue a temporary password after the examination has concluded."
-        )
-    pw = (req.password or "").strip()
-    if not pw:
-        raise HTTPException(400, "Password cannot be empty.")
-    pw_hash = hash_password(pw, validate_strength=False)
-    # Lock before checking status to prevent TOCTOU race with concurrent submission; mutates slot candidate only.
-    with service.lock_for(slot["id"], roll.upper()):
-        cand = service.get_candidate(slot["id"], roll, fresh=True)
-        if not cand:
-            raise HTTPException(404, "Candidate not found.")
-        if str(cand.get("status") or "").strip().upper() == "SUBMITTED":
-            raise HTTPException(
-                409, "Cannot issue a temporary password: candidate has already submitted."
-            )
-        service._update_candidate(
-            slot["id"],
-            cand["roll_number"],
-            {"password_hash": pw_hash, "password_plain": pw, "active_session_id": ""},
-        )
-    hub.send_student(
-        slot["id"],
-        roll.upper(),
-        "session_revoked",
-        message="Temporary exam password issued by faculty.",
-    )
-    service.audit(
-        user["email"],
-        user["role"],
-        "CANDIDATE_PASSWORD_RESET",
-        slot["id"],
-        roll.upper(),
-    )
-    hub.publish_faculty("candidate_changed", slot["id"], roll_number=roll.upper())
-    return {"success": True, "roll_number": roll.upper(), "scope": "SLOT_ONLY"}
-
-
 @app.post("/api/faculty/slots/{slot_id}/lock-all")
 def slot_lock_all(slot_id: str, req: ReasonReq, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
@@ -5687,9 +5635,6 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
         )
     except Exception:
         cand_pub.setdefault("profile_pic_b64", "")
-    role_up_cand = str(user.get("role") or "").upper()
-    if role_up_cand not in ("SUPER_ADMIN", "EXAM_DEPT") and not service.is_slot_owner(slot, user):
-        cand_pub.pop("password_plain", None)
     return {
         "candidate": cand_pub,
         "timing": service.timing(slot, cand),
@@ -7472,7 +7417,7 @@ def student_password(roll: str, req: ResetPw, user=Depends(faculty_editor)):
                 service._update_candidate(
                     c["slot_id"],
                     c["roll_number"],
-                    {"password_hash": h, "password_plain": req.password, "active_session_id": ""},
+                    {"password_hash": h, "active_session_id": ""},
                 )
             hub.send_student(
                 c["slot_id"],

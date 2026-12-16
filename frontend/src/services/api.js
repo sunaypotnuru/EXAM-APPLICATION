@@ -627,8 +627,6 @@ export const facultyApi = {
     f('POST', `/faculty/slots/${enc(id)}/candidates/${enc(roll)}/incident`, { remarks, severity, category }),
   addIncidentNote: (id, roll, reason) =>
     f('POST', `/faculty/slots/${enc(id)}/candidates/${enc(roll)}/incident-note`, { reason }),
-  resetCandidatePassword: (id, roll, password) =>
-    f('POST', `/faculty/slots/${enc(id)}/candidates/${enc(roll)}/reset-password`, { password }),
   lockAll: (id, reason) =>
     f('POST', `/faculty/slots/${enc(id)}/lock-all`, { reason }),
   bulkCandidates: (id, students) =>

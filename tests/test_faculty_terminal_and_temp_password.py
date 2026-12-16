@@ -14,119 +14,184 @@ from pathlib import Path
 from conftest import auth, student_login
 
 
-def test_temp_password_after_launch_is_slot_only_preserving_admin_directory(client, fac):
+def test_slot_temp_password_removed_and_reset_session_works_end_to_end(client, fac):
     """
-    Issuing a temporary password during a LAUNCHED exam must allow login in THAT slot,
-    invalidate the old password for THAT slot only, and NEVER alter student_accounts
-    (the Admin directory password) or other exam slots.
+    Verify:
+    1. Legacy per-slot Temporary Exam Password feature is cleanly removed from schema, backend API, and UI.
+    2. Reset Session clears workstation locks/IP pinning, evicts old agents, and does NOT falsely
+       evict the student's newly launched workstation during the ticket-exchange -> bootstrap-login window.
     """
     from database import repo
-    from security import verify_password
+    from exam_service import agent_key, service
 
-    roll = "2026TMPDIR01"
-    master_pw = "AdminMaster#2026"
-
-    # 1. Create global student directory account via Admin/Faculty directory API
-    r_stu = client.post(
+    roll = "2026RST01"
+    master_pw = "StudentMaster#2026"
+    assert client.post(
         "/api/faculty/students",
         headers=fac,
         json={
             "roll_number": roll,
-            "full_name": "Temp Pw Student",
+            "full_name": "Reset Session Student",
             "password": master_pw,
             "year": "3rd Year",
             "department": "Computer Science & Engineering",
         },
+    ).status_code == 200
+
+    res = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "RST-LAB-01",
+            "exam_title": "Reset Session Lab",
+            "faculty_in_charge": "Prof. Test",
+            "faculty_email": "admin@example.test",
+            "target_year": "3rd Year",
+            "subject_id": "sub-tmp-01",
+            "duration_mins": 30,
+            "entry_password": "entry-rst-1",
+            "viva_password": "viva-rst-1",
+            "viva_end_password": "viva-end-1",
+            "finish_password": "fin-rst-1",
+        },
     )
-    assert r_stu.status_code == 200, r_stu.text
-
-    # 2. Create two slots; enroll student from directory into both
-    def _create_slot(lab_id):
-        res = client.post(
-            "/api/faculty/slots",
-            headers=fac,
-            json={
-                "exam_lab_id": lab_id,
-                "exam_title": f"Exam {lab_id}",
-                "faculty_in_charge": "Prof. Test",
-                "faculty_email": "admin@example.test",
-                "target_year": "3rd Year",
-                "subject_id": "sub-tmp-01",
-                "duration_mins": 30,
-                "entry_password": "entry-tmp-1",
-                "viva_password": "viva-tmp-1",
-                "finish_password": "fin-tmp-1",
-            },
-        )
-        assert res.status_code == 200, res.text
-        return res.json()["slot"]["id"]
-
-    slot1 = _create_slot("TMP-LAB-01")
-    slot2 = _create_slot("TMP-LAB-02")
+    assert res.status_code == 200, res.text
+    slot_id = res.json()["slot"]["id"]
     assert client.post(
-        f"/api/faculty/slots/{slot1}/candidates/enroll",
+        f"/api/faculty/slots/{slot_id}/candidates/enroll",
         headers=fac,
         json={"roll_numbers": [roll]},
     ).status_code == 200
-    assert client.post(
-        f"/api/faculty/slots/{slot2}/candidates/enroll",
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+
+    # Legacy per-slot temp password endpoint must be gone
+    r_gone = client.post(
+        f"/api/faculty/slots/{slot_id}/candidates/{roll}/reset-password",
         headers=fac,
-        json={"roll_numbers": [roll]},
+        json={"password": "TMP-REMOVED"},
+    )
+    assert r_gone.status_code in (404, 405), r_gone.text
+
+    # Candidate row/API must not carry per-slot password_plain
+    cand_row = repo.select("candidates", {"slot_id": slot_id, "roll_number": roll}, limit=1)[0]
+    assert "password_plain" not in cand_row
+    r_list = client.get(f"/api/faculty/slots/{slot_id}/candidates", headers=fac)
+    assert r_list.status_code == 200
+    assert "password_plain" not in r_list.json()["candidates"][0]
+
+    # Log in via v2 Student Portal -> Launch Exam from Workstation 1 (10.0.11.50)
+    ua_portal = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0"
+    ua_native = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 ExamProctor/2.0"
+    r_plogin = client.post(
+        "/api/student/portal-login",
+        headers={"User-Agent": ua_portal, "X-Forwarded-For": "10.0.11.50"},
+        json={"identifier": roll, "password": master_pw},
+    )
+    assert r_plogin.status_code == 200, r_plogin.text
+    ptok = {"Authorization": f"Bearer {r_plogin.json()['token']}"}
+
+    r_launch1 = client.post(
+        "/api/student/portal/launch-exam",
+        headers={**ptok, "User-Agent": ua_native, "X-Forwarded-For": "10.0.11.50"},
+        json={"slot_id": slot_id, "entry_password": "entry-rst-1"},
+    )
+    assert r_launch1.status_code == 200, r_launch1.text
+    creds1 = service.exchange_launch_ticket(r_launch1.json()["ticket"], ip="10.0.11.50")
+    epoch1 = creds1["session_epoch"]
+    r_boot1 = client.post(
+        "/api/student/bootstrap-login",
+        headers={"User-Agent": ua_native, "X-Forwarded-For": "10.0.11.50"},
+        json={"bootstrap_token": creds1["kiosk_bootstrap_token"], "fingerprint": "fp-ws-1"},
+    )
+    assert r_boot1.status_code == 200, r_boot1.text
+    shdr1 = {**auth(r_boot1), "User-Agent": ua_native, "X-Forwarded-For": "10.0.11.50"}
+    ak = agent_key(slot_id, roll)
+    assert client.post(
+        "/api/agent/heartbeat",
+        headers={"X-Forwarded-For": "10.0.11.50"},
+        json={"slot_id": slot_id, "roll_number": roll, "agent_key": ak, "info": {"session_epoch": epoch1}, "events": []},
+    ).status_code == 200
+    assert client.post("/api/student/start", headers=shdr1).status_code == 200
+
+    # Save a draft file that must survive reset-session
+    assert client.put(
+        "/api/student/files",
+        headers=shdr1,
+        json={"files": [{"file_path": "main.py", "file_content": "print('kept')\n"}]},
     ).status_code == 200
 
-    # Launch both slots
-    assert client.post(f"/api/faculty/slots/{slot1}/launch", headers=fac).status_code == 200
-    assert client.post(f"/api/faculty/slots/{slot2}/launch", headers=fac).status_code == 200
-
-    # 3. Student forgets directory password at exam hall -> faculty issues slot1 temp password AFTER LAUNCH
-    temp_pw = "TMP-HALL-9482"
-    r_reset = client.post(
-        f"/api/faculty/slots/{slot1}/candidates/{roll}/reset-password",
-        headers=fac,
-        json={"password": temp_pw},
+    # Different workstation is blocked while session is pinned
+    r_diff_ip_blocked = client.post(
+        "/api/student/portal/launch-exam",
+        headers={**ptok, "User-Agent": ua_native, "X-Forwarded-For": "10.0.11.66"},
+        json={"slot_id": slot_id, "entry_password": "entry-rst-1"},
     )
-    assert r_reset.status_code == 200, r_reset.text
-    assert r_reset.json().get("scope") == "SLOT_ONLY"
-
-    # Old master password must fail for slot1, temp password must succeed for slot1
-    r_fail = student_login(client, "TMP-LAB-01", roll, password=master_pw, entry="entry-tmp-1")
-    assert r_fail.status_code == 401
-    r_ok1 = student_login(client, "TMP-LAB-01", roll, password=temp_pw, entry="entry-tmp-1")
-    assert r_ok1.status_code == 200, r_ok1.text
-
-    # 4. Admin academic_students master password must remain 100% untouched
-    acct_rows = repo.select("academic_students", {"roll_number": roll}, limit=1)
-    assert len(acct_rows) == 1
-    assert verify_password(master_pw, acct_rows[0]["password_hash"]) is True
-    assert acct_rows[0].get("password_plain", master_pw) == master_pw
-
-    # And slot2 (same student) must still log in with the untouched Admin master password
-    r_ok2 = student_login(client, "TMP-LAB-02", roll, password=master_pw, entry="entry-tmp-1")
-    assert r_ok2.status_code == 200, r_ok2.text
-
-    # 5. Once candidate submits in slot1, temporary password reset returns 409 Conflict
-    stu_hdr = auth(r_ok1)
-    assert client.post("/api/student/start", headers=stu_hdr).status_code == 200
-    assert client.post(
-        "/api/student/submit",
-        headers=stu_hdr,
-        json={"password": "fin-tmp-1"},
-    ).status_code == 200
-    r_after_sub = client.post(
-        f"/api/faculty/slots/{slot1}/candidates/{roll}/reset-password",
-        headers=fac,
-        json={"password": "TMP-TOO-LATE"},
+    assert r_diff_ip_blocked.status_code == 200
+    creds_blk = service.exchange_launch_ticket(r_diff_ip_blocked.json()["ticket"], ip="10.0.11.66")
+    r_boot_blk = client.post(
+        "/api/student/bootstrap-login",
+        headers={"User-Agent": ua_native, "X-Forwarded-For": "10.0.11.66"},
+        json={"bootstrap_token": creds_blk["kiosk_bootstrap_token"], "fingerprint": "fp-ws-2"},
     )
-    assert r_after_sub.status_code == 409
+    assert r_boot_blk.status_code == 403
 
-    # 6. Once slot is COMPLETED, temporary password reset also returns 409 Conflict
-    assert client.post(f"/api/faculty/slots/{slot2}/complete", headers=fac).status_code == 200
-    r_after_comp = client.post(
-        f"/api/faculty/slots/{slot2}/candidates/{roll}/reset-password",
-        headers=fac,
-        json={"password": "TMP-AFTER-CLOSE"},
+    # Invigilator/Faculty resets session
+    r_rst = client.post(f"/api/faculty/slots/{slot_id}/candidates/{roll}/reset-session", headers=fac)
+    assert r_rst.status_code == 200, r_rst.text
+    # Old student token is revoked
+    assert client.get("/api/student/state", headers=shdr1).status_code == 401
+
+    # Old workstation heartbeat receives exit/EVICTED
+    hb_old1 = client.post(
+        "/api/agent/heartbeat",
+        headers={"X-Forwarded-For": "10.0.11.50"},
+        json={"slot_id": slot_id, "roll_number": roll, "agent_key": ak, "info": {"session_epoch": epoch1}, "events": []},
     )
-    assert r_after_comp.status_code == 409
+    assert hb_old1.status_code == 200 and hb_old1.json().get("command") == "exit"
+
+    # Student re-launches from Workstation 2 (10.0.11.66)
+    r_launch2 = client.post(
+        "/api/student/portal/launch-exam",
+        headers={**ptok, "User-Agent": ua_native, "X-Forwarded-For": "10.0.11.66"},
+        json={"slot_id": slot_id, "entry_password": "entry-rst-1"},
+    )
+    assert r_launch2.status_code == 200, r_launch2.text
+    creds2 = service.exchange_launch_ticket(r_launch2.json()["ticket"], ip="10.0.11.66")
+    epoch2 = creds2["session_epoch"]
+    assert epoch2 > epoch1
+
+    # CRITICAL RACE CHECK: Workstation 2 agent sends heartbeat BEFORE bootstrap-login completes;
+    # server must accept it and NOT falsely kick the brand-new session!
+    hb_new_early = client.post(
+        "/api/agent/heartbeat",
+        headers={"X-Forwarded-For": "10.0.11.66"},
+        json={"slot_id": slot_id, "roll_number": roll, "agent_key": ak, "info": {"session_epoch": epoch2}, "events": []},
+    )
+    assert hb_new_early.status_code == 200, hb_new_early.text
+    assert hb_new_early.json().get("command") != "exit"
+    assert hb_new_early.json().get("status") != "EVICTED"
+
+    # Meanwhile Workstation 1's stale agent (epoch1 < epoch2) is STILL evicted
+    hb_old_late = client.post(
+        "/api/agent/heartbeat",
+        headers={"X-Forwarded-For": "10.0.11.50"},
+        json={"slot_id": slot_id, "roll_number": roll, "agent_key": ak, "info": {"session_epoch": epoch1}, "events": []},
+    )
+    assert hb_old_late.json().get("command") == "exit"
+
+    # Workstation 2 completes bootstrap-login -> keeps ACTIVE status and saved drafts intact
+    r_boot2 = client.post(
+        "/api/student/bootstrap-login",
+        headers={"User-Agent": ua_native, "X-Forwarded-For": "10.0.11.66"},
+        json={"bootstrap_token": creds2["kiosk_bootstrap_token"], "fingerprint": "fp-ws-2"},
+    )
+    assert r_boot2.status_code == 200, r_boot2.text
+    st2 = r_boot2.json()["state"]
+    assert st2["status"] == "ACTIVE"
+    shdr2 = {**auth(r_boot2), "User-Agent": ua_native, "X-Forwarded-For": "10.0.11.66"}
+    r_files2 = client.get("/api/student/files", headers=shdr2)
+    assert r_files2.status_code == 200, r_files2.text
+    assert any(d["file_path"] == "main.py" and "kept" in d["file_content"] for d in r_files2.json()["files"])
 
 
 def test_faculty_interactive_terminal_websocket_paper_and_candidate(client, fac):
@@ -304,11 +369,11 @@ def test_grading_output_modes_and_ui_script_cleanup_wiring():
     drawer_jsx = (root / "frontend" / "src" / "components" / "Faculty" / "CandidateDrawer.jsx").read_text(encoding="utf-8")
     cands_jsx = (root / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "CandidatesTab.jsx").read_text(encoding="utf-8")
 
-    # Interactive terminal + slot-only temp password UI wiring
+    # Interactive terminal UI wiring & clean removal of slot-only temp password UI
     assert "/ws/faculty/run" in papers_jsx and "FACULTY SANDBOX TERMINAL" in papers_jsx
     assert "/ws/faculty/run" in drawer_jsx and "VIVA / LIVE TERMINAL" in drawer_jsx
-    assert "resetCandidatePassword" in drawer_jsx and "Temp Password" in drawer_jsx
-    assert "Generate" in cands_jsx and "resetCandidatePassword" in cands_jsx
+    assert "resetCandidatePassword" not in drawer_jsx and "Temp Password" not in drawer_jsx
+    assert "resetCandidatePassword" not in cands_jsx and "Reset session" in drawer_jsx
 
     # v2 native installer architecture uses installed binaries & ephemeral QtWebEngine profiles (no zip/script self-deletion needed)
     web_shell_py = (root / "client_agent" / "web_shell.py").read_text(encoding="utf-8")

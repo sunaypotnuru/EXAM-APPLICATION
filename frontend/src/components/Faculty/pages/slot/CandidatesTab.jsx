@@ -1,24 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import {
   UserPlus, Users, Shuffle, Trash2, Search, FileSpreadsheet,
-  Upload, Key, Send, TimerReset, Printer, KeyRound, Eye, EyeOff, RefreshCw, Copy,
+  Upload, Send, TimerReset, RotateCcw,
 } from 'lucide-react';
 import { CandidateStatus, SetBadge, Empty, Modal, Field, FacultyConfirmModal } from '../../common';
 import { executeWithConfirm } from '../../confirmHelper';
 import { useAsync, useToast, useThrottled, getStoredAcademicYears, getStoredDepartments } from '../../facultyUtils';
 import { facultyApi } from '../../../../services/api';
 import { useLiveEvent } from '../../../../hooks/useFacultySocket';
-
-const genTempPassword = () => {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const buf = new Uint8Array(6);
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(buf);
-  } else {
-    for (let i = 0; i < buf.length; i += 1) buf[i] = Math.floor(Math.random() * 256);
-  }
-  return `TMP-${Array.from(buf, (b) => chars[b % chars.length]).join('')}`;
-};
 
 export default function CandidatesTab({ slot, editor, owner, user }) {
   const toast = useToast();
@@ -39,8 +28,6 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
   const [dirStudents, setDirStudents] = useState(null);
   const [bulkCsv, setBulkCsv] = useState('');
   const [activeCandidate, setActiveCandidate] = useState(null);
-  const [newPw, setNewPw] = useState('');
-  const [showNewPw, setShowNewPw] = useState(true);
   const [extendMins, setExtendMins] = useState('15');
   const [confirmModal, setConfirmModal] = useState(null);
 
@@ -221,130 +208,23 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
     );
   };
 
-  const exportPasswords = (format = 'csv') => {
-    const list = data?.candidates || [];
-    if (!list.length) {
-      toast('No candidates enrolled to export.', 'info');
-      return;
-    }
-    if (format === 'csv') {
-      const esc = (v) => {
-        let s = String(v ?? '');
-        if (/^\s*[=+\-@\t\r]/.test(s)) s = "'" + s;
-        return `"${s.replace(/"/g, '""')}"`;
-      };
-      const headers = ['Roll Number', 'Full Name', 'Password', 'Assigned Set', 'Subject', 'Date/Time'];
-      const rows = [headers.join(',')];
-      list.forEach((c) => {
-        rows.push([
-          esc(c.roll_number),
-          esc(c.full_name),
-          esc(c.password_plain || c.password || '******'),
-          esc(c.assigned_set),
-          esc(slot.subject_name || slot.exam_title),
-          esc(slot.scheduled_start || slot.launched_at || slot.created_at || ''),
-        ].join(','));
-      });
-      const blob = new Blob([rows.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `passwords_${slot.exam_lab_id || slot.id}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 15000);
-      toast('Candidate passwords exported successfully.', 'success');
-    } else if (format === 'print') {
-      const escapeHtml = (v) => String(v ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-      const html = `
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <meta charset="utf-8" />
-            <title>Candidate Slips - ${escapeHtml(slot.exam_lab_id || slot.id)}</title>
-            <style>
-              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 20px; color: #0f172a; }
-              .header { text-align: center; margin-bottom: 24px; border-bottom: 2px solid #0284c7; padding-bottom: 12px; }
-              .header h2 { margin: 0 0 6px 0; }
-              .header p { margin: 0; color: #475569; font-size: 14px; }
-              .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
-              .slip { border: 1.5px dashed #94a3b8; padding: 14px 18px; border-radius: 6px; page-break-inside: avoid; background: #fafafa; }
-              .slip-head { display: flex; justify-content: space-between; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 8px; font-weight: 700; font-size: 13px; }
-              .field { font-size: 13px; margin: 5px 0; display: flex; }
-              .field b { width: 110px; color: #334155; }
-              .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 14px; font-weight: 700; color: #0284c7; }
-              @media print {
-                button { display: none; }
-                body { margin: 10px; }
-                .slip { background: #fff; border-color: #64748b; }
-              }
-            </style>
-          </head>
-          <body>
-            <button onclick="window.print()" style="margin-bottom:16px;padding:8px 18px;font-size:14px;font-weight:600;background:#0284c7;color:#fff;border:none;border-radius:4px;cursor:pointer;">
-              🖨️ Print Slips
-            </button>
-            <div class="header">
-              <h2>${escapeHtml(slot.exam_lab_id || 'EXAM')} — ${escapeHtml(slot.subject_name || slot.exam_title || 'Examination')}</h2>
-              <p>Candidate Entry Slips · Keep Confidential</p>
-            </div>
-            <div class="grid">
-              ${list.map((c) => `
-                <div class="slip">
-                  <div class="slip-head">
-                    <span>${escapeHtml(slot.exam_lab_id || '')}</span>
-                    <span>Set: ${escapeHtml((c.assigned_set || 'SET_A').replace('_', ' '))}</span>
-                  </div>
-                  <div class="field"><b>Roll Number:</b> <span class="mono">${escapeHtml(c.roll_number)}</span></div>
-                  <div class="field"><b>Full Name:</b> <span>${escapeHtml(c.full_name || 'N/A')}</span></div>
-                  <div class="field"><b>Password:</b> <span class="mono">${escapeHtml(c.password_plain || c.password || '******')}</span></div>
-                </div>
-              `).join('')}
-            </div>
-          </body>
-        </html>
-      `;
-      const printWindow = window.open('', '_blank');
-      if (printWindow) {
-        printWindow.document.write(html);
-        printWindow.document.close();
-      } else {
-        // Native WebEngine / popup-restricted fallback via hidden iframe
-        const frame = document.createElement('iframe');
-        frame.style.position = 'fixed';
-        frame.style.right = '0';
-        frame.style.bottom = '0';
-        frame.style.width = '0';
-        frame.style.height = '0';
-        frame.style.border = '0';
-        document.body.appendChild(frame);
-        const fDoc = frame.contentDocument || frame.contentWindow?.document;
-        if (!fDoc) {
-          document.body.removeChild(frame);
-          toast('Unable to open print preview — please allow popups or export CSV.', 'warn');
-          return;
-        }
-        fDoc.open();
-        fDoc.write(html);
-        fDoc.close();
-        setTimeout(() => {
-          try {
-            frame.contentWindow?.focus();
-            frame.contentWindow?.print();
-          } finally {
-            setTimeout(() => {
-              try { document.body.removeChild(frame); } catch {}
-            }, 2000);
-          }
-        }, 120);
-      }
-    }
+  const resetCandidateSession = (c) => {
+    executeWithConfirm({
+      title: `Reset session for ${c.roll_number}?`,
+      message: (
+        <div>
+          <p style={{ margin: '0 0 8px' }}>
+            Use when <strong>{c.roll_number}</strong> ({c.full_name || 'Student'}) must move to another workstation or recover from a crash.
+          </p>
+          <p style={{ margin: 0, fontSize: '.82rem', color: '#64748b' }}>
+            Their current browser/agent session is signed out and IP lock is cleared, while all code, answers, and timer are kept.
+          </p>
+        </div>
+      ),
+      confirmText: 'Reset Session',
+      setConfirmModal,
+      onConfirm: () => act(() => facultyApi.cand(slot.id, c.roll_number, 'reset-session', {}), `Session reset for ${c.roll_number}`),
+    });
   };
 
   const exportAttendanceCsv = () => {
@@ -409,16 +289,6 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
               </button>
               <button className="f-btn sm" onClick={() => act(() => facultyApi.shuffle(slot.id, 'random'), (r) => `Shuffled — ${r.changed} candidate(s) moved`)}>
                 <Shuffle size={14} /> Shuffle sets
-              </button>
-            </>
-          )}
-          {user?.role !== 'INVIGILATOR' && (
-            <>
-              <button className="f-btn sm" onClick={() => exportPasswords('csv')} title="Download candidate login passwords as CSV">
-                <Key size={14} /> Passwords CSV
-              </button>
-              <button className="f-btn sm" onClick={() => exportPasswords('print')} title="Open printable password slips in new window">
-                <Printer size={14} /> Print Slips
               </button>
             </>
           )}
@@ -555,13 +425,13 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
                   <td>{c.total_draft_files}</td>
                   <td style={{ textAlign: 'right' }}>
                     <div style={{ display: 'inline-flex', gap: '4px', justifyContent: 'flex-end' }}>
-                      {isOwner && !locked && c.status !== 'SUBMITTED' && (
+                      {slot.status === 'LAUNCHED' && !locked && (c.status === 'ACTIVE' || c.status === 'REGISTERED') && (
                         <button
                           className="f-icon-btn"
-                          title="Issue Temporary Exam Password (this slot only; Admin directory password unchanged)"
-                          onClick={() => { setActiveCandidate(c); setNewPw(genTempPassword()); setDialog('reset-pw'); }}
+                          title="Reset Session (allows re-login on another workstation without losing code or timer)"
+                          onClick={() => resetCandidateSession(c)}
                         >
-                          <KeyRound size={14} />
+                          <RotateCcw size={14} />
                         </button>
                       )}
                       {c.status === 'ACTIVE' && !locked && (
@@ -783,85 +653,6 @@ export default function CandidatesTab({ slot, editor, owner, user }) {
           </Modal>
         );
       })()}
-
-      {dialog === 'reset-pw' && activeCandidate && (
-        <Modal
-          title={`Temporary Exam Password for ${activeCandidate.roll_number}`}
-          subtitle={`Sets a temporary login password for ${activeCandidate.full_name || activeCandidate.roll_number} in this exam slot only (even after exam launch). The student's permanent password in the Admin directory is NOT changed.`}
-          onClose={() => { setDialog(null); setActiveCandidate(null); }}
-          width={480}
-          footer={
-            <>
-              <button type="button" className="f-btn" onClick={() => { setDialog(null); setActiveCandidate(null); }}>Cancel</button>
-              <button
-                type="button"
-                className="f-btn f-btn-primary"
-                disabled={!newPw.trim()}
-                onClick={() => act(() => facultyApi.resetCandidatePassword(slot.id, activeCandidate.roll_number, newPw.trim()), 'Temporary slot password issued')}
-              >
-                <KeyRound size={14} /> Apply Temp Password
-              </button>
-            </>
-          }
-        >
-          <Field label="Temporary Password (this slot only) *">
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <div className="f-input-icon" style={{ flex: 1 }}>
-                <KeyRound size={15} />
-                <input
-                  type={showNewPw ? 'text' : 'password'}
-                  name="uai_cand_pw_reset"
-                  className="mono"
-                  style={{ paddingRight: 42 }}
-                  autoFocus
-                  autoComplete="new-password"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  aria-autocomplete="none"
-                  spellCheck={false}
-                  value={newPw}
-                  onChange={(e) => setNewPw(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && newPw.trim()) {
-                      act(() => facultyApi.resetCandidatePassword(slot.id, activeCandidate.roll_number, newPw.trim()), 'Temporary slot password issued');
-                    }
-                  }}
-                  placeholder="e.g. TMP-8K2P9Q"
-                />
-                <button
-                  type="button"
-                  className="f-pw-toggle"
-                  onClick={() => setShowNewPw((v) => !v)}
-                  title={showNewPw ? 'Hide password' : 'Show password'}
-                  aria-label={showNewPw ? 'Hide password' : 'Show password'}
-                >
-                  {showNewPw ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
-              </div>
-              <button
-                type="button"
-                className="f-btn sm"
-                onClick={() => setNewPw(genTempPassword())}
-                title="Generate a fresh temporary password"
-              >
-                <RefreshCw size={13} /> Generate
-              </button>
-              <button
-                type="button"
-                className="f-btn sm"
-                onClick={() => {
-                  if (newPw.trim() && navigator.clipboard?.writeText) {
-                    navigator.clipboard.writeText(newPw.trim()).then(() => toast('Password copied', 'info')).catch(() => {});
-                  }
-                }}
-                title="Copy password"
-              >
-                <Copy size={13} />
-              </button>
-            </div>
-          </Field>
-        </Modal>
-      )}
 
       {dialog === 'extend-time' && activeCandidate && (
         <Modal

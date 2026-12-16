@@ -3334,19 +3334,16 @@ class ExamService:
     # ------------------------------------------------------------------ candidates
     @staticmethod
     def _new_candidate_row(
-        slot_id, roll, name, pw_hash, set_code, password_plain: str = ""
+        slot_id, roll, name, pw_hash, set_code
     ) -> Dict[str, Any]:
         roll = validate_roll(roll)
         now = utcnow()
-        if not password_plain and len(roll) >= 5:
-            password_plain = f"exam{roll[-5:]}"
         return {
             "id": _id("c"),
             "slot_id": slot_id,
             "roll_number": roll,
             "full_name": name,
             "password_hash": pw_hash,
-            "password_plain": password_plain,
             "assigned_set": set_code,
             "status": "REGISTERED",
             "is_locked": False,
@@ -3690,7 +3687,6 @@ class ExamService:
                 if password
                 else directory[0]["password_hash"]
             )
-            pw_plain = password or directory[0].get("password_plain") or (f"exam{roll[-5:]}" if len(roll) >= 5 else "")
         else:
             if not password:
                 raise ServiceError(
@@ -3698,7 +3694,6 @@ class ExamService:
                 )
             # Allow weak passwords for exam convenience (faculty should use strong ones)
             pw_hash = hash_password(password, validate_strength=False)
-            pw_plain = password
         set_code = str(
             data.get("assigned_set") or ""
         ).upper() or self._least_loaded_set(slot)
@@ -3710,13 +3705,12 @@ class ExamService:
                 upd = {"full_name": name or existing["full_name"], "assigned_set": set_code}
                 if password:
                     upd["password_hash"] = pw_hash
-                    upd["password_plain"] = pw_plain
                 cand = self._update_candidate(slot["id"], roll, upd)
             else:
                 cand = repo.insert(
                     "candidates",
                     self._new_candidate_row(
-                        slot["id"], roll, name or roll, pw_hash, set_code, password_plain=pw_plain
+                        slot["id"], roll, name or roll, pw_hash, set_code
                     ),
                 )[0]
             with self._cache_lock:
@@ -3799,7 +3793,6 @@ class ExamService:
             if validated_roll in existing:
                 continue
             code = codes[(offset + len(new_rows)) % len(codes)]
-            stu_pw = stu.get("password_plain") or (f"exam{validated_roll[-5:]}" if len(validated_roll) >= 5 else "")
             new_rows.append(
                 self._new_candidate_row(
                     slot["id"],
@@ -3807,7 +3800,6 @@ class ExamService:
                     stu["full_name"],
                     stu["password_hash"],
                     code,
-                    password_plain=stu_pw,
                 )
             )
         for i in range(0, len(new_rows), 200):
@@ -5543,7 +5535,7 @@ th{{background:#f1f5f9;}}
                 self._update_candidate(
                     c["slot_id"],
                     c["roll_number"],
-                    {"password_hash": new_hash, "password_plain": new_pw},
+                    {"password_hash": new_hash},
                 )
             updated_enrollments += 1
 
@@ -5664,6 +5656,7 @@ th{{background:#f1f5f9;}}
         with self.lock_for(slot["id"], cand["roll_number"]):
             fresh_c = self.get_candidate(slot["id"], cand["roll_number"], fresh=True) or cand
             ai = dict(fresh_c.get("agent_info") or {})
+            ai.pop("session_reset", None)
             new_epoch = int(ai.get("session_epoch") or 0) + 1
             ai["session_epoch"] = new_epoch
             self._update_candidate(slot["id"], cand["roll_number"], {"agent_info": ai})
@@ -7691,7 +7684,7 @@ th{{background:#f1f5f9;}}
             from main_state import presence
 
             presence.set_evacuated(slot["id"], cand["roll_number"], False)
-            presence.agent_gone(slot["id"], cand["roll_number"])
+            presence.clear_candidate(slot["id"], cand["roll_number"])
             try:
                 import polyglot_sandbox
 

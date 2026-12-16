@@ -507,7 +507,7 @@ def test_rbac_complete_separation(client):
         headers=co_hdr,
     ).status_code == 403
 
-    # Owner adds candidate to owned_slot_id, resets password, verifies active_session_id cleared
+    # Owner adds candidate to owned_slot_id; reset-password route is removed; reset-session clears active_session_id
     assert client.post(
         f"/api/faculty/slots/{owned_slot_id}/candidates",
         json={"roll_number": cand_roll, "full_name": "Shared Roll", "password": "pw1"},
@@ -516,24 +516,19 @@ def test_rbac_complete_separation(client):
     assert client.post(
         f"/api/faculty/slots/{owned_slot_id}/candidates/{cand_roll}/reset-password",
         json={"password": "pw2"},
-        headers=co_hdr,
-    ).status_code == 403
-    assert client.post(
-        f"/api/faculty/slots/{owned_slot_id}/candidates/{cand_roll}/reset-password",
-        json={"password": "pw2"},
         headers=fac_hdr,
+    ).status_code in (404, 405)
+    assert client.post(
+        f"/api/faculty/slots/{owned_slot_id}/candidates/{cand_roll}/reset-session",
+        json={},
+        headers=co_hdr,
     ).status_code == 200
     from database import repo as _rbac_repo
-    other_slot_cand = [
-        c for c in _rbac_repo.select("candidates", {"roll_number": cand_roll})
-        if c.get("slot_id") == slot_id
-    ][0]
     owned_slot_cand = [
         c for c in _rbac_repo.select("candidates", {"roll_number": cand_roll})
         if c.get("slot_id") == owned_slot_id
     ][0]
-    assert owned_slot_cand.get("password_plain") == "pw2"
     assert owned_slot_cand.get("active_session_id") == ""
-    assert other_slot_cand.get("password_plain") != "pw2"
+    assert "password_plain" not in owned_slot_cand
 
     print("ALL RBAC AND PROCTORING TOOL TESTS PASSED!")

@@ -157,7 +157,6 @@ CREATE TABLE IF NOT EXISTS public.candidates (
     roll_number         TEXT NOT NULL,
     full_name           TEXT NOT NULL,
     password_hash       TEXT NOT NULL,
-    password_plain      TEXT NOT NULL DEFAULT '',
     assigned_set        TEXT NOT NULL DEFAULT 'SET_A',
     status              TEXT NOT NULL DEFAULT 'REGISTERED' CHECK (status IN ('REGISTERED', 'ACTIVE', 'SUBMITTED')),
     is_locked           BOOLEAN NOT NULL DEFAULT FALSE,
@@ -361,7 +360,6 @@ ALTER TABLE public.academic_students ADD COLUMN IF NOT EXISTS last_login_at TIME
 ALTER TABLE public.academic_students ADD COLUMN IF NOT EXISTS password_changed_at TIMESTAMPTZ;
 ALTER TABLE public.academic_students ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE public.academic_students DROP CONSTRAINT IF EXISTS academic_students_year_check;
-ALTER TABLE public.candidates ADD COLUMN IF NOT EXISTS password_plain TEXT NOT NULL DEFAULT '';
 
 -- 3. Exam Slots
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
@@ -475,8 +473,11 @@ LEFT JOIN (
     FROM public.security_telemetry WHERE severity != 'INFO' OR points > 0 GROUP BY slot_id
 ) t ON t.slot_id = s.id;
 
+DROP VIEW IF EXISTS public.v_candidate_summary;
+ALTER TABLE public.candidates DROP COLUMN IF EXISTS password_plain;
+
 CREATE OR REPLACE VIEW public.v_candidate_summary WITH (security_invoker = true) AS
-SELECT c.id, c.slot_id, c.roll_number, c.full_name, c.password_plain, c.assigned_set, c.status,
+SELECT c.id, c.slot_id, c.roll_number, c.full_name, c.assigned_set, c.status,
        c.is_locked, c.lock_reason, c.is_paused, c.pause_started_at, c.paused_total_secs,
        c.extra_mins, c.start_time, c.end_time, c.login_count, c.last_ip, c.mac_address, c.last_user_agent,
        c.last_seen_at, c.agent_last_seen_at, c.agent_info, c.violation_points,
