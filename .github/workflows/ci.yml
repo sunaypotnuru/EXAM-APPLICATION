@@ -216,6 +216,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          try {
+            $exPaths = @($env:TEMP, $env:GITHUB_WORKSPACE, "$env:LOCALAPPDATA\Temp", "C:\hostedtoolcache", "C:\tools", "C:\Program Files\nodejs") | Where-Object { $_ -and (Test-Path $_) }
+            if ($exPaths.Count -gt 0) { Add-MpPreference -ExclusionPath $exPaths -ErrorAction SilentlyContinue }
+            Add-MpPreference -ExclusionProcess @("javac.exe", "java.exe", "node.exe", "php.exe", "gcc.exe", "g++.exe", "rustc.exe", "go.exe", "python.exe", "ruby.exe", "Rscript.exe") -ErrorAction SilentlyContinue
+            Write-Host "Configured Windows Defender exclusions for CI toolchains"
+          } catch { Write-Host "Defender exclusion skipped: $($_.Exception.Message)" }
           if (Get-Command go -ErrorAction SilentlyContinue) {
             $cacheDir = Join-Path $env:TEMP "uai_go_cache"
             New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
@@ -264,6 +270,20 @@ jobs:
             & rustc -C opt-level=0 -C debuginfo=0 --edition 2021 -o $tmpRsExe $tmpRs 2>$null
             Remove-Item -Force -ErrorAction SilentlyContinue $tmpRs, $tmpRsExe
             Write-Host "Warmed rustc toolchain"
+          }
+          if ((Get-Command javac -ErrorAction SilentlyContinue) -and (Get-Command java -ErrorAction SilentlyContinue)) {
+            $tmpJavaDir = Join-Path $env:TEMP "uai_java_warm"
+            New-Item -ItemType Directory -Force -Path $tmpJavaDir | Out-Null
+            $tmpJava = Join-Path $tmpJavaDir "Warm.java"
+            "public class Warm { public static void main(String[] a) { System.out.println(42); } }" | Set-Content -Path $tmpJava -Encoding utf8
+            & javac -J-Xmx192m -d $tmpJavaDir $tmpJava 2>$null
+            & java -Djava.awt.headless=true -Xmx192m -cp $tmpJavaDir Warm 2>$null | Out-Null
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmpJavaDir
+            Write-Host "Warmed JDK javac/java toolchain"
+          }
+          if (Get-Command php -ErrorAction SilentlyContinue) {
+            & php -r "echo 42;" 2>$null | Out-Null
+            Write-Host "Warmed PHP CLI runtime"
           }
 
       - name: Run comprehensive pytest suite (Windows)
@@ -436,7 +456,7 @@ jobs:
     name: Build Native Installer (${{ matrix.os }} · ${{ matrix.build_target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    needs: [detect-changes, frontend-build-test]
+    needs: [detect-changes, frontend-build-test, backend-matrix-test]
     if: needs.detect-changes.outputs.run_agent_builds == 'true'
     strategy:
       fail-fast: false
@@ -446,7 +466,7 @@ jobs:
             artifact: windows-installers
             out_glob: build/windows/out/*
             build_target: all
-          - os: macos-15
+          - os: macos-latest
             artifact: macos-arm64-installers
             out_glob: build/macos/out/*
             build_target: all
