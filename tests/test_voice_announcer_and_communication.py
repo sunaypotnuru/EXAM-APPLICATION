@@ -678,6 +678,30 @@ def test_faculty_portal_bugfixes_and_alignment(client, fac):
         json={"roll_number": "2026FAC01", "full_name": "Audit Student", "password": "pw123456"},
     )
     assert r_cand.status_code == 200, r_cand.text
+    for scode in ("SET_A", "SET_B"):
+        assert (
+            client.put(
+                f"/api/faculty/slots/{slot_id}/papers/{scode}",
+                headers=fac,
+                json={
+                    "title": f"MCQ Paper {scode}",
+                    "description": "",
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "question": "Freeze test question?",
+                            "options": [
+                                {"id": "A", "text": "Yes"},
+                                {"id": "B", "text": "No"},
+                            ],
+                            "correct_option": "A",
+                            "points": 2.0,
+                        }
+                    ],
+                },
+            ).status_code
+            == 200
+        )
     assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
 
     # Live invigilator warning while LAUNCHED must log INVIGILATOR_WARNING (not CLIENT_SPOOFED_EVENT)

@@ -43,6 +43,32 @@ def test_mcq_faculty_cand_files_returns_paper(client, fac):
     assert r.status_code == 200, r.text
     slot_id = r.json()["slot"]["id"]
 
+    assert (
+        client.put(
+            f"/api/faculty/slots/{slot_id}/papers/SET_A",
+            headers=fac,
+            json={
+                "title": "MCQ Review Paper",
+                "description": "",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "question": "Sample review MCQ?",
+                        "options": [
+                            {"id": "A", "text": "Opt A"},
+                            {"id": "B", "text": "Opt B"},
+                            {"id": "C", "text": "Opt C"},
+                            {"id": "D", "text": "Opt D"},
+                        ],
+                        "correct_option": "B",
+                        "points": 2.0,
+                    }
+                ],
+            },
+        ).status_code
+        == 200
+    )
+
     add_r = client.post(
         f"/api/faculty/slots/{slot_id}/candidates",
         headers=fac,

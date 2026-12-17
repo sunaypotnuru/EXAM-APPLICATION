@@ -338,8 +338,30 @@ def test_mcq_student_paper_fallback_to_master(service, mcq_slot):
     }
     repo.insert("candidates", cand_row)
 
-    # Empty out SET_C questions intentionally
+    # Empty out SET_C questions intentionally and populate SET_A master question
     repo.update("question_sets", {"questions": []}, {"id": f"{mcq_slot['id']}:SET_C"})
+    service.update_question_set(
+        mcq_slot["id"],
+        "SET_A",
+        {
+            "title": "Master Fallback Set A",
+            "questions": [
+                {
+                    "id": "q_fb",
+                    "question": "Fallback test question?",
+                    "options": [
+                        {"id": "A", "text": "Yes"},
+                        {"id": "B", "text": "No"},
+                        {"id": "C", "text": "Maybe"},
+                        {"id": "D", "text": "None"},
+                    ],
+                    "correct_option": "A",
+                    "points": 2.0,
+                }
+            ],
+        },
+        {"email": "prof.test@uai.edu", "full_name": "Prof Test", "role": "FACULTY"},
+    )
 
     # Ensure SET_A has questions
     set_a = repo.select("question_sets", {"id": f"{mcq_slot['id']}:SET_A"})[0]

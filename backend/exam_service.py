@@ -2096,86 +2096,14 @@ class ExamService:
 
     def _write_template_mcq_set(self, slot_id: str, code: str) -> None:
         letter = code.split("_")[1] if "_" in code else code[-1]
-        sample_questions = [
-            {
-                "id": "q1",
-                "question": f"Which of the following data structures operates strictly on a First-In-First-Out (FIFO) principle? [Set {letter}]",
-                "code_snippet": "",
-                "options": [
-                    {"id": "A", "text": "Stack (LIFO)"},
-                    {"id": "B", "text": "Queue (FIFO)"},
-                    {"id": "C", "text": "Binary Search Tree"},
-                    {"id": "D", "text": "Max Priority Heap"},
-                ],
-                "correct_option": "B",
-                "points": 2.0,
-                "negative_points": 0.5,
-            },
-            {
-                "id": "q2",
-                "question": f"What is the average-case runtime complexity of QuickSort on an array of N elements? [Set {letter}]",
-                "code_snippet": "void quickSort(int arr[], int low, int high);",
-                "options": [
-                    {"id": "A", "text": "O(N)"},
-                    {"id": "B", "text": "O(N log N)"},
-                    {"id": "C", "text": "O(N^2)"},
-                    {"id": "D", "text": "O(log N)"},
-                ],
-                "correct_option": "B",
-                "points": 2.0,
-                "negative_points": 0.5,
-            },
-            {
-                "id": "q3",
-                "question": f"In SQL, which clause is used to filter records produced by an aggregate GROUP BY query? [Set {letter}]",
-                "code_snippet": "SELECT dept, COUNT(*) FROM emp GROUP BY dept ___ COUNT(*) > 5;",
-                "options": [
-                    {"id": "A", "text": "WHERE"},
-                    {"id": "B", "text": "HAVING"},
-                    {"id": "C", "text": "ORDER BY"},
-                    {"id": "D", "text": "LIMIT"},
-                ],
-                "correct_option": "B",
-                "points": 2.0,
-                "negative_points": 0.5,
-            },
-            {
-                "id": "q4",
-                "question": f"Which transport layer protocol guarantees reliable, ordered, and error-checked byte stream delivery? [Set {letter}]",
-                "code_snippet": "",
-                "options": [
-                    {"id": "A", "text": "UDP"},
-                    {"id": "B", "text": "TCP"},
-                    {"id": "C", "text": "ICMP"},
-                    {"id": "D", "text": "IP"},
-                ],
-                "correct_option": "B",
-                "points": 2.0,
-                "negative_points": 0.5,
-            },
-            {
-                "id": "q5",
-                "question": f"In Python, what is the evaluated result of 2 ** 3 ** 2 due to right-associativity? [Set {letter}]",
-                "code_snippet": "x = 2 ** 3 ** 2\nprint(x)",
-                "options": [
-                    {"id": "A", "text": "64"},
-                    {"id": "B", "text": "512"},
-                    {"id": "C", "text": "128"},
-                    {"id": "D", "text": "256"},
-                ],
-                "correct_option": "B",
-                "points": 2.0,
-                "negative_points": 0.5,
-            },
-        ]
         self._write_question_set(
             slot_id=slot_id,
             code=code,
             title=f"MCQ Question Paper — Set {letter}",
-            description=f"Objective examination paper for Set {letter} with anti-cheating question & option jumbling.",
+            description="",
             files=[],
             test_cases=[],
-            questions=sample_questions,
+            questions=[],
         )
 
     def _write_question_set(

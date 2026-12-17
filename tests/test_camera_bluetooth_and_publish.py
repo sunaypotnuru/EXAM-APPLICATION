@@ -222,6 +222,29 @@ def test_publish_and_unpublish_round_trip_and_ui_wiring(client, fac):
         headers=fac,
         json={"roll_number": roll, "full_name": "Pub Student"},
     ).status_code == 200
+    assert (
+        client.put(
+            f"/api/faculty/slots/{sid}/papers/SET_A",
+            headers=fac,
+            json={
+                "title": "Publish Roundtrip MCQ",
+                "description": "",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "question": "Roundtrip Q1?",
+                        "options": [
+                            {"id": "A", "text": "Yes"},
+                            {"id": "B", "text": "No"},
+                        ],
+                        "correct_option": "A",
+                        "points": 5.0,
+                    }
+                ],
+            },
+        ).status_code
+        == 200
+    )
     assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
     assert client.post(f"/api/faculty/slots/{sid}/complete", headers=fac).status_code == 200
 

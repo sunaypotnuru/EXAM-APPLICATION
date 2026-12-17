@@ -429,6 +429,32 @@ def test_missing_student_mcq_sql_unlock_and_logout_endpoints(client, fac):
     )
     assert mcq_slot_r.status_code == 200
     mslot = mcq_slot_r.json()["slot"]
+    for scode in mslot.get("set_codes") or ["SET_A"]:
+        assert (
+            client.put(
+                f"/api/faculty/slots/{mslot['id']}/papers/{scode}",
+                headers=fac,
+                json={
+                    "title": f"MCQ Set {scode}",
+                    "description": "",
+                    "questions": [
+                        {
+                            "id": "q1",
+                            "question": "2+2=?",
+                            "options": [
+                                {"id": "A", "text": "3"},
+                                {"id": "B", "text": "4"},
+                                {"id": "C", "text": "5"},
+                                {"id": "D", "text": "6"},
+                            ],
+                            "correct_option": "B",
+                            "points": 2.0,
+                        }
+                    ],
+                },
+            ).status_code
+            == 200
+        )
     assert client.post(f"/api/faculty/slots/{mslot['id']}/launch", headers=fac).status_code == 200
 
     s_login = student_login(client, mslot["exam_lab_id"], "UAIMCQ01", password="pw1", entry="mcq-entry")

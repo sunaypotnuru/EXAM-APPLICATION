@@ -102,11 +102,31 @@ def test_mcq_slot_creation_and_jumbling():
     assert slot["exam_type"] == "MCQ"
     assert slot["allow_viva_pause"] is False  # viva pause always disabled for MCQ!
 
-    # Verify template MCQ questions exist
+    # Verify newly created MCQ sets start clean (empty) with zero predefined questions
     q_sets = service.get_question_sets(slot["id"])
     assert len(q_sets) == 2
     set_a = next(q for q in q_sets if q["set_code"] == "SET_A")
-    assert len(set_a["questions"]) >= 5
+    assert len(set_a["questions"]) == 0
+
+    sample_qs = [
+        {
+            "id": f"q{i}",
+            "question": f"Sample MCQ Question {i}",
+            "code_snippet": "",
+            "options": [
+                {"id": "A", "text": "Opt A"},
+                {"id": "B", "text": "Opt B"},
+                {"id": "C", "text": "Opt C"},
+                {"id": "D", "text": "Opt D"},
+            ],
+            "correct_option": "B",
+            "points": 2.0,
+            "negative_points": 0.5,
+        }
+        for i in range(1, 6)
+    ]
+    for code in ("SET_A", "SET_B"):
+        service.update_question_set(slot["id"], code, {"title": f"Paper {code}", "questions": sample_qs}, admin_actor)
 
     # Register two adjacent candidates in Set A
     cand_a_data = {
@@ -173,6 +193,26 @@ def test_mcq_auto_grading_and_negative_marking():
         "negative_factor": 0.5,  # deduct 50% for wrong answer
     }
     slot = service.create_slot(mcq_slot_data, admin_actor)
+
+    grading_qs = [
+        {
+            "id": f"q{i}",
+            "question": f"Grading Q{i}",
+            "code_snippet": "",
+            "options": [
+                {"id": "A", "text": "A"},
+                {"id": "B", "text": "B"},
+                {"id": "C", "text": "C"},
+                {"id": "D", "text": "D"},
+            ],
+            "correct_option": "B",
+            "points": 2.0,
+            "negative_points": 0.5,
+        }
+        for i in range(1, 6)
+    ]
+    for qrow in service.get_question_sets(slot["id"]):
+        service.update_question_set(slot["id"], qrow["set_code"], {"title": f"Quiz {qrow['set_code']}", "questions": grading_qs}, admin_actor)
 
     cand_data = {
         "roll_number": "21BCE2001",
@@ -257,7 +297,25 @@ def test_viva_endpoint_rejections_for_mcq_and_disabled_slots():
             "entry_password": "entry-test-1",
             "finish_password": "finish-test-1",
             "exam_type": "MCQ",
+            "num_sets": 1,
             "duration_mins": 30,
+        },
+        admin_actor,
+    )
+    service.update_question_set(
+        mcq_slot["id"],
+        "SET_A",
+        {
+            "title": "MCQ Viva Test",
+            "questions": [
+                {
+                    "id": "q1",
+                    "question": "1+1=?",
+                    "options": [{"id": "A", "text": "1"}, {"id": "B", "text": "2"}, {"id": "C", "text": "3"}, {"id": "D", "text": "4"}],
+                    "correct_option": "B",
+                    "points": 2.0,
+                }
+            ],
         },
         admin_actor,
     )
@@ -344,6 +402,24 @@ def test_mcq_paper_api_leak_protection_and_set_expansion(client, fac):
         },
         admin_actor,
     )
+    service.update_question_set(
+        mcq_slot["id"],
+        "SET_A",
+        {
+            "title": "Leak Protection MCQ",
+            "questions": [
+                {
+                    "id": f"q{i}",
+                    "question": f"Protect Q{i}",
+                    "options": [{"id": "A", "text": "A"}, {"id": "B", "text": "B"}, {"id": "C", "text": "C"}, {"id": "D", "text": "D"}],
+                    "correct_option": "B",
+                    "points": 2.0,
+                }
+                for i in range(1, 6)
+            ],
+        },
+        admin_actor,
+    )
     service.launch_slot(mcq_slot["id"], admin_actor)
 
     # Student logs in and queries /api/student/paper
@@ -387,10 +463,10 @@ def test_mcq_paper_api_leak_protection_and_set_expansion(client, fac):
     assert updated_slot["num_sets"] == 3
     q_sets = service.get_question_sets(draft_slot["id"])
     assert len(q_sets) == 3
-    # Check that SET_B and SET_C have MCQ questions
+    # Check that expanded sets SET_B and SET_C are initialized as empty MCQ shells (no hardcoded CS questions)
     set_b = next(q for q in q_sets if q["set_code"] == "SET_B")
-    assert len(set_b["questions"]) >= 5
-    assert "options" in set_b["questions"][0]
+    assert set_b["questions"] == []
+    assert "MCQ Question Paper" in set_b["title"]
 
 
 def test_faculty_cand_pause_gating(client, fac):
@@ -408,7 +484,25 @@ def test_faculty_cand_pause_gating(client, fac):
             "entry_password": "entry-test-pause",
             "finish_password": "finish-test-pause",
             "exam_type": "MCQ",
+            "num_sets": 1,
             "duration_mins": 45,
+        },
+        admin_actor,
+    )
+    service.update_question_set(
+        mcq_slot["id"],
+        "SET_A",
+        {
+            "title": "Pause Test MCQ",
+            "questions": [
+                {
+                    "id": "q1",
+                    "question": "Q1",
+                    "options": [{"id": "A", "text": "A"}, {"id": "B", "text": "B"}, {"id": "C", "text": "C"}, {"id": "D", "text": "D"}],
+                    "correct_option": "B",
+                    "points": 2.0,
+                }
+            ],
         },
         admin_actor,
     )
