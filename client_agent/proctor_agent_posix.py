@@ -90,12 +90,12 @@ BLACKLIST_POSIX = {
     "deepseek", "deepseek-coder", "deepseek-chat", "grok", "cluely", "interviewcoder", "interview coder", "interviewai", "boltai", "msty", "kiro",
     "cody", "sourcegraph cody", "supermaven",
     # newer / niche AI tools that appeared after v7.3
-    "chatbox", "chatboxapp", "chatbox app", "cherry studio", "cherrystudio", "jan", "poe", "monica", "sider", "copilot",
-    "kimi", "qwen", "doubao", "warp", "warp terminal", "warp-terminal", "bolt", "bolt.new", "v0",                    # warp = AI-native terminal
+    "chatbox", "chatboxapp", "chatbox app", "cherry studio", "cherrystudio", "jan app", "poe desktop", "monica", "sider", "copilot",
+    "kimi", "qwen", "doubao", "warp", "warp terminal", "warp-terminal", "bolt.new", "v0",                    # warp = AI-native terminal
     "finalroundai", "final round ai", "parakeetai", "parakeet",
     "leetcode wizard", "interviewai", "interview coder",
     "codeium", "tabnine", "continue", "continue-gui", "continue.bin",   # AI autocomplete daemons
-    "aider", "mentat", "void", "aide",                  # AI coding assistants
+    "aider", "mentat", "void editor", "aide",           # AI coding assistants
     "openai", "anthropic", "mistral",                   # standalone desktop clients
     "gpt4all", "dalai", "koboldcpp", "textgenwebui",    # local model runners
     "lm-studio", "llamafile", "llamacpp",               # more local LLMs
@@ -181,14 +181,14 @@ BLACKLIST_POSIX = {
     "skypeforlinux", "viber", "wechat", "messenger", "thunderbird",
     "outlook", "microsoft outlook", "olk", "hxoutlook", "evolution", "kmail",
     # additional
-    "line", "kakaotalk", "rocketchat", "mattermost", "keybase",
+    "kakaotalk", "rocketchat", "mattermost", "keybase",
     "wire", "wickr", "threema",                         # secure messengers
     "imo", "naver line",
     "beeper",                                           # universal chat aggregator
     "textsoap", "textsniper",                           # macOS message tools
     "faceTime", "facetime",                             # also in mac-only list below
     "google-chat", "google chat",
-    "navi",                                             # AI-powered communication assistant
+    "navi-ai",                                          # AI-powered communication assistant
     # ---------------------------------------------------------------------------
     # Other browsers (strictly Google Chrome kiosk only; Edge & others terminated immediately)
     # ---------------------------------------------------------------------------
@@ -201,14 +201,14 @@ BLACKLIST_POSIX = {
     "konqueror", "qutebrowser", "safari", "waterfox", "librewolf", "thorium", "duckduckgo",
     "comet", "sidekick",
     # additional
-    "arc", "arc browser", "orion", "max", "colibri", "lynx",           # alt browsers
+    "arc", "arc browser", "orion", "colibri", "lynx",           # alt browsers
     "yandex browser", "yandex-browser",
     "baidu browser",
     "maxthon", "pale moon", "palemoon",
     "beaker browser", "beakerbrowser",
     "puffin", "nox browser",
     "zen browser", "zen-browser",
-    "dia", "caret",
+    "caret",
     # ---------------------------------------------------------------------------
     # Debuggers / network sniffers / cheat tools / tunneling & tampering
     # ---------------------------------------------------------------------------
@@ -217,11 +217,11 @@ BLACKLIST_POSIX = {
     "ngrok", "cloudflared", "localtunnel", "socat", "httptoolkit",
     # additional
     "proxyman", "charles proxy",                        # macOS network proxy debuggers
-    "paw",                                              # advanced HTTP client (macOS)
+    "paw.app",                                          # advanced HTTP client (macOS)
     "proxifier",                                        # network proxy
     "little snitch",                                    # macOS firewall — reveals server traffic
     "radio silence",
-    "surge",                                            # macOS network tool
+    "surge.app",                                        # macOS network tool
     "reqable",                                          # API debug tool
     "dbg", "gdb",                                       # GNU debugger GUI
     "hopper", "hopper disassembler",                    # reverse engineering
@@ -280,15 +280,14 @@ BLACKLIST_POSIX = {
     "lxtask", "activity monitor", "system monitor",
     # additional
     "istatmenus", "istat menus",                        # macOS system monitor
-    "stats",                                            # macOS menu-bar stats
+    "menubarstats",                                     # macOS menu-bar stats (bundle in BLACKLIST_MAC_APPS)
     "htop", "btop", "nmon",                             # terminal process viewers launched as GUI
-    "top",                                              # same
     # ---------------------------------------------------------------------------
     # Note-taking & document apps (could be used to store hints/answers)
     # ---------------------------------------------------------------------------
     "onenote", "microsoft onenote",
     "notion", "obsidian",
-    "bear", "craft",                                    # macOS markdown note apps
+    "bear-notes", "craft-docs",                         # macOS markdown note apps (bundles in BLACKLIST_MAC_APPS)
     "ulysses",                                          # writing app
     "devonthink", "devonthink 3", "devonthink3",        # knowledge base
     "notesnook",
@@ -317,7 +316,7 @@ BLACKLIST_POSIX = {
     "abiword",
     "evince", "okular", "zathura",                      # PDF viewers
     "inkscape", "gimp", "krita",                        # image editors
-    "dia", "drawio", "draw.io",                         # diagram tools
+    "drawio", "draw.io",                                # diagram tools
     "mermaid",
     # ---------------------------------------------------------------------------
     # Media players (hide-and-play for recorded solutions)
@@ -330,13 +329,13 @@ BLACKLIST_POSIX = {
     # ---------------------------------------------------------------------------
     # Cross-platform parity with Windows proctor agent (Office, IDEs, remote, sniffers)
     # ---------------------------------------------------------------------------
-    "acrobat", "acrord32", "action", "ahk", "airhost", "ammyy_admin", "anaconda-navigator", "androidstudio64",
+    "acrobat", "acrord32", "ahk", "airhost", "ammyy_admin", "anaconda-navigator", "androidstudio64",
     "anydesk.service", "anythingllm", "artmoney", "atnsoft", "auto-mouse-click", "autohotkey64", "autohotkeyu64",
     "bcastdvr", "burpsuitepro", "chatgpt desktop", "cheat engine.x86_64", "cheatengine", "cheatengine-i386",
     "cheatengine-x86_64", "cheatengine.x86_64", "chrome_remote_desktop_host", "chromoting", "claude desktop",
     "clion64", "clipclip", "com.docker.backend", "com.docker.proxy", "connectwisecontrol.client", "cpthost",
     "datagrip64", "de4dot", "devcpp", "devenv", "discordcanary", "discorddevelopment", "discordptb", "dnspy",
-    "dnspy.console", "docker-desktop", "dockerd", "dotpeek", "duetdisplay", "element", "epicprivacybrowser", "excel",
+    "dnspy.console", "docker-desktop", "dockerd", "dotpeek", "duetdisplay", "element-desktop", "epicprivacybrowser", "excel",
     "ezvid", "flashback", "foxitreader", "frpc", "frps", "fsquirt", "gamebar", "gamebarft", "gamebarpresencewriter",
     "gemini desktop", "gemini-desktop", "gimp-2.10", "git-bash", "goland64", "greenshot", "hd-player",
     "hxcalendarappimm", "hxtsr", "icecream screen recorder", "ida", "ida64", "idea64", "iexplore", "ilspy",
@@ -346,13 +345,13 @@ BLACKLIST_POSIX = {
     "perfmon", "phpstorm64", "powerpnt", "processhacker", "procexp", "procexp64", "pycharm64", "radmin", "raycast",
     "regedit", "resmon", "rider64", "rubymine64", "rview", "screencast", "screenclippinghost",
     "screenconnect.clientservice", "screenconnect.windowsclient", "screenrec", "screensketch", "screentogif", "scylla",
-    "scylla_x64", "scylla_x86", "signal", "skypeapp", "skypehost", "snagit32", "snagiteditor", "snip", "snippingtool",
+    "scylla_x64", "scylla_x86", "signal-desktop", "skypeapp", "skypehost", "snagit32", "snagiteditor", "snip", "snippingtool",
     "snippingtoolapp", "soapui", "spacedesk", "spacedeskservice", "splashtopwiredxdisplay", "srstreamer", "ssms",
     "stickynotes", "streamlabs desktop", "streamlabs obs", "streamlabs-obs", "studio64", "sumatrapdf", "superkeys",
     "systeminformer", "taskmgr", "tcpview", "tcpview64", "teamviewer_service", "teamviewermeeting", "tv_w32",
     "tv_x64", "ultraviewer_desktop", "vboxsvc", "vmplayer", "vmware-hostd", "webstorm64", "whatsapp.host",
     "whatsapp.root", "whatsappdesktop", "windowssandbox", "windowssandboxclient", "winvnc", "winword", "wolframalpha",
-    "wordpad", "wox", "wsl", "wslhost", "x32dbg", "x96dbg", "xsplit.core", "yandex", "zen", "zoomit", "zoomit64",
+    "wordpad", "wox", "wsl", "wslhost", "x32dbg", "x96dbg", "xsplit.core", "yandex", "zen-browser", "zoomit", "zoomit64",
     "zoommeetings",
 }
 
@@ -466,8 +465,10 @@ BLACKLIST_WINDOW_TITLES = (
     "yandex browser",
 )
 
-_SHORT_TITLE_TOKENS = ("bard", "bing", "warp", "x.com", "mail -", "extensions")
-_SHORT_TITLE_RE = re.compile(r"(?:\bbard\b|\bbing\b|\bwarp\b|\bx\.com\b|^mail -\s|//extensions\b|^extensions\s*$|\bextensions\s*-\s*)")
+_SHORT_TITLE_TOKENS = ("bard", "bing", "warp", "x.com", "mail -", "extensions", "opera", "signal")
+_SHORT_TITLE_RE = re.compile(
+    r"(?:\bbard\b|\bbing\b|\bwarp\b|\bx\.com\b|^mail -\s|//extensions\b|^extensions\s*$|\bextensions\s*-\s*|\bopera\b|^signal(?:\s*[-:|]\s*|\s*$)|\bsignal\s+(?:web|app|desktop|messenger|private)\b)"
+)
 _LONG_TITLE_TOKENS = tuple(t for t in BLACKLIST_WINDOW_TITLES if t not in _SHORT_TITLE_TOKENS)
 
 

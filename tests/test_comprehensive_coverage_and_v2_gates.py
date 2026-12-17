@@ -467,10 +467,11 @@ def test_missing_student_mcq_sql_unlock_and_logout_endpoints(client, fac):
     assert qs.status_code == 200
     q_list = qs.json()["questions"]
     assert len(q_list) >= 1
+    correct_opt_id = next(o["id"] for o in q_list[0]["options"] if o["text"] == "4")
     assert client.post(
         "/api/student/mcq/response",
         headers=shdr,
-        json={"question_id": q_list[0]["id"], "selected_option": "B", "marked_review": False},
+        json={"question_id": q_list[0]["id"], "selected_option": correct_opt_id, "marked_review": False},
     ).status_code == 200
     # /api/student/sql-info blocked on MCQ slot (403)
     assert client.get("/api/student/sql-info", headers=shdr).status_code == 403

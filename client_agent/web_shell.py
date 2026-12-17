@@ -1054,6 +1054,7 @@ def launch_kiosk_shell(
     on_exit_exam: Optional[Callable[[str], Any]] = None,
     on_can_exit_exam: Optional[Callable[[str], bool]] = None,
     on_restore: Optional[Callable[[], Any]] = None,
+    on_os_shutdown: Optional[Callable[[str], Any]] = None,
     watchdog: Any = None,
     daemon: bool = False,
 ) -> int:
@@ -3842,9 +3843,73 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             daemon=True,
         ).start()
 
+    _os_shutdown_fired = [False]
+    _prev_sig_handlers: Dict[int, Any] = {}
+
+    def _trigger_os_shutdown(reason: str) -> None:
+        if _os_shutdown_fired[0]:
+            return
+        try:
+            is_locked_now = bool(window.is_kiosk_locked())
+            allow_exit_now = bool(getattr(window, "_allow_exit", False))
+        except Exception:
+            return
+        if not is_locked_now or allow_exit_now:
+            return
+        _os_shutdown_fired[0] = True
+        try:
+            window._allow_exit = True
+        except Exception:
+            pass
+        try:
+            curtains.set_active(False)
+        except Exception:
+            pass
+        try:
+            if on_os_shutdown is not None:
+                on_os_shutdown(reason)
+            elif watchdog is not None and hasattr(watchdog, "notify_os_shutdown"):
+                watchdog.notify_os_shutdown(reason)
+        except Exception as exc:
+            _LOG.warning("OS shutdown exam auto-submit callback warning (%s): %s", reason, exc)
+
+    try:
+        app.commitDataRequest.connect(lambda _mgr: _trigger_os_shutdown("session_commit_data"))
+    except Exception:
+        pass
+    try:
+        app.aboutToQuit.connect(lambda: _trigger_os_shutdown("qt_about_to_quit"))
+    except Exception:
+        pass
+
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        import signal as _sig
+
+        def _on_os_signal(signum: int, _frame: Any) -> None:
+            _trigger_os_shutdown(f"signal_{signum}")
+            try:
+                QTimer.singleShot(0, app.quit)
+            except Exception:
+                pass
+
+        for _sig_name in ("SIGTERM", "SIGHUP"):
+            _sig_num = getattr(_sig, _sig_name, None)
+            if _sig_num is not None:
+                try:
+                    _prev_sig_handlers[_sig_num] = _sig.getsignal(_sig_num)
+                    _sig.signal(_sig_num, _on_os_signal)
+                except Exception:
+                    pass
+
     try:
         return int(app.exec())
     finally:
+        for _sig_num, _old_h in _prev_sig_handlers.items():
+            try:
+                import signal as _sig
+                _sig.signal(_sig_num, _old_h)
+            except Exception:
+                pass
         if hasattr(app, "set_file_open_handler"):
             try:
                 app.set_file_open_handler(None)

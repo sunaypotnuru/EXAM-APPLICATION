@@ -517,6 +517,7 @@ EVENT_RULES: Dict[str, Tuple[str, int, str]] = {
     "SQL_DATABASE_RESET": ("INFO", 0, "Candidate reset SQL workspace database"),
     "EMERGENCY_EVACUATE": ("INFO", 0, "Emergency workstation evacuation ordered"),
     "INVALID_UNLOCK_PASSWORD": ("MEDIUM", 1, "Wrong workstation unlock password entered"),
+    "OS_SHUTDOWN_AUTOSUBMIT": ("CRITICAL", 0, "Workstation restart/shutdown detected — examination auto-submitted"),
 }
 SEVERITY_ORDER = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
 _EVENT_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,47}$")
@@ -560,6 +561,7 @@ _SERVER_ONLY_EVENTS = frozenset({
     "VIRTUAL_MACHINE_BLOCKED",
     "IP_MISMATCH_BLOCKED",
     "AGENT_IP_MISMATCH",
+    "OS_SHUTDOWN_AUTOSUBMIT",
 })
 
 # Roll numbers are embedded in batch files (kiosk launcher), SQL identifiers,
@@ -641,6 +643,7 @@ _WARMUP_PRESERVE_SEVERITY_EVENTS = frozenset({
     "CONCURRENT_LOGIN",
     "IP_MISMATCH_BLOCKED",
     "AGENT_IP_MISMATCH",
+    "OS_SHUTDOWN_AUTOSUBMIT",
 })
 
 
@@ -7517,27 +7520,47 @@ th{{background:#f1f5f9;}}
                     eligible.append((dict(cand), new_extra))
         else:
             all_cands = repo.select("candidates", {"slot_id": slot["id"]}, limit=5000)
+            grouped_rolls: Dict[int, List[str]] = {}
+            min_extra = -int(slot["duration_mins"]) + 5
             for c_row in all_cands:
+                if c_row.get("status") == "SUBMITTED":
+                    continue
                 rn = c_row["roll_number"]
-                with self.lock_for(slot["id"], rn):
-                    cand = self.get_candidate(slot["id"], rn, fresh=True)
-                    if not cand or cand["status"] == "SUBMITTED":
-                        continue
-                    new_extra = max(
-                        -int(slot["duration_mins"]) + 5,
-                        int(cand.get("extra_mins") or 0) + minutes,
+                new_extra = max(
+                    min_extra,
+                    int(c_row.get("extra_mins") or 0) + minutes,
+                )
+                updated_row = dict(c_row)
+                updated_row["extra_mins"] = new_extra
+                eligible.append((updated_row, new_extra))
+                grouped_rolls.setdefault(new_extra, []).append(rn)
+
+            for extra_val, roll_list in grouped_rolls.items():
+                for idx in range(0, len(roll_list), 100):
+                    chunk = roll_list[idx : idx + 100]
+                    repo.update(
+                        "candidates",
+                        {"extra_mins": extra_val},
+                        {"slot_id": slot["id"], "roll_number": chunk},
                     )
-                    cand = self._update_candidate(slot["id"], rn, {"extra_mins": new_extra})
-                    eligible.append((dict(cand), new_extra))
+
+            with self._cache_lock:
+                sid_clean_cache = str(slot["id"]).strip()
+                now_ts = time.time()
+                for cand_item, _ in eligible:
+                    ck = (sid_clean_cache, str(cand_item["roll_number"]).strip().upper())
+                    self._cand_cache[ck] = (now_ts, dict(cand_item))
 
         with self._cache_lock:
             sid_clean = str(slot["id"]).strip()
             self._summary_cache.pop(sid_clean, None)
             self._cand_names_cache.pop(sid_clean, None)
 
-        # Broadcast live updates to students and batch record audit telemetry
+        # Broadcast live updates to active students (or targeted candidate) and batch record audit telemetry
         telem_rows = []
         for cand, new_extra in eligible:
+            if roll is None and cand.get("status") != "ACTIVE":
+                continue
             telem_rows.append(
                 {
                     "id": _id("t"),

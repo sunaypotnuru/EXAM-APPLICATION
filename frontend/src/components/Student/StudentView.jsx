@@ -16,6 +16,7 @@ import PdfViewer from './PdfViewer';
 import ShortcutsModal from './ShortcutsModal';
 import ConfirmModal from './ConfirmModal';
 import AnomalyListModal from './AnomalyListModal';
+import TimeWarningModal from './TimeWarningModal';
 import { TestsPanel, DatabasePanel, MessagesPanel, PreviewPanel } from './SidePanels';
 import ExamLogo from '../Common/ExamLogo';
 import { useBranding } from '../../hooks/useBranding';
@@ -264,6 +265,11 @@ export default function StudentView({
   const savePromiseRef = useRef(null);
   const saveAllRef = useRef(null);
   const announcedRef = useRef({});
+  const [timeWarnModal, setTimeWarnModal] = useState(null);
+  const getRemainingSecs = useCallback(
+    () => computeIdeRemaining(state.timing, state.is_paused, Date.now()),
+    [state.timing, state.is_paused],
+  );
   const knownPlotsRef = useRef(new Set());
   const boilerplatesRef = useRef({});
   const allowCodeCompletionRef = useRef(allowCodeCompletion);
@@ -415,18 +421,31 @@ export default function StudentView({
       const rem = computeIdeRemaining(state.timing, state.is_paused, Date.now());
       const nextOver = Boolean(state.timing?.started && rem <= 0 && !state.is_paused);
       setTimeOver((prev) => (prev === nextOver ? prev : nextOver));
-      if (state.is_paused) return;
-      if (rem > lastRemainingRef.current + 30) {
+      if (!state.timing?.started || state.is_paused || nextOver) {
+        lastRemainingRef.current = rem;
+        return;
+      }
+      const prevRem = lastRemainingRef.current;
+      if (rem > prevRem + 15) {
         for (const m of [30, 10, 5, 1]) {
-          if (rem > m * 60) delete announcedRef.current[m];
+          if (rem > m * 60 + 5) delete announcedRef.current[m];
         }
+        setTimeWarnModal((cur) => (cur && rem > cur * 60 + 5 ? null : cur));
       }
       lastRemainingRef.current = rem;
       const mins = Math.ceil(rem / 60);
-      for (const m of [30, 10, 5, 1]) {
-        if (mins === m && !announcedRef.current[m] && rem > 0 && rem <= m * 60) {
+      for (const m of [1, 5, 10, 30]) {
+        const thresh = m * 60;
+        const crossed = rem <= thresh && (mins === m || prevRem > thresh);
+        if (crossed && rem > 0 && !announcedRef.current[m]) {
           announcedRef.current[m] = true;
-          toast(`${m} minute${m > 1 ? 's' : ''} remaining`, 'info');
+          if (m === 10 || m === 5) {
+            setTimeWarnModal(m);
+            break;
+          } else {
+            toast(`${m} minute${m > 1 ? 's' : ''} remaining`, 'info');
+            break;
+          }
         }
       }
     };
@@ -2164,7 +2183,7 @@ export default function StudentView({
           onClose={() => setConfirmModal(null)}
         />
       )}
-      {!state.is_locked && paperExpandedWindow && paper && (
+      {!state.is_locked && !state.is_paused && !timeOver && isFullscreen && paperExpandedWindow && paper && (
         <div
           role="dialog"
           aria-label={paperHeaderTitle}
@@ -2296,6 +2315,15 @@ export default function StudentView({
           />
         </div>
       )}
+      <TimeWarningModal
+        open={Boolean(timeWarnModal)}
+        minutes={timeWarnModal || 0}
+        getRemainingSecs={getRemainingSecs}
+        isPaused={Boolean(state.is_paused)}
+        timeOver={timeOver}
+        isLocked={Boolean(state.is_locked)}
+        onDismiss={() => setTimeWarnModal(null)}
+      />
       {!state.is_locked && showAnomaliesModal && (
         <AnomalyListModal
           variant="hover-overlay"

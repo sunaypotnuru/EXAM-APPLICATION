@@ -3620,6 +3620,66 @@ def agent_heartbeat(req: AgentBeat, request: Request):
     }
 
 
+class AgentOsShutdownReq(BaseModel):
+    slot_id: str
+    roll_number: str
+    agent_key: str
+    reason: str = Field(default="os_shutdown", max_length=120)
+
+
+@app.post("/api/agent/os-shutdown")
+def agent_os_shutdown(req: AgentOsShutdownReq, request: Request):
+    """Terminate and auto-submit an active student examination on workstation restart/shutdown."""
+    slot, cand = _agent_ctx(req.slot_id, req.roll_number, req.agent_key, fresh=True)
+    if slot.get("status") == "DRAFT":
+        return {"ok": True, "auto_submitted": False, "status": cand.get("status")}
+    clean_reason = re.sub(r"[^a-zA-Z0-9_.\-: ]+", "", str(req.reason or "os_shutdown"))[:80] or "os_shutdown"
+    ip = client_ip(request)
+    auto_submitted = False
+    sub_record: Optional[Dict[str, Any]] = None
+    with service.lock_for(slot["id"], cand["roll_number"]):
+        fresh_cand = service.get_candidate(slot["id"], cand["roll_number"], fresh=True) or cand
+        if fresh_cand.get("status") == "ACTIVE":
+            service.log_event(
+                slot,
+                fresh_cand,
+                "OS_SHUTDOWN_AUTOSUBMIT",
+                {
+                    "detail": f"Workstation restart/shutdown detected ({clean_reason}) — exam auto-submitted",
+                    "label": "OS Restart / Shutdown Auto-Submit",
+                },
+                source="SERVER",
+                ip=ip,
+            )
+            sub_record = service.seal_submission(
+                slot,
+                fresh_cand,
+                mode="FORCED",
+                submitted_by="os-shutdown",
+                ip=ip,
+            )
+            auto_submitted = True
+        final_status = (
+            (service.get_candidate(slot["id"], cand["roll_number"], fresh=True) or fresh_cand).get("status")
+        )
+    if auto_submitted:
+        try:
+            hub.send_student(
+                slot["id"],
+                cand["roll_number"],
+                "exam_submitted",
+                message="Examination automatically submitted due to system restart or shutdown.",
+            )
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "auto_submitted": auto_submitted,
+        "status": final_status,
+        "submit_mode": (sub_record or {}).get("submit_mode") or ("FORCED" if auto_submitted else None),
+    }
+
+
 def _is_valid_image_bytes(data: bytes) -> bool:
     if len(data) < 12:
         return False
@@ -6555,11 +6615,7 @@ def _build_export_zip_file(slot_id: str) -> str:
                 try:
                     cand_row = cand_db_by_roll.get(roll)
                     first_bytes, last_bytes = _load_cand_first_last_snapshots(sid, roll, cand=cand_row)
-                    cand_folder = (
-                        f"ANSWER_SCRIPTS_BY_SET/{aset}/{roll}"
-                        if in_sub
-                        else f"UNSUBMITTED_DRAFTS/{aset}/{roll}"
-                    )
+                    cand_folder = f"ANSWER_SCRIPTS_BY_SET/{aset}/{roll}"
                     if first_bytes:
                         _, ext_f = _detect_image_media_and_ext(first_bytes)
                         zf.writestr(
@@ -6587,6 +6643,11 @@ def _build_export_zip_file(slot_id: str) -> str:
                 except Exception as exc:
                     logger.warning(f"Webcam snapshot export skipped for {roll}: {exc}")
                 if not in_sub and c.get("total_draft_files"):
+                    zf.writestr(
+                        f"ANSWER_SCRIPTS_BY_SET/{aset}/{roll}/DRAFT_STATUS.txt",
+                        f"Candidate {roll} did not finalize a submission (status: {c.get('status')}).\n"
+                        f"Saved workspace draft files are included under draft_workspace/.\n",
+                    )
                     for d in service.get_drafts(sid, roll):
                         if not d.get("is_directory"):
                             try:
@@ -6594,7 +6655,7 @@ def _build_export_zip_file(slot_id: str) -> str:
                             except ValueError:
                                 continue
                             zf.writestr(
-                                f"UNSUBMITTED_DRAFTS/{aset}/{roll}/{safe_draft}",
+                                f"ANSWER_SCRIPTS_BY_SET/{aset}/{roll}/draft_workspace/{safe_draft}",
                                 _decode_draft_content(d.get("file_content", "")),
                             )
                 if c["status"] != "REGISTERED" and service._sql_enabled(slot):

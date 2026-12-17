@@ -599,6 +599,30 @@ def test_viva_resume_clears_paused_mcq_session_reset_and_epoch_zero_eviction(mon
         {"roll_number": roll, "full_name": "Viva Student", "password": "pw", "assigned_set": "SET_A"},
         fac,
     )
+    for scode in slot.get("set_codes") or ["SET_A", "SET_B", "SET_C", "SET_D"]:
+        service.update_question_set(
+            slot["id"],
+            scode,
+            {
+                "title": f"Viva Test {scode}",
+                "description": "",
+                "questions": [
+                    {
+                        "id": "vq1",
+                        "question": "1 + 1 = ?",
+                        "options": [
+                            {"id": "A", "text": "1"},
+                            {"id": "B", "text": "2"},
+                            {"id": "C", "text": "3"},
+                            {"id": "D", "text": "4"},
+                        ],
+                        "correct_option": "B",
+                        "points": 1.0,
+                    }
+                ],
+            },
+            fac,
+        )
     slot = service.launch_slot(slot["id"], fac)
     client = TestClient(backend_main.app)
 

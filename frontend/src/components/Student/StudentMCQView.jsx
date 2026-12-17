@@ -11,6 +11,7 @@ import { useViewportHeightClip } from '../../hooks/useViewportHeightClip';
 import LockdownOverlay from './LockdownOverlay';
 import AssistantModal from './AssistantModal';
 import AnomalyListModal from './AnomalyListModal';
+import TimeWarningModal from './TimeWarningModal';
 import useProctoring from '../../hooks/useProctoring';
 import { isExamFullscreen, isNativeKioskFs } from '../../utils/kioskFullscreen';
 import { installAppZoomHandler } from '../../utils/appZoom';
@@ -92,6 +93,7 @@ export default function StudentMCQView({
   const [submitAck, setSubmitAck] = useState(false);
   const warnedMilestonesRef = useRef(new Set());
   const prevRemToastRef = useRef(null);
+  const [timeWarnModal, setTimeWarnModal] = useState(null);
   const showMcqAlert = useCallback((text, kind = 'warn', ttl = 3600) => {
     const alertId = Date.now() + Math.random();
     setMcqAlert({ text, kind, id: alertId });
@@ -182,6 +184,10 @@ export default function StudentMCQView({
     }
     return Math.max(0, (t.remaining_seconds ?? 0) - (nowMs - anchorMs) / 1000);
   }, []);
+  const getMcqRemainingSecs = useCallback(
+    () => computeMcqRemaining(state.timing, state.is_paused, Date.now()),
+    [computeMcqRemaining, state.timing, state.is_paused],
+  );
 
   const [timerUrgent, setTimerUrgent] = useState(() => computeMcqRemaining(state.timing, state.is_paused) < 300);
   const [timeOver, setTimeOver] = useState(() => Boolean(state.timing?.started && !state.is_paused && computeMcqRemaining(state.timing, state.is_paused) <= 0));
@@ -211,18 +217,35 @@ export default function StudentMCQView({
       setTimerUrgent((p) => (p === nextUrgent ? p : nextUrgent));
       const nextOver = Boolean(state.timing?.started && rem <= 0 && !state.is_paused);
       setTimeOver((p) => (p === nextOver ? p : nextOver));
-      if (!state.timing?.started || state.is_paused || nextOver) return;
-      if (prevRemToastRef.current !== null && rem > prevRemToastRef.current + 15) {
+      if (!state.timing?.started || state.is_paused || nextOver) {
+        prevRemToastRef.current = rem;
+        return;
+      }
+      const prevRem = prevRemToastRef.current;
+      if (prevRem !== null && rem > prevRem + 15) {
         for (const m of [30, 10, 5, 1]) {
           if (rem > m * 60 + 5) warnedMilestonesRef.current.delete(m);
         }
+        setTimeWarnModal((cur) => (cur && rem > cur * 60 + 5 ? null : cur));
       }
       prevRemToastRef.current = rem;
-      for (const mins of [30, 10, 5, 1]) {
+      const minsUp = Math.ceil(rem / 60);
+      for (const mins of [1, 5, 10, 30]) {
         const thresh = mins * 60;
-        if (rem <= thresh && rem > thresh - 5 && !warnedMilestonesRef.current.has(mins)) {
+        const crossed = rem <= thresh && (
+          minsUp === mins
+          || (prevRem !== null && prevRem > thresh)
+          || rem > thresh - 5
+        );
+        if (crossed && rem > 0 && !warnedMilestonesRef.current.has(mins)) {
           warnedMilestonesRef.current.add(mins);
-          showMcqAlert(`${mins} minute${mins === 1 ? '' : 's'} remaining in examination.`, mins <= 5 ? 'error' : 'warn', 5000);
+          if (mins === 10 || mins === 5) {
+            setTimeWarnModal(mins);
+            break;
+          } else {
+            showMcqAlert(`${mins} minute${mins === 1 ? '' : 's'} remaining in examination.`, mins <= 5 ? 'error' : 'warn', 5000);
+            break;
+          }
         }
       }
     };
@@ -1591,6 +1614,15 @@ export default function StudentMCQView({
           />
         </div>
       )}
+      <TimeWarningModal
+        open={Boolean(timeWarnModal)}
+        minutes={timeWarnModal || 0}
+        getRemainingSecs={getMcqRemainingSecs}
+        isPaused={Boolean(state.is_paused)}
+        timeOver={timeOver}
+        isLocked={Boolean(state.is_locked)}
+        onDismiss={() => setTimeWarnModal(null)}
+      />
       {!state.is_locked && showAnomaliesModal && (
         <AnomalyListModal
           variant="hover-overlay"

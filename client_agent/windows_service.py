@@ -976,9 +976,12 @@ class WindowsRecoveryCoordinator:
                             with winreg.CreateKeyEx(hive_obj, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", 0, winreg.KEY_SET_VALUE) as k:
                                 for vname in ("DisableTaskMgr", "HideFastUserSwitching", "DisableLockWorkstation", "DisableChangePassword"):
                                     winreg.SetValueEx(k, vname, 0, winreg.REG_DWORD, 1)
+                                if r_hive == "HKLM":
+                                    winreg.SetValueEx(k, "shutdownwithoutlogon", 0, winreg.REG_DWORD, 0)
                             with winreg.CreateKeyEx(hive_obj, f"{pfx}Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", 0, winreg.KEY_SET_VALUE) as k:
                                 winreg.SetValueEx(k, "NoLogoff", 0, winreg.REG_DWORD, 1)
                                 winreg.SetValueEx(k, "NoWinKeys", 0, winreg.REG_DWORD, 1)
+                                winreg.SetValueEx(k, "NoClose", 0, winreg.REG_DWORD, 1)
                             with winreg.CreateKeyEx(hive_obj, f"{pfx}SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI", 0, winreg.KEY_SET_VALUE) as k:
                                 winreg.SetValueEx(k, "AllowEdgeSwipe", 0, winreg.REG_DWORD, 0)
                                 winreg.SetValueEx(k, "TurnOffMultitaskingGestures", 0, winreg.REG_DWORD, 1)
@@ -1149,6 +1152,25 @@ class WindowsRecoveryCoordinator:
 
                 _restore_tp_for_hive("HKLM", winreg.HKEY_LOCAL_MACHINE, "")
                 try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Policies\System", 0, winreg.KEY_SET_VALUE) as sk:
+                        for vname in ("DisableTaskMgr", "HideFastUserSwitching", "DisableLockWorkstation", "DisableChangePassword", "NoLogoff"):
+                            try:
+                                winreg.DeleteValue(sk, vname)
+                            except FileNotFoundError:
+                                pass
+                        winreg.SetValueEx(sk, "shutdownwithoutlogon", 0, winreg.REG_DWORD, 1)
+                except OSError:
+                    pass
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", 0, winreg.KEY_SET_VALUE) as ek:
+                        for vname in ("NoLogoff", "NoWinKeys", "NoClose"):
+                            try:
+                                winreg.DeleteValue(ek, vname)
+                            except FileNotFoundError:
+                                pass
+                except OSError:
+                    pass
+                try:
                     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", 0, winreg.KEY_SET_VALUE) as k:
                         winreg.SetValueEx(k, "AutoRestartShell", 0, winreg.REG_DWORD, 1)
                 except OSError:
@@ -1166,7 +1188,7 @@ class WindowsRecoveryCoordinator:
                         pass
                     try:
                         with winreg.OpenKey(winreg.HKEY_USERS, f"{sid}\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", 0, winreg.KEY_SET_VALUE) as ek:
-                            for vname in ("NoLogoff", "NoWinKeys"):
+                            for vname in ("NoLogoff", "NoWinKeys", "NoClose"):
                                 try:
                                     winreg.DeleteValue(ek, vname)
                                 except FileNotFoundError:

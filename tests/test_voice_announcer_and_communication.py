@@ -1070,11 +1070,12 @@ def test_classroom_audio_grace_suppresses_neighbor_audio_anomaly(client, fac, mo
         names = set(zf.namelist())
         sub_first = f"ANSWER_SCRIPTS_BY_SET/{cand2['assigned_set']}/2026AUD02/webcam/webcam_first.jpg"
         sub_last = f"ANSWER_SCRIPTS_BY_SET/{cand2['assigned_set']}/2026AUD02/webcam/webcam_last.jpg"
-        unsub_first = f"UNSUBMITTED_DRAFTS/{cand1['assigned_set']}/2026AUD01/webcam/webcam_first.jpg"
+        unsub_first = f"ANSWER_SCRIPTS_BY_SET/{cand1['assigned_set']}/2026AUD01/webcam/webcam_first.jpg"
         flat_first = f"WEBCAM_SNAPSHOTS/{cand2['assigned_set']}/2026AUD02_first.jpg"
         flat_last = f"WEBCAM_SNAPSHOTS/{cand2['assigned_set']}/2026AUD02_last.jpg"
         for expected in (sub_first, sub_last, unsub_first, flat_first, flat_last):
             assert expected in names, f"Missing {expected} from archive"
+        assert not any(n.startswith("UNSUBMITTED_DRAFTS/") for n in names)
         assert zf.read(sub_first) == first_jpg
         assert zf.read(sub_last) == last_jpg
         assert zf.read(flat_first) == first_jpg

@@ -2220,6 +2220,59 @@ def test_posix_exam_title_word_boundaries_preclean_and_win_stop_lock(tmp_path):
     assert win_wd._stopped is True
 
 
+def test_false_positive_guards_and_os_shutdown_autosubmit_hooks(tmp_path):
+    """Verify mobsync.exe, course titles, POSIX top/signal guards, 2-sweep settle, and OS shutdown notification."""
+    import proctor_agent as pa
+
+    # 1. Windows & POSIX false-positive process/title guards
+    assert pa.is_blacklisted_process("mobsync.exe") is False
+    assert pa.is_blacklisted_process("observer.exe") is False
+    assert pa.is_blacklisted_process("obs64.exe") is True
+    assert pa.is_blacklisted_process("obs-studio.exe") is True
+    assert pa.is_blacklisted_process("obs.exe") is True
+
+    assert pa._matches_blacklisted_title("operating systems - assignment 1") is False
+    assert pa._matches_blacklisted_title("signal processing lab") is False
+    assert pa._matches_blacklisted_title("opera browser - new tab") is True
+    assert pa._matches_blacklisted_title("signal - encrypted chat") is True
+
+    assert px.is_blacklisted_posix("top", "/usr/bin/top") is False
+    assert px.is_blacklisted_posix("stats", "/usr/local/bin/stats") is False
+    assert px.is_blacklisted_posix("Signal", "/Applications/Signal.app/Contents/MacOS/Signal") is True
+    assert px.matches_blacklisted_title("operating systems - question 2") is False
+    assert px.matches_blacklisted_title("signal processing - question 3") is False
+    assert px.matches_blacklisted_title("opera gx") is True
+
+    # 2. _scan_processes requires 2 consecutive failed sweeps before emitting BLACKLISTED_PROCESS_DETECTED
+    wd = pa.Watchdog("http://localhost:8000", "slot-s", "ROLLS", "KEYS", str(tmp_path))
+    reported = []
+    with patch.object(wd, "_process_snapshot", return_value=[(9991, 1, "zoom.exe")]), \
+         patch.object(wd, "_visible_window_pids", return_value=set()), \
+         patch.object(wd, "_kill_tree", return_value=False), \
+         patch.object(wd, "_daemon_kill_pids", return_value=set()), \
+         patch.object(wd, "report", side_effect=lambda *a, **k: reported.append(a[0])):
+        wd._scan_processes()
+        assert "BLACKLISTED_PROCESS_DETECTED" not in reported
+        wd._scan_processes()
+        assert "BLACKLISTED_PROCESS_DETECTED" in reported
+    wd.stop()
+
+    # 3. Watchdog.notify_os_shutdown fires idempotent POST /api/agent/os-shutdown
+    WatchdogCls = px._make_watchdog_class()
+    px_wd = WatchdogCls("http://localhost:8000", "slot-p", "ROLLP", "KEYP", str(tmp_path))
+    px_wd._exam_status = "ACTIVE"
+    px_wd._exam_started = True
+    calls = []
+    with patch.object(pa, "post_json", side_effect=lambda url, payload, **kw: calls.append((url, payload)) or {"ok": True}):
+        assert px_wd.notify_os_shutdown("wm_endsession") is True
+        assert px_wd.notify_os_shutdown("sigterm") is False
+    assert len(calls) == 1
+    assert calls[0][0] == "http://localhost:8000/api/agent/os-shutdown"
+    assert calls[0][1]["roll_number"] == "ROLLP"
+    px_wd.stop()
+
+
+
 
 
 

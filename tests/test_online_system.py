@@ -970,3 +970,137 @@ def test_deadline_auto_submit(client, fac):
     cands = client.get(f"/api/faculty/slots/{slot['id']}/candidates", headers=fac).json()["candidates"]
     st = next(c for c in cands if c["roll_number"] == "UAITEST000")
     assert st["status"] == "SUBMITTED" and st["submit_mode"] == "TIMEOUT"
+
+
+def test_batched_extend_time_and_os_shutdown_autosubmit(client, fac):
+    """Verify batched slot-wide extend_time and /api/agent/os-shutdown auto-submission."""
+    import exam_service
+
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "UAIEXAM-SHUT-ISOLATED",
+            "exam_title": "Shutdown Auto-Submit Slot",
+            "subject_id": "sub-002",
+            "faculty_in_charge": "Dr. Test",
+            "target_year": "2nd Year",
+            "entry_password": "enter-1",
+            "viva_password": "viva-1",
+            "finish_password": "finish-1",
+            "duration_mins": 30,
+            "num_sets": 2,
+            "sql_dialect": "sqlite",
+            "max_violations": 6,
+            "auto_enroll": False,
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot = r_slot.json()["slot"]
+    s1 = client.post(
+        f"/api/faculty/slots/{slot['id']}/candidates",
+        headers=fac,
+        json={"roll_number": "2026SHUT01", "full_name": "Active Shut Student", "password": "pw-test"},
+    )
+    assert s1.status_code == 200, s1.text
+    s2 = client.post(
+        f"/api/faculty/slots/{slot['id']}/candidates",
+        headers=fac,
+        json={"roll_number": "2026SHUT02", "full_name": "Absent Shut Student", "password": "pw-test"},
+    )
+    assert s2.status_code == 200, s2.text
+    assert client.post(f"/api/faculty/slots/{slot['id']}/launch", headers=fac).status_code == 200
+
+    # Student 1 logs in and starts exam; Student 2 stays REGISTERED (not started)
+    h1 = auth(
+        student_login(
+            client, slot["exam_lab_id"], "2026SHUT01", "pw-test", entry="enter-1"
+        )
+    )
+    assert client.post("/api/student/start", headers=h1).status_code == 200
+    assert (
+        client.put(
+            "/api/student/files",
+            headers=h1,
+            json={"files": [{"file_path": "main.py", "file_content": "print('os restart')\n"}]},
+        ).status_code
+        == 200
+    )
+
+    # Batched slot-wide extend_time(+10 and -5) must update all non-submitted candidates
+    r_ext = client.post(
+        f"/api/faculty/slots/{slot['id']}/extend",
+        headers=fac,
+        json={"minutes": 10},
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    assert r_ext.json()["updated"] >= 2
+
+    c1_after = exam_service.service.get_candidate(slot["id"], "2026SHUT01", fresh=True)
+    c2_after = exam_service.service.get_candidate(slot["id"], "2026SHUT02", fresh=True)
+    assert int(c1_after.get("extra_mins") or 0) == 10
+    assert int(c2_after.get("extra_mins") or 0) == 10
+
+    r_red = client.post(
+        f"/api/faculty/slots/{slot['id']}/extend",
+        headers=fac,
+        json={"minutes": -5},
+    )
+    assert r_red.status_code == 200, r_red.text
+    c1_red = exam_service.service.get_candidate(slot["id"], "2026SHUT01", fresh=True)
+    assert int(c1_red.get("extra_mins") or 0) == 5
+
+    # Agent reports OS restart/shutdown -> active exam auto-submits as OS_RESTART
+    import main as _m
+
+    akey = _m.agent_key(slot["id"], "2026SHUT01")
+    r_bad = client.post(
+        "/api/agent/os-shutdown",
+        json={
+            "slot_id": slot["id"],
+            "roll_number": "2026SHUT01",
+            "agent_key": "wrong-key",
+            "reason": "wm_endsession",
+        },
+    )
+    assert r_bad.status_code == 401
+
+    r_shut = client.post(
+        "/api/agent/os-shutdown",
+        json={
+            "slot_id": slot["id"],
+            "roll_number": "2026SHUT01",
+            "agent_key": akey,
+            "reason": "wm_endsession",
+        },
+    )
+    assert r_shut.status_code == 200, r_shut.text
+    data = r_shut.json()
+    assert data["auto_submitted"] is True
+    assert data["status"] == "SUBMITTED"
+    assert data["submit_mode"] == "FORCED"
+
+    # Verify OS_SHUTDOWN_AUTOSUBMIT event was logged in security_telemetry
+    import database as _db
+
+    telem_rows = _db.repo.select(
+        "security_telemetry",
+        {"slot_id": slot["id"], "roll_number": "2026SHUT01"},
+        limit=50,
+    )
+    assert any(r.get("event_type") == "OS_SHUTDOWN_AUTOSUBMIT" for r in telem_rows)
+
+    # Idempotent repeat call returns already-submitted without error
+    r_shut2 = client.post(
+        "/api/agent/os-shutdown",
+        json={
+            "slot_id": slot["id"],
+            "roll_number": "2026SHUT01",
+            "agent_key": akey,
+            "reason": "sigterm",
+        },
+    )
+    assert r_shut2.status_code == 200
+    assert r_shut2.json()["auto_submitted"] is False
+    assert r_shut2.json()["status"] == "SUBMITTED"
+

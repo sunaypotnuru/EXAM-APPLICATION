@@ -324,8 +324,10 @@ BLACKLIST_WINDOW_TITLES = (
     "yandex browser",
 )
 
-_SHORT_WINDOW_TITLE_TOKENS = ("bard", "bing", "warp")
-_SHORT_WINDOW_TITLE_RE = re.compile(r"\b(?:" + "|".join(_SHORT_WINDOW_TITLE_TOKENS) + r")\b")
+_SHORT_WINDOW_TITLE_TOKENS = ("bard", "bing", "warp", "x.com", "mail -", "extensions", "opera", "signal")
+_SHORT_WINDOW_TITLE_RE = re.compile(
+    r"(?:\bbard\b|\bbing\b|\bwarp\b|\bx\.com\b|^mail -\s|//extensions\b|^extensions\s*$|\bextensions\s*-\s*|\bopera\b|^signal(?:\s*[-:|]\s*|\s*$)|\bsignal\s+(?:web|app|desktop|messenger|private)\b)"
+)
 _LONG_WINDOW_TITLE_TOKENS = tuple(t for t in BLACKLIST_WINDOW_TITLES if t not in _SHORT_WINDOW_TITLE_TOKENS)
 
 
@@ -341,9 +343,9 @@ BLACKLIST_NAME_PATTERNS = [
     r"teamviewer",
     r"anydesk",
     r"discord",
-    r"obs(?:-studio|\d*)",
+    r"\bobs(?:-studio|\d+)?\b",
     r"vncviewer",
-    r"cursor(?:\s*ai|\s*ide)?",
+    r"\bcursor(?:\s*ai|\s*ide)?\b",
     r"chatgpt",
     r"ollama",
     r"spacedesk",
@@ -509,6 +511,7 @@ SYSTEM_PROTECTED_PROCESSES = {
     "nvcontainer.exe", "nvdisplay.container.exe",
     "exam_proctor_agent.exe", "uai_proctor_agent.exe",
     "examproctor.exe", "examproctorservice.exe", "qtwebengineprocess.exe",
+    "mobsync.exe",
 }
 
 
@@ -2647,6 +2650,9 @@ class Watchdog:
         self._offline_probe_count: int = 0
         self._offline_restored: bool = False
         self._offline_restore_timeout: float = self._get_offline_restore_timeout_sec()
+        self._start_mono: float = time.monotonic()
+        self._failed_proc_strikes: Dict[Tuple[int, str], int] = {}
+        self._os_shutdown_notified: bool = False
         self._camera_proctoring_enabled: bool = True
         # Snapshot Windows pre-exam accessibility & trackpad state BEFORE ENTER_EXAM_LOCK writes locks
         self._has_announced_lock: bool = False
@@ -2821,8 +2827,70 @@ class Watchdog:
                 self._exam_status = "EVICTED"
                 return "EVICTED", False, True
             return str(getattr(self, "_exam_status", "") or "").upper(), bool(getattr(self, "_is_paused", False)), False
+
+    def notify_os_shutdown(self, reason: str = "os_shutdown") -> bool:
+        """Best-effort immediate notification to server so active exams auto-submit before OS restart/shutdown."""
+        with self._lock:
+            if getattr(self, "_os_shutdown_notified", False):
+                return False
+            if getattr(self, "_clean_exit", False):
+                return False
+            status_u = str(getattr(self, "_exam_status", "") or "").upper()
+            if status_u and status_u != "ACTIVE":
+                return False
+            if getattr(self, "_exam_started", None) is False:
+                return False
+            self._os_shutdown_notified = True
+        try:
+            post_json(
+                f"{self.server}/api/agent/os-shutdown",
+                {
+                    "slot_id": self.slot_id,
+                    "roll_number": self.roll,
+                    "agent_key": self.key,
+                    "reason": str(reason or "os_shutdown")[:80],
+                },
+                ca_cert=self.ca_cert,
+                state_dir=self.state_dir,
+                timeout=2,
+                retries=1,
+            )
+            return True
+        except Exception:
+            return False
         except Exception:
             return str(getattr(self, "_exam_status", "") or "").upper(), bool(getattr(self, "_is_paused", False)), False
+
+    def notify_os_shutdown(self, reason: str = "os_shutdown") -> bool:
+        """Best-effort immediate notification to server so active exams auto-submit before OS restart/shutdown."""
+        with self._lock:
+            if getattr(self, "_os_shutdown_notified", False):
+                return False
+            if getattr(self, "_clean_exit", False):
+                return False
+            status_u = str(getattr(self, "_exam_status", "") or "").upper()
+            if status_u and status_u != "ACTIVE":
+                return False
+            if getattr(self, "_exam_started", None) is False:
+                return False
+            self._os_shutdown_notified = True
+        try:
+            post_json(
+                f"{self.server}/api/agent/os-shutdown",
+                {
+                    "slot_id": self.slot_id,
+                    "roll_number": self.roll,
+                    "agent_key": self.key,
+                    "reason": str(reason or "os_shutdown")[:80],
+                },
+                ca_cert=self.ca_cert,
+                state_dir=self.state_dir,
+                timeout=2,
+                retries=1,
+            )
+            return True
+        except Exception:
+            return False
 
     def heartbeat_loop(self) -> None:
         failures = 0
@@ -3956,10 +4024,14 @@ class Watchdog:
             self._focus_exam_window()
             return
 
-        # 6b. ExamProctor internal helper console / launcher window (if any)
+        # 6b. ExamProctor internal helper console / launcher window or brief System32 startup console flash
         if name in ("cmd.exe", "conhost.exe", "windowsterminal.exe", "openconsole.exe"):
             lower_title = title.lower()
-            if any(k in lower_title for k in ("uai", "kiosk", "launcher", "exam", "proctor")):
+            in_startup_window = (time.monotonic() - getattr(self, "_start_mono", 0.0)) < 10.0
+            if (
+                any(k in lower_title for k in ("uai", "kiosk", "launcher", "exam", "proctor"))
+                or (in_startup_window and self._is_verified_system_exe(pid.value, name))
+            ):
                 try:
                     user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE immediately
                 except Exception:
@@ -4726,6 +4798,11 @@ class Watchdog:
                         self.report(ev_type, f"Terminated prohibited application '{name}' (PID {pid})", throttle_s=15, process=name)
                 else:
                     failed_entries.append((pid, name, is_blacklisted, ev_type))
+        seen_failed_keys = set()
+        strikes_map = getattr(self, "_failed_proc_strikes", None)
+        if strikes_map is None:
+            strikes_map = {}
+            self._failed_proc_strikes = strikes_map
         if failed_entries:
             elevated_killed = self._daemon_kill_pids([e[0] for e in failed_entries])
             for pid, name, is_blacklisted, ev_type in failed_entries:
@@ -4736,10 +4813,18 @@ class Watchdog:
                 elif is_blacklisted:
                     if name in self._BACKGROUND_HELPER_SKIP_IF_INVISIBLE:
                         continue
+                    fk = (pid, (name or "").lower().strip())
+                    seen_failed_keys.add(fk)
+                    strikes = strikes_map.get(fk, 0) + 1
+                    strikes_map[fk] = strikes
                     prohibited_running.append(name)
-                    self.report("BLACKLISTED_PROCESS_DETECTED", f"Prohibited application '{name}' is running (PID {pid}) and could not be terminated automatically", throttle_s=30, process=name)
+                    if strikes >= 2:
+                        self.report("BLACKLISTED_PROCESS_DETECTED", f"Prohibited application '{name}' is running (PID {pid}) and could not be terminated automatically", throttle_s=30, process=name)
                 else:
                     prohibited_running.append(name)
+        for stale_fk in list(strikes_map.keys()):
+            if stale_fk not in seen_failed_keys:
+                strikes_map.pop(stale_fk, None)
         if killed_names:
             self._stop_remote_services(killed_names)
         if not prohibited_running:
@@ -5028,12 +5113,22 @@ class Watchdog:
             WNDPROC_CB = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
 
             def _end_wnd_proc(hwnd, umsg, wparam, lparam):
-                if umsg in (0x0011, 0x0016):  # WM_QUERYENDSESSION, WM_ENDSESSION
-                    try:
-                        self.stop()
-                    except Exception:
-                        pass
+                if umsg == 0x0011:  # WM_QUERYENDSESSION: never teardown hooks prematurely if user cancels
                     return 1
+                if umsg == 0x0016:  # WM_ENDSESSION
+                    if wparam:
+                        shut_th = threading.Thread(
+                            target=self.notify_os_shutdown,
+                            args=("wm_endsession",),
+                            daemon=True,
+                        )
+                        shut_th.start()
+                        shut_th.join(timeout=1.8)
+                        try:
+                            self.stop()
+                        except Exception:
+                            pass
+                    return 0
                 return user32.DefWindowProcW(hwnd, umsg, wparam, lparam)
 
             class WNDCLASSW(ctypes.Structure):
@@ -5208,6 +5303,17 @@ class Watchdog:
 
         for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             _delete_vals(root, r"Software\Microsoft\Windows\CurrentVersion\Policies\System", sys_keys)
+            if root == winreg.HKEY_LOCAL_MACHINE:
+                try:
+                    with winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+                        0,
+                        winreg.KEY_SET_VALUE,
+                    ) as sk:
+                        winreg.SetValueEx(sk, "shutdownwithoutlogon", 0, winreg.REG_DWORD, 1)
+                except OSError:
+                    pass
             for subkey_path in (
                 r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
                 r"SOFTWARE\Policies\Microsoft\Windows\Explorer",

@@ -695,6 +695,7 @@ def run_locked_exam(intent: LaunchIntent) -> int:
             app_role="student",
             icon_path=load_cached_branding_icon("student"),
             on_screen_change=_on_screen_change,
+            on_os_shutdown=lambda reason: watchdog.notify_os_shutdown(reason) if watchdog is not None and hasattr(watchdog, "notify_os_shutdown") else False,
             watchdog=watchdog,
         )
     finally:
@@ -753,8 +754,15 @@ def create_in_app_exam_controller(default_server_url: str):
             was_locked = bool(active.get("locked"))
             active["locked"] = False
         if wd is not None:
+            is_os_shut = str(reason or "").startswith("os_shutdown")
+            if is_os_shut and hasattr(wd, "notify_os_shutdown"):
+                try:
+                    wd.notify_os_shutdown(reason)
+                except Exception as exc:
+                    _LOG.warning("OS shutdown notification warning (%s): %s", reason, exc)
             try:
-                wd._clean_exit = True
+                if not is_os_shut:
+                    wd._clean_exit = True
                 wd.stop()
             except Exception as exc:
                 _LOG.warning("Watchdog stop warning (%s): %s", reason, exc)
@@ -957,6 +965,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 on_exit_exam=exit_exam_cb,
                 on_can_exit_exam=can_exit_cb,
                 on_restore=run_restore_flow,
+                on_os_shutdown=lambda reason: exit_exam_cb(f"os_shutdown:{reason}"),
             )
         finally:
             exit_exam_cb("window_closed")
