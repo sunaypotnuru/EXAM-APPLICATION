@@ -64,7 +64,7 @@ jobs:
         run: |
           RUN_CROSS_OS="true"
           RUN_AGENTS="true"
-          MATRIX='["ubuntu-latest","windows-latest","macos-latest"]'
+          MATRIX='["ubuntu-latest","windows-latest","macos-15"]'
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_os_matrix }}" != "true" ]; then
             RUN_CROSS_OS="false"
             RUN_AGENTS="false"
@@ -446,14 +446,10 @@ jobs:
             artifact: windows-installers
             out_glob: build/windows/out/*
             build_target: all
-          - os: macos-latest
-            artifact: macos-arm64-student-installers
+          - os: macos-14
+            artifact: macos-arm64-installers
             out_glob: build/macos/out/*
-            build_target: student
-          - os: macos-latest
-            artifact: macos-arm64-faculty-installers
-            out_glob: build/macos/out/*
-            build_target: faculty
+            build_target: all
           - os: macos-15-intel
             artifact: macos-x86_64-student-installers
             out_glob: build/macos/out/*
