@@ -272,10 +272,12 @@ function Profile({ user, setUser, onLogout }) {
                 </select>
               </Field>
               <Field label="Department">
-                <input value={form.department} list="department-list" onChange={(e) => setForm({ ...form, department: e.target.value })} />
-                <datalist id="department-list">
-                  {departments.map((d) => <option key={d} value={d} />)}
-                </datalist>
+                <select value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })}>
+                  {form.department && !departments.includes(form.department) && (
+                    <option value={form.department}>{form.department}</option>
+                  )}
+                  {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+                </select>
               </Field>
             </>
           ) : (
@@ -758,15 +760,12 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
 
           {/* Department */}
           <Field label="Department">
-            <input
-              list="edit-dept-list"
-              value={department}
-              onChange={(e) => setDepartment(e.target.value)}
-              placeholder="e.g. Computer Science & AI"
-            />
-            <datalist id="edit-dept-list">
-              {departments.map((d) => <option key={d} value={d} />)}
-            </datalist>
+            <select value={department} onChange={(e) => setDepartment(e.target.value)}>
+              {department && !departments.includes(department) && (
+                <option value={department}>{department}</option>
+              )}
+              {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
           </Field>
 
           {/* Role / Access Level */}
@@ -957,20 +956,6 @@ function Access({ user, setUser }) {
     }
   }, [refreshUsers]);
 
-  useEffect(() => {
-    facultyApi.designations?.().then((r) => {
-      if (r?.designations?.length) {
-        setDesignations(r.designations);
-        try { localStorage.setItem('uai_faculty_designations', JSON.stringify(r.designations)); } catch {}
-      }
-    }).catch(() => {});
-    facultyApi.departments?.().then((r) => {
-      if (r?.departments?.length) {
-        setDepartments(r.departments);
-        try { localStorage.setItem('uai_faculty_departments', JSON.stringify(r.departments)); } catch {}
-      }
-    }).catch(() => {});
-  }, []);
   const [prefix, setPrefix] = useState('');
   const [confirmModal, setConfirmModal] = useState(null);
   const [editUser, setEditUser] = useState(null);
@@ -980,10 +965,37 @@ function Access({ user, setUser }) {
     full_name: '',
     password: '',
     role: 'FACULTY',
-    designation: 'Assistant Professor',
-    department: 'Computer Science & AI',
+    designation: designations[0] || 'Assistant Professor',
+    department: departments[0] || 'Computer Science & AI',
     can_publish_transcripts: false,
   });
+
+  useEffect(() => {
+    facultyApi.designations?.().then((r) => {
+      if (r?.designations?.length) {
+        setDesignations(r.designations);
+        try { localStorage.setItem('uai_faculty_designations', JSON.stringify(r.designations)); } catch {}
+        setF((prev) => ({
+          ...prev,
+          designation: prev.designation && r.designations.includes(prev.designation)
+            ? prev.designation
+            : (r.designations[0] || prev.designation),
+        }));
+      }
+    }).catch(() => {});
+    facultyApi.departments?.().then((r) => {
+      if (r?.departments?.length) {
+        setDepartments(r.departments);
+        try { localStorage.setItem('uai_faculty_departments', JSON.stringify(r.departments)); } catch {}
+        setF((prev) => ({
+          ...prev,
+          department: prev.department && r.departments.includes(prev.department)
+            ? prev.department
+            : (r.departments[0] || prev.department),
+        }));
+      }
+    }).catch(() => {});
+  }, []);
   const admin = user?.role === 'SUPER_ADMIN';
 
   const roleBadge = (role, canTr = false) => {
@@ -1152,10 +1164,12 @@ function Access({ user, setUser }) {
             </select>
           </Field>
           <Field label="Department">
-            <input list="access-dept-list" value={f.department} onChange={(e) => setF({ ...f, department: e.target.value })} placeholder="e.g. Computer Science & AI" />
-            <datalist id="access-dept-list">
-              {departments.map((d) => <option key={d} value={d} />)}
-            </datalist>
+            <select value={f.department} onChange={(e) => setF({ ...f, department: e.target.value })}>
+              {f.department && !departments.includes(f.department) && (
+                <option value={f.department}>{f.department}</option>
+              )}
+              {departments.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
           </Field>
           <Field label="Role">
             <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
