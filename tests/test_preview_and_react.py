@@ -212,7 +212,33 @@ def test_monaco_html_tag_completion_and_js_dom_intellisense():
 
     script = r"""
 import { buildHtmlTagTabExpansion } from './frontend/src/services/editorExtensions.js';
+import { registerPolyglotCompletions } from './frontend/src/services/intellisense/engine.js';
 import { JS_TS_MEMBERS, JS_TS_INSTANCE_METHODS, JS_TS_GLOBALS } from './frontend/src/services/intellisense/languagesData.js';
+
+const providers = {};
+const monacoMock = {
+  languages: {
+    CompletionItemKind: { Text: 1, Method: 2, Function: 3, Constructor: 4, Field: 5, Variable: 6, Class: 7, Module: 9, Property: 10, Keyword: 14, Constant: 21 },
+    CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
+    registerCompletionItemProvider(lang, provider) { providers[lang] = provider; return { dispose() {} }; }
+  },
+  editor: { registerCommand() { return { dispose() {} }; }, getModelMarkers() { return []; } }
+};
+registerPolyglotCompletions(monacoMock, () => ({ isCompletionEnabled: () => true }));
+const makeModel = (lines, lang) => ({
+  getLanguageId: () => lang,
+  getLineContent: (ln) => lines[ln - 1] || '',
+  getValue: () => lines.join('\n'),
+  getVersionId: () => 1,
+  getWordUntilPosition: (pos) => {
+    const w = ((lines[pos.lineNumber - 1] || '').slice(0, pos.column - 1).match(/[a-zA-Z_0-9]*$/) || [''])[0];
+    return { word: w, startColumn: pos.column - w.length, endColumn: pos.column };
+  }
+});
+
+const jsSuggestions = providers.javascript.provideCompletionItems(makeModel(['getElement'], 'javascript'), { lineNumber: 1, column: 11 }).suggestions;
+const htmlScriptSuggestions = providers.html.provideCompletionItems(makeModel(['<script>', 'getElement', '</script>'], 'html'), { lineNumber: 2, column: 11 }).suggestions;
+const htmlMarkupSuggestions = providers.html.provideCompletionItems(makeModel(['<div>getElement</div>'], 'html'), { lineNumber: 1, column: 16 }).suggestions;
 
 const htmlExp = buildHtmlTagTabExpansion('html', '  ', false);
 const ltExp = buildHtmlTagTabExpansion('div', '', true);
@@ -224,6 +250,8 @@ const unknownBare = buildHtmlTagTabExpansion('myVar', '', false);
 const docHasGetById = JS_TS_MEMBERS.document.some((m) => m.label === 'getElementById');
 const instHasInnerHtml = JS_TS_INSTANCE_METHODS.some((m) => m.label === 'innerHTML');
 const globalGetById = JS_TS_GLOBALS.find((g) => g.label === 'document.getElementById');
+const jsGetByIdItem = jsSuggestions.find((s) => s.label === 'document.getElementById');
+const htmlGetByIdItem = htmlScriptSuggestions.find((s) => s.label === 'document.getElementById');
 
 console.log(JSON.stringify({
   htmlExp,
@@ -235,7 +263,9 @@ console.log(JSON.stringify({
   docHasGetById,
   instHasInnerHtml,
   globalGetByIdFilter: globalGetById?.filterText || '',
-  globalGetByIdInsert: globalGetById?.insert || ''
+  jsGetByIdInsert: jsGetByIdItem?.insertText || '',
+  htmlGetByIdInsert: htmlGetByIdItem?.insertText || '',
+  htmlMarkupCount: htmlMarkupSuggestions.length
 }));
 """
     proc = subprocess.run(
@@ -256,4 +286,6 @@ console.log(JSON.stringify({
     assert data["docHasGetById"] is True
     assert data["instHasInnerHtml"] is True
     assert "getElementById" in data["globalGetByIdFilter"]
-    assert data["globalGetByIdInsert"] == "document.getElementById($0)"
+    assert data["jsGetByIdInsert"] == "document.getElementById($0)"
+    assert data["htmlGetByIdInsert"] == "document.getElementById($0)"
+    assert data["htmlMarkupCount"] == 0

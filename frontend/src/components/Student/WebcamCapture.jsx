@@ -46,6 +46,26 @@ export default function WebcamCapture({
     pausedRef.current = !!paused;
   }, [paused]);
 
+  const dispatchTelemetryEvent = (eventType, details) => {
+    studentApi.sendTelemetry(eventType, details)
+      .then((res) => {
+        if (res && Number(res.points_added || 0) > 0 && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('uai:anomaly-alert', {
+            detail: {
+              event_type: res.event_type || eventType,
+              points_added: Number(res.points_added || 0),
+              violation_points: res.violation_points,
+              max_violations: res.max_violations,
+              severity: res.severity || 'HIGH',
+              label: res.label || '',
+              reason: res.reason || details?.detail || '',
+            },
+          }));
+        }
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     if (!cameraProctoringEnabled) return undefined;
     let alive = true;
@@ -58,25 +78,7 @@ export default function WebcamCapture({
     let streamReadyAt = 0;
     const lastReported = lastReportedRef.current;
 
-    const dispatchTelemetry = (eventType, details) => {
-      studentApi.sendTelemetry(eventType, details)
-        .then((res) => {
-          if (res && Number(res.points_added || 0) > 0 && typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('uai:anomaly-alert', {
-              detail: {
-                event_type: res.event_type || eventType,
-                points_added: Number(res.points_added || 0),
-                violation_points: res.violation_points,
-                max_violations: res.max_violations,
-                severity: res.severity || 'HIGH',
-                label: res.label || '',
-                reason: res.reason || details?.detail || '',
-              },
-            }));
-          }
-        })
-        .catch(() => {});
-    };
+    const dispatchTelemetry = dispatchTelemetryEvent;
 
     /**
      * Captures the current frame and uploads it as evidence, followed by anomaly telemetry.
@@ -660,11 +662,24 @@ export default function WebcamCapture({
             voiceActivityTicks += 1;
             if (voiceActivityTicks >= 3) {
               voiceActivityTicks = 0;
-              reportAnomalyRef.current?.('AUDIO_ANOMALY', {
+              const audioDetails = {
                 detail: `Sustained speech or voice activity detected (rms: ${rms.toFixed(3)}, vocal: ${vocalAvg.toFixed(1)})`,
                 rms,
                 vocal_energy: vocalAvg,
-              });
+              };
+              if (reportAnomalyRef.current) {
+                reportAnomalyRef.current('AUDIO_ANOMALY', audioDetails);
+              } else {
+                const now = Date.now();
+                if (now - (lastReportedRef.current.AUDIO_ANOMALY || 0) >= COOLDOWN_MS.AUDIO_ANOMALY) {
+                  lastReportedRef.current.AUDIO_ANOMALY = now;
+                  dispatchTelemetryEvent('AUDIO_ANOMALY', {
+                    ...audioDetails,
+                    timestamp: new Date().toISOString(),
+                    has_snapshot_evidence: false,
+                  });
+                }
+              }
             }
           } else {
             quietTicks += 1;
