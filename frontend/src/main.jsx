@@ -65,6 +65,7 @@ loader.config({ monaco });
 if (monaco.typescript) {
   const compilerOptions = {
     target: monaco.typescript.ScriptTarget.ES2022 ?? monaco.typescript.ScriptTarget.ESNext,
+    lib: ['es2022', 'dom', 'dom.iterable'],
     module: monaco.typescript.ModuleKind.ESNext,
     moduleResolution: monaco.typescript.ModuleResolutionKind.NodeJs,
     jsx: monaco.typescript.JsxEmit.ReactJSX,

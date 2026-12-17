@@ -1070,66 +1070,99 @@ export function registerPolyglotCompletions(monaco, getOptions) {
   );
 
   // ---------------------------------------------------------------------------
-  // 5. JAVASCRIPT / TYPESCRIPT / REACT SUPPLEMENTAL PROVIDER
+  // 5. JAVASCRIPT / TYPESCRIPT / REACT (+ INLINE <script> IN HTML) PROVIDER
   // ---------------------------------------------------------------------------
+  const isInsideHtmlScriptBlock = (model, position) => {
+    const startLine = Math.max(1, position.lineNumber - 500);
+    const parts = [];
+    for (let ln = startLine; ln < position.lineNumber; ln += 1) {
+      parts.push(model.getLineContent(ln));
+    }
+    const curLine = model.getLineContent(position.lineNumber) || '';
+    parts.push(curLine.substring(0, Math.max(0, position.column - 1)));
+    const before = parts.join('\n');
+
+    let inScript = false;
+    const tagRe = /<\/?(script)(?:\s[^>]*?)?(\/?)>/gi;
+    let m;
+    while ((m = tagRe.exec(before)) !== null) {
+      if (m[0].startsWith('</')) inScript = false;
+      else if (m[2] !== '/') inScript = true;
+    }
+    return inScript;
+  };
+
+  const provideJsTsCompletions = (model, position, symLang) => {
+    if (!getOptions().isCompletionEnabled()) return { suggestions: [] };
+    const ctx = getCursorTokenContext(monaco, model, position);
+    if (ctx.shouldSuppress) return { suggestions: [] };
+
+    const line = model.getLineContent(position.lineNumber);
+    const lineUntilCursor = line.substring(0, position.column - 1);
+    const { range, word } = wordRangeAt(model, position);
+    const syms = extractGenericSymbols(model, symLang);
+    const hasParen = hasParenAfterCursor(model, position);
+
+    if (!isFloatLiteralBeforeDot(lineUntilCursor)) {
+      const dotM = lineUntilCursor.match(/([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)?$/);
+      if (dotM) {
+        const obj = dotM[1];
+        const prefix = dotM[2] || '';
+        const dotRange = {
+          startLineNumber: position.lineNumber,
+          endLineNumber: position.lineNumber,
+          startColumn: position.column - prefix.length,
+          endColumn: position.column
+        };
+        const members = JS_TS_MEMBERS[obj] || JS_TS_INSTANCE_METHODS;
+        return {
+          suggestions: rankAndMap(members, prefix, dotRange, {
+            isLocalScope: Boolean(JS_TS_MEMBERS[obj]),
+            hasParenAfter: hasParen
+          })
+        };
+      }
+    }
+
+    const candidates = [];
+    if (syms) {
+      for (const fn of syms.functions) {
+        candidates.push({
+          label: fn.name,
+          kind: Kind.Function,
+          insert: fn.name,
+          doc: `function ${fn.name}(${fn.rawParams})`,
+          isLocalScope: true
+        });
+      }
+      for (const v of syms.variables) {
+        candidates.push({ label: v, kind: Kind.Variable, insert: v, doc: 'Local variable', isLocalScope: true });
+      }
+    }
+    candidates.push(...JS_TS_GLOBALS);
+
+    return { suggestions: rankAndMap(candidates, word, range, { hasParenAfter: hasParen }) };
+  };
+
   for (const jsLang of ['javascript', 'typescript']) {
     disposables.push(
       monaco.languages.registerCompletionItemProvider(jsLang, {
         triggerCharacters: ['.', '('],
-        provideCompletionItems: (model, position) => {
-          if (!getOptions().isCompletionEnabled()) return { suggestions: [] };
-          const ctx = getCursorTokenContext(monaco, model, position);
-          if (ctx.shouldSuppress) return { suggestions: [] };
-
-          const line = model.getLineContent(position.lineNumber);
-          const lineUntilCursor = line.substring(0, position.column - 1);
-          const { range, word } = wordRangeAt(model, position);
-          const syms = extractGenericSymbols(model, jsLang);
-          const hasParen = hasParenAfterCursor(model, position);
-
-          if (!isFloatLiteralBeforeDot(lineUntilCursor)) {
-            const dotM = lineUntilCursor.match(/([a-zA-Z_$][\w$]*)\.([a-zA-Z_$][\w$]*)?$/);
-            if (dotM) {
-              const obj = dotM[1];
-              const prefix = dotM[2] || '';
-              const dotRange = {
-                startLineNumber: position.lineNumber,
-                endLineNumber: position.lineNumber,
-                startColumn: position.column - prefix.length,
-                endColumn: position.column
-              };
-              const members = JS_TS_MEMBERS[obj] || JS_TS_INSTANCE_METHODS;
-              return {
-                suggestions: rankAndMap(members, prefix, dotRange, {
-                  isLocalScope: Boolean(JS_TS_MEMBERS[obj]),
-                  hasParenAfter: hasParen
-                })
-              };
-            }
-          }
-
-          const candidates = [];
-          if (syms) {
-            for (const fn of syms.functions) {
-              candidates.push({
-                label: fn.name,
-                kind: Kind.Function,
-                insert: fn.name,
-                doc: `function ${fn.name}(${fn.rawParams})`,
-                isLocalScope: true
-              });
-            }
-            for (const v of syms.variables) {
-              candidates.push({ label: v, kind: Kind.Variable, insert: v, doc: 'Local variable', isLocalScope: true });
-            }
-          }
-          candidates.push(...JS_TS_GLOBALS);
-
-          return { suggestions: rankAndMap(candidates, word, range, { hasParenAfter: hasParen }) };
-        }
+        provideCompletionItems: (model, position) => provideJsTsCompletions(model, position, jsLang)
       })
     );
   }
+
+  disposables.push(
+    monaco.languages.registerCompletionItemProvider('html', {
+      triggerCharacters: ['.', '('],
+      provideCompletionItems: (model, position) => {
+        if (!getOptions().isCompletionEnabled()) return { suggestions: [] };
+        if (!isInsideHtmlScriptBlock(model, position)) return { suggestions: [] };
+        return provideJsTsCompletions(model, position, 'javascript');
+      }
+    })
+  );
 
   // ---------------------------------------------------------------------------
   // 6. SQL PROVIDER

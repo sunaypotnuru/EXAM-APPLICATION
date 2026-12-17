@@ -137,65 +137,313 @@ export function setupErrorLens(editor, monaco) {
 }
 
 // =============================================================================
-// 3. Auto Close Tag Extension (Tokenizer + Generics/Operators Guarded)
+// 3. Auto Close Tag & HTML Bracket / Tab Tag Expansion (Always Active)
 // =============================================================================
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr'
+]);
+
+const HTML_EMMET_TAGS = new Set([
+  'a', 'abbr', 'address', 'area', 'article', 'aside', 'audio', 'b', 'base',
+  'blockquote', 'body', 'br', 'button', 'canvas', 'caption', 'cite', 'code',
+  'col', 'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog',
+  'div', 'dl', 'dt', 'em', 'embed', 'fieldset', 'figcaption', 'figure', 'footer',
+  'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr',
+  'html', 'i', 'iframe', 'img', 'input', 'ins', 'kbd', 'label', 'legend', 'li',
+  'link', 'main', 'map', 'mark', 'menu', 'meta', 'meter', 'nav', 'noscript',
+  'object', 'ol', 'optgroup', 'option', 'output', 'p', 'param', 'picture', 'pre',
+  'progress', 'q', 's', 'samp', 'script', 'search', 'section', 'select', 'small',
+  'source', 'span', 'strong', 'style', 'sub', 'summary', 'sup', 'svg', 'table',
+  'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'time', 'title',
+  'tr', 'track', 'u', 'ul', 'var', 'video', 'wbr'
+]);
+
+const HTML_DEFAULT_ATTRS = {
+  a: { attrs: ' href=""', offsetFromStart: 9 },
+  img: { attrs: ' src="" alt=""', offsetFromStart: 6 },
+  link: { attrs: ' rel="stylesheet" href=""', offsetFromStart: 23 },
+  input: { attrs: ' type="text"', offsetFromStart: 7 },
+  form: { attrs: ' action=""', offsetFromStart: 10 },
+  meta: { attrs: ' charset="UTF-8"', offsetFromStart: 16 }
+};
+
+export function getEmbeddedHtmlContext(model, position) {
+  if (!model || !position) return 'markup';
+  const startLine = Math.max(1, position.lineNumber - 500);
+  const parts = [];
+  for (let ln = startLine; ln < position.lineNumber; ln += 1) {
+    parts.push(model.getLineContent(ln));
+  }
+  const curLine = model.getLineContent(position.lineNumber) || '';
+  parts.push(curLine.substring(0, Math.max(0, position.column - 1)));
+  const before = parts.join('\n');
+
+  let active = 'markup';
+  const tagRe = /<\/?(script|style)(?:\s[^>]*?)?(\/?)>/gi;
+  let m;
+  while ((m = tagRe.exec(before)) !== null) {
+    const full = m[0];
+    const tag = m[1].toLowerCase();
+    const selfClosed = m[2] === '/';
+    if (full.startsWith('</')) {
+      if (active === tag) active = 'markup';
+    } else if (!selfClosed) {
+      active = tag;
+    }
+  }
+  return active;
+}
+
+function extractOpeningTagName(tagPrefix) {
+  if (!tagPrefix) return null;
+  if (tagPrefix.endsWith('=') || tagPrefix.endsWith('/')) return null;
+  const match = tagPrefix.match(
+    /(?:^|[\s(=:?{[,>]|return)\s*<([a-zA-Z][a-zA-Z0-9._-]*)(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+))?)*\s*$/
+  );
+  if (!match) return null;
+  const tagName = match[1];
+  if (!tagName || HTML_VOID_TAGS.has(tagName.toLowerCase())) return null;
+  return tagName;
+}
+
+export function buildHtmlTagTabExpansion(rawToken, indent = '', hadLessThan = false) {
+  if (!rawToken) return null;
+  if (rawToken === '!' && !hadLessThan) {
+    const innerIndent = `${indent}  `;
+    const bodyMarker = `${innerIndent}`;
+    const docLines = [
+      '<!DOCTYPE html>',
+      `${indent}<html lang="en">`,
+      `${indent}<head>`,
+      `${innerIndent}<meta charset="UTF-8" />`,
+      `${innerIndent}<meta name="viewport" content="width=device-width, initial-scale=1.0" />`,
+      `${innerIndent}<title>Document</title>`,
+      `${indent}</head>`,
+      `${indent}<body>`,
+      bodyMarker,
+      `${indent}</body>`,
+      `${indent}</html>`
+    ];
+    const text = docLines.join('\n');
+    const bodyLineIdx = text.indexOf(`${indent}<body>\n`) + `${indent}<body>\n`.length + innerIndent.length;
+    return { text, cursorOffset: bodyLineIdx };
+  }
+
+  // Match `<tag`, `tag`, `tag.cls1.cls2`, `tag#id`, `tag#id.cls`, or `tag.cls#id`
+  const emmetM = rawToken.match(/^([a-zA-Z][a-zA-Z0-9]*)((?:(?:#|\.)[a-zA-Z_][\w-]*)*)$/);
+  if (!emmetM) return null;
+
+  const tag = emmetM[1].toLowerCase();
+  if (!hadLessThan && !HTML_EMMET_TAGS.has(tag)) return null;
+
+  const suffix = emmetM[2] || '';
+  const idMatch = suffix.match(/#([a-zA-Z_][\w-]*)/);
+  const classMatches = [...suffix.matchAll(/\.([a-zA-Z_][\w-]*)/g)].map((x) => x[1]);
+  const idPart = idMatch ? ` id="${idMatch[1]}"` : '';
+  const classPart = classMatches.length ? ` class="${classMatches.join(' ')}"` : '';
+
+  const openPrefix = `<${tag}${idPart}${classPart}`;
+  if (HTML_VOID_TAGS.has(tag)) {
+    const def = HTML_DEFAULT_ATTRS[tag];
+    if (def && !idPart && !classPart) {
+      const text = `${openPrefix}${def.attrs} />`;
+      return { text, cursorOffset: openPrefix.length + def.offsetFromStart };
+    }
+    const text = `${openPrefix} />`;
+    return { text, cursorOffset: text.length };
+  }
+
+  const def = (!idPart && !classPart) ? HTML_DEFAULT_ATTRS[tag] : null;
+  if (def) {
+    const text = `${openPrefix}${def.attrs}></${tag}>`;
+    return { text, cursorOffset: openPrefix.length + def.offsetFromStart };
+  }
+
+  const openTag = `${openPrefix}>`;
+  return { text: `${openTag}</${tag}>`, cursorOffset: openTag.length };
+}
+
 export function setupAutoCloseTag(editor, monaco) {
-  const voidTags = new Set([
-    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
-    'link', 'meta', 'param', 'source', 'track', 'wbr'
-  ]);
   const tagLangs = new Set(['html', 'javascript', 'typescript', 'xml', 'php']);
+  let internalEdit = false;
 
-  return editor.onDidChangeModelContent((event) => {
-    if (event.isUndoing || event.isRedoing) return;
+  const runInternalEdit = (edits, nextPos) => {
+    internalEdit = true;
+    try {
+      editor.executeEdits('auto-close-tag', edits);
+      if (nextPos) editor.setPosition(nextPos);
+    } finally {
+      internalEdit = false;
+    }
+  };
+
+  const changeDisp = editor.onDidChangeModelContent((event) => {
+    if (internalEdit || event.isUndoing || event.isRedoing) return;
+    if (editor.getOption(monaco.editor.EditorOption.readOnly)) return;
+
+    const model = editor.getModel();
+    if (!model) return;
+
+    const lang = model.getLanguageId();
+    if (!tagLangs.has(lang)) return;
+    // Avoid triggering on TypeScript generics unless the file is JSX/TSX
+    if (lang === 'typescript' && !/\.tsx$/i.test(model.uri?.path || '')) return;
+
     for (const change of event.changes) {
-      if (change.text !== '>') continue;
-      const model = editor.getModel();
-      if (!model) continue;
-
-      const lang = model.getLanguageId();
-      if (!tagLangs.has(lang)) continue;
-      // Avoid triggering on TypeScript generics unless the file is JSX/TSX
-      if (lang === 'typescript' && !/\.tsx$/i.test(model.uri?.path || '')) continue;
-
       const pos = editor.getPosition();
       if (!pos) continue;
 
-      // Suppress inside comments or strings
       const tokCtx = getCursorTokenContext(monaco, model, pos);
-      if (tokCtx.inComment || tokCtx.inString) continue;
-
       const line = model.getLineContent(pos.lineNumber);
       const textBefore = line.substring(0, pos.column - 1);
-
-      // Guard against arrow functions (`=>`), comparisons (`>=`, `a > b`), self-closing (`/>`)
-      if (textBefore.endsWith('=>') || textBefore.endsWith('>=') || textBefore.endsWith('/>')) continue;
-      if (textBefore.endsWith('=') || textBefore.endsWith('/')) continue;
-
-      // Match valid HTML/JSX opening tag not preceded by identifier/dot (avoids TS generics like Array<string>)
-      const match = textBefore.match(
-        /(?:^|[\s(=:?{[,>]|return)\s*<([a-zA-Z][a-zA-Z0-9._-]*)(?:\s+[a-zA-Z_:][a-zA-Z0-9_.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|\{[^}]*\}|[^\s>]+))?)*\s*$/
-      );
-      if (!match) continue;
-
-      const tagName = match[1];
-      if (!tagName || voidTags.has(tagName.toLowerCase())) continue;
-
-      // Avoid double closing tag if `</Tag>` is already right after cursor
       const textAfter = line.substring(pos.column - 1);
+
+      // 1. HTML `<` auto-closes `>` and `<!--` auto-closes ` -->` cleanly in markup
+      if (lang === 'html') {
+        const htmlCtx = getEmbeddedHtmlContext(model, pos);
+        if (htmlCtx === 'markup') {
+          if (change.text === '<' && !tokCtx.inComment && !tokCtx.inString) {
+            const beforeLt = textBefore.slice(0, -1);
+            if (!beforeLt.endsWith('<') && !textAfter.startsWith('>')) {
+              runInternalEdit(
+                [{ range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column), text: '>', forceMoveMarkers: false }],
+                pos
+              );
+            }
+            continue;
+          }
+          if (change.text === '-' && textBefore.endsWith('<!--') && textAfter.startsWith('>')) {
+            runInternalEdit(
+              [{ range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column + 1), text: ' -->', forceMoveMarkers: false }],
+              pos
+            );
+            continue;
+          }
+        }
+      }
+
+      // 2. Typing `>` inserts closing `</tag>` right after cursor
+      if (change.text !== '>') continue;
+      if (tokCtx.inComment || tokCtx.inString) continue;
+      if (lang === 'html' && getEmbeddedHtmlContext(model, pos) !== 'markup') continue;
+
+      if (!textBefore.endsWith('>')) continue;
+      if (textBefore.endsWith('=>') || textBefore.endsWith('>=') || textBefore.endsWith('/>')) continue;
+
+      const tagPrefix = textBefore.slice(0, -1);
+      const tagName = extractOpeningTagName(tagPrefix);
+      if (!tagName) continue;
+
       if (textAfter.startsWith(`</${tagName}>`)) continue;
 
-      const closingTag = `</${tagName}>`;
-      editor.executeEdits('auto-close-tag', [
-        {
-          range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column),
-          text: closingTag,
-          forceMoveMarkers: false
-        }
-      ]);
-      editor.setPosition(pos);
+      runInternalEdit(
+        [{ range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column), text: `</${tagName}>`, forceMoveMarkers: false }],
+        pos
+      );
     }
   });
+
+  const keyDisp = editor.onKeyDown((e) => {
+    if (editor.getOption(monaco.editor.EditorOption.readOnly)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const model = editor.getModel();
+    const pos = editor.getPosition();
+    const sel = editor.getSelection();
+    if (!model || !pos || !sel || !sel.isEmpty()) return;
+
+    const lang = model.getLanguageId();
+    if (lang !== 'html') return;
+
+    const line = model.getLineContent(pos.lineNumber);
+    const textBefore = line.substring(0, pos.column - 1);
+    const textAfter = line.substring(pos.column - 1);
+
+    // A. Backspace inside empty `<|>` deletes the pair cleanly
+    if (e.keyCode === monaco.KeyCode.Backspace && !e.shiftKey) {
+      if (textBefore.endsWith('<') && textAfter.startsWith('>') && getEmbeddedHtmlContext(model, pos) === 'markup') {
+        e.preventDefault();
+        e.stopPropagation();
+        runInternalEdit(
+          [{ range: new monaco.Range(pos.lineNumber, pos.column - 1, pos.lineNumber, pos.column + 1), text: '' }],
+          { lineNumber: pos.lineNumber, column: pos.column - 1 }
+        );
+      }
+      return;
+    }
+
+    // B. Typing `>` when `>` was already auto-inserted (`<div|>`) overtypes `>` and inserts `</div>`
+    if (e.browserEvent?.key === '>') {
+      if (!textAfter.startsWith('>')) return;
+      if (getEmbeddedHtmlContext(model, pos) !== 'markup') return;
+      const tokCtx = getCursorTokenContext(monaco, model, pos);
+      if (tokCtx.inComment || tokCtx.inString) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      const nextPos = { lineNumber: pos.lineNumber, column: pos.column + 1 };
+      const tagName = extractOpeningTagName(textBefore);
+      const afterGt = textAfter.slice(1);
+      if (tagName && !afterGt.startsWith(`</${tagName}>`)) {
+        runInternalEdit(
+          [{ range: new monaco.Range(pos.lineNumber, pos.column + 1, pos.lineNumber, pos.column + 1), text: `</${tagName}>`, forceMoveMarkers: false }],
+          nextPos
+        );
+      } else {
+        editor.setPosition(nextPos);
+      }
+      return;
+    }
+
+    // C. Tab expansion for HTML tags (`html`, `div`, `<html|>`, `<div.box`, `!`) even when suggestions are OFF
+    if (e.keyCode === monaco.KeyCode.Tab && !e.shiftKey) {
+      const domNode = editor.getDomNode?.();
+      if (domNode?.querySelector('.suggest-widget.visible')) return;
+      if (getEmbeddedHtmlContext(model, pos) !== 'markup') return;
+
+      const tokCtx = getCursorTokenContext(monaco, model, pos);
+      if (tokCtx.inComment || tokCtx.inString) return;
+
+      const indent = (line.match(/^(\s*)/) || ['', ''])[1];
+      const m = textBefore.match(/(?:^|[\s>])(<)?(!|[a-zA-Z][a-zA-Z0-9]*(?:(?:#|\.)[a-zA-Z_][\w-]*)*)$/);
+      if (!m) return;
+
+      const hadLessThan = Boolean(m[1]);
+      const rawToken = m[2];
+      const expanded = buildHtmlTagTabExpansion(rawToken, indent, hadLessThan);
+      if (!expanded) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const replaceLen = (hadLessThan ? 1 : 0) + rawToken.length;
+      const startCol = pos.column - replaceLen;
+      const consumeClosingGt = hadLessThan && textAfter.startsWith('>') ? 1 : 0;
+      const endCol = pos.column + consumeClosingGt;
+
+      const beforeCursorText = expanded.text.slice(0, expanded.cursorOffset);
+      const insertedLines = beforeCursorText.split('\n');
+      const cursorLine = pos.lineNumber + insertedLines.length - 1;
+      const cursorCol = insertedLines.length === 1
+        ? startCol + insertedLines[0].length
+        : insertedLines[insertedLines.length - 1].length + 1;
+
+      editor.pushUndoStop();
+      runInternalEdit(
+        [{ range: new monaco.Range(pos.lineNumber, startCol, pos.lineNumber, endCol), text: expanded.text }],
+        { lineNumber: cursorLine, column: cursorCol }
+      );
+      editor.pushUndoStop();
+    }
+  });
+
+  return {
+    dispose: () => {
+      try { changeDisp?.dispose?.(); } catch { /* ignore */ }
+      try { keyDisp?.dispose?.(); } catch { /* ignore */ }
+    }
+  };
 }
 
 // =============================================================================

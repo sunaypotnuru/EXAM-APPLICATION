@@ -1,5 +1,10 @@
 """Test suite verifying Web Preview, HTML multi-file bundling, and React component workflows."""
 
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 from conftest import auth, student_login
 
@@ -175,3 +180,80 @@ def test_faculty_slot_sql_dialect_and_unlock_reason(client, fac):
     )
     assert ru.status_code == 200, ru.text
     assert not ru.json()["candidate"]["is_locked"]
+
+
+def test_monaco_html_tag_completion_and_js_dom_intellisense():
+    """Verify HTML auto-close/Tab expansion (always on) and JS DOM IntelliSense (getElementById)."""
+    root = Path(__file__).resolve().parent.parent
+    main_jsx = (root / "frontend" / "src" / "main.jsx").read_text(encoding="utf-8")
+    student_jsx = (root / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
+    engine_js = (root / "frontend" / "src" / "services" / "intellisense" / "engine.js").read_text(encoding="utf-8")
+
+    # 1. Explicit ES2022 + DOM libs on Monaco TS/JS compiler options
+    assert "lib: ['es2022', 'dom', 'dom.iterable']" in main_jsx
+
+    # 2. Brackets/quotes/tag-closing stay active even when allowCodeCompletion toggle is false
+    for opt in (
+        "autoClosingBrackets: 'always'",
+        "autoClosingQuotes: 'always'",
+        "autoClosingDelete: 'always'",
+        "autoClosingOvertype: 'always'",
+        "autoSurround: 'languageDefined'",
+    ):
+        assert opt in student_jsx
+
+    # 3. Inline <script> blocks in HTML also delegate to JS DOM IntelliSense
+    assert "registerCompletionItemProvider('html'" in engine_js
+    assert "isInsideHtmlScriptBlock" in engine_js
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not available in test environment")
+
+    script = r"""
+import { buildHtmlTagTabExpansion } from './frontend/src/services/editorExtensions.js';
+import { JS_TS_MEMBERS, JS_TS_INSTANCE_METHODS, JS_TS_GLOBALS } from './frontend/src/services/intellisense/languagesData.js';
+
+const htmlExp = buildHtmlTagTabExpansion('html', '  ', false);
+const ltExp = buildHtmlTagTabExpansion('div', '', true);
+const emmetCls = buildHtmlTagTabExpansion('div.card#hero', '', false);
+const imgExp = buildHtmlTagTabExpansion('img', '', false);
+const bangExp = buildHtmlTagTabExpansion('!', '  ', false);
+const unknownBare = buildHtmlTagTabExpansion('myVar', '', false);
+
+const docHasGetById = JS_TS_MEMBERS.document.some((m) => m.label === 'getElementById');
+const instHasInnerHtml = JS_TS_INSTANCE_METHODS.some((m) => m.label === 'innerHTML');
+const globalGetById = JS_TS_GLOBALS.find((g) => g.label === 'document.getElementById');
+
+console.log(JSON.stringify({
+  htmlExp,
+  ltExp,
+  emmetCls,
+  imgExp,
+  bangHasDoctype: Boolean(bangExp && bangExp.text.includes('<!DOCTYPE html>') && bangExp.text.includes('  </body>')),
+  unknownBare,
+  docHasGetById,
+  instHasInnerHtml,
+  globalGetByIdFilter: globalGetById?.filterText || '',
+  globalGetByIdInsert: globalGetById?.insert || ''
+}));
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip())
+    assert data["htmlExp"] == {"text": "<html></html>", "cursorOffset": 6}
+    assert data["ltExp"] == {"text": "<div></div>", "cursorOffset": 5}
+    assert data["emmetCls"] == {"text": '<div id="hero" class="card"></div>', "cursorOffset": 28}
+    assert data["imgExp"] == {"text": '<img src="" alt="" />', "cursorOffset": 10}
+    assert data["bangHasDoctype"] is True
+    assert data["unknownBare"] is None
+    assert data["docHasGetById"] is True
+    assert data["instHasInnerHtml"] is True
+    assert "getElementById" in data["globalGetByIdFilter"]
+    assert data["globalGetByIdInsert"] == "document.getElementById($0)"
