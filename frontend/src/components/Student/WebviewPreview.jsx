@@ -21,12 +21,28 @@ const VIEWPORTS = {
   mobile: { id: 'mobile', label: 'Mobile 375×667', icon: Smartphone, width: 375, height: 667 },
 };
 
-export default function WebviewPreview({ htmlContent, files, activeFile = 'index.html', onClose, theme = 'light' }) {
+export default function WebviewPreview({ htmlContent, files, activeFile = 'index.html', onClose, theme = 'light', enableArtifacts = true }) {
   const [key, setKey] = useState(0);
   const [preset, setPreset] = useState('responsive');
   const [containerSize, setContainerSize] = useState({ width: 800, height: 600 });
+  const [consoleLogs, setConsoleLogs] = useState([]);
+  const [showConsole, setShowConsole] = useState(false);
   const containerRef = useRef(null);
+  const iframeRef = useRef(null);
   const isDark = theme === 'dark';
+
+  useEffect(() => {
+    const onMsg = (e) => {
+      if (iframeRef.current && e.source !== iframeRef.current.contentWindow) return;
+      if (e?.data?.type === '__uai_preview_console') {
+        const lvl = e.data.level || 'log';
+        setConsoleLogs((prev) => [...prev.slice(-99), { level: lvl, text: String(e.data.text || ''), id: Date.now() + Math.random() }]);
+        if (lvl === 'error') setShowConsole(true);
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -48,14 +64,22 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
 
   const referencedImgsKey = useMemo(() => {
     const imgs = [];
-    const imgRe = /<img[^>]+src=["']([^"':]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp))["']/gi;
-    let m;
-    while ((m = imgRe.exec(htmlContent || '')) !== null) {
-      const k = m[1].replace(/^(\.\/|\/)/, '');
-      if (!imgs.includes(k)) imgs.push(k);
-    }
+    const collect = (text, re) => {
+      let m;
+      while ((m = re.exec(text || '')) !== null) {
+        const k = (m[2] ?? m[1] ?? '').split(/[?#]/)[0].replace(/^(\.\/|\/)/, '');
+        if (k && !imgs.includes(k)) imgs.push(k);
+      }
+    };
+    collect(htmlContent, /<img[^>]+src=["']([^"':]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp|\.bmp)(?:[?#][^"']*)?)["']/gi);
+    collect(htmlContent, /url\(\s*(['"]?)([^'"():]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp|\.bmp)(?:[?#][^'"()]*)?)\1\s*\)/gi);
+    Object.entries(files || {}).forEach(([fp, fc]) => {
+      if (/\.css$/i.test(fp) && typeof fc === 'string') {
+        collect(fc, /url\(\s*(['"]?)([^'"():]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp|\.bmp)(?:[?#][^'"()]*)?)\1\s*\)/gi);
+      }
+    });
     return imgs.sort().join('\0');
-  }, [htmlContent]);
+  }, [htmlContent, files]);
 
   useEffect(() => {
     return () => {
@@ -68,7 +92,7 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
     let alive = true;
     const ac = new AbortController();
     const stagedUrls = [];
-    if (!referencedImgsKey) {
+    if (!referencedImgsKey || !enableArtifacts) {
       Promise.resolve().then(() => {
         if (!alive) return;
         const prev = blobUrlsRef.current;
@@ -107,19 +131,19 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
       alive = false;
       ac.abort();
     };
-  }, [referencedImgsKey, key]);
+  }, [referencedImgsKey, key, enableArtifacts]);
 
-  const [debouncedHtml, setDebouncedHtml] = useState(htmlContent || '');
+  const [debouncedState, setDebouncedState] = useState(() => ({ html: htmlContent || '', files: files || {} }));
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedHtml(htmlContent || ''), 240);
+    const t = setTimeout(() => setDebouncedState({ html: htmlContent || '', files: files || {} }), 240);
     return () => clearTimeout(t);
-  }, [htmlContent]);
+  }, [htmlContent, files]);
 
   const doc = useMemo(() => {
-    // Re-bundle when key or debounced content changes
+    // Re-bundle when key or debounced content/files change
     void key;
-    return bundle(debouncedHtml, files, theme, activeFile, referencedImgsKey ? imageBlobMap : {});
-  }, [debouncedHtml, files, key, theme, activeFile, referencedImgsKey, imageBlobMap]);
+    return bundle(debouncedState.html, debouncedState.files, theme, activeFile, referencedImgsKey ? imageBlobMap : {});
+  }, [debouncedState, key, theme, activeFile, referencedImgsKey, imageBlobMap]);
 
   const currentVp = VIEWPORTS[preset] || VIEWPORTS.responsive;
   const isFixed = currentVp.width !== null;
@@ -227,7 +251,27 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
         {/* Action Controls */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
           <button
-            onClick={() => setKey((k) => k + 1)}
+            type="button"
+            onClick={() => setShowConsole((s) => !s)}
+            title="Toggle Browser Console Output"
+            style={{
+              background: showConsole ? (isDark ? '#312e81' : '#e0f2fe') : (isDark ? '#232541' : '#ffffff'),
+              border: isDark ? '1px solid #32365c' : '1px solid #cbd5e1',
+              color: consoleLogs.some((l) => l.level === 'error') ? '#ef4444' : (isDark ? '#94a3b8' : '#334155'),
+              padding: '4px 8px',
+              borderRadius: '4px',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              fontSize: '11px',
+              fontWeight: 600,
+            }}
+          >
+            Console{consoleLogs.length > 0 ? ` (${consoleLogs.length})` : ''}
+          </button>
+          <button
+            onClick={() => { setConsoleLogs([]); setKey((k) => k + 1); }}
             title="Reload Preview"
             style={{
               background: isDark ? '#232541' : '#ffffff',
@@ -315,9 +359,10 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
       >
         {!isFixed ? (
           <iframe
+            ref={iframeRef}
             key={key}
             title="HTML Preview"
-            sandbox="allow-scripts allow-modals"
+            sandbox="allow-scripts allow-modals allow-forms"
             srcDoc={doc || `<p style="font-family:sans-serif;color:${isDark ? '#94a3b8' : '#64748b'};padding:20px;text-align:center;">Your webpage will render here.</p>`}
             style={{
               width: '100%',
@@ -341,9 +386,10 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
             }}
           >
             <iframe
+              ref={iframeRef}
               key={key}
               title="HTML Preview Device"
-              sandbox="allow-scripts allow-modals"
+              sandbox="allow-scripts allow-modals allow-forms"
               srcDoc={doc || `<p style="font-family:sans-serif;color:${isDark ? '#94a3b8' : '#64748b'};padding:20px;text-align:center;">Your webpage will render here.</p>`}
               style={{
                 width: '100%',
@@ -355,6 +401,41 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
           </div>
         )}
       </div>
+      {showConsole && (
+        <div
+          style={{
+            height: 130,
+            borderTop: isDark ? '1px solid #32365c' : '1px solid #cbd5e1',
+            backgroundColor: isDark ? '#0b0d17' : '#f8fafc',
+            display: 'flex',
+            flexDirection: 'column',
+            fontSize: '12px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 10px', borderBottom: isDark ? '1px solid #1e2238' : '1px solid #e2e8f0', fontWeight: 700, fontSize: '11px' }}>
+            <span>Preview Console ({consoleLogs.length})</span>
+            <button type="button" onClick={() => setConsoleLogs([])} style={{ background: 'none', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: '11px' }}>Clear</button>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', padding: '4px 10px', fontFamily: 'ui-monospace, monospace' }}>
+            {consoleLogs.length === 0 ? (
+              <div style={{ color: '#64748b', fontStyle: 'italic' }}>No console messages yet. Use console.log() in your script.</div>
+            ) : consoleLogs.map((entry) => (
+              <div
+                key={entry.id}
+                style={{
+                  padding: '2px 0',
+                  color: entry.level === 'error' ? '#ef4444' : entry.level === 'warn' ? '#f59e0b' : (isDark ? '#e2e8f0' : '#0f172a'),
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+              >
+                [{entry.level}] {entry.text}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

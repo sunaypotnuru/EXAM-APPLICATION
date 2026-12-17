@@ -322,6 +322,9 @@ ALLOWED_EXTENSIONS = {
     ".jpg",
     ".jpeg",
     ".svg",
+    ".gif",
+    ".webp",
+    ".bmp",
 }
 
 # Blacklist of dangerous executable file extensions

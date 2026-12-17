@@ -1539,6 +1539,7 @@ class SQLiteBackend:
 
             cur.execute("PRAGMA table_info(exam_slots)")
             _ensure_cols("exam_slots", {r["name"] for r in cur.fetchall()}, [
+                ("department", "TEXT DEFAULT ''"),
                 ("status", "TEXT DEFAULT 'DRAFT'"),
                 ("faculty_email", "TEXT DEFAULT ''"),
                 ("created_by", "TEXT DEFAULT ''"),

@@ -1673,6 +1673,77 @@ def test_watchdog_init_fields_and_loopback_bridge_save_guard(tmp_path, monkeypat
     assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.11.155:8473"
 
 
+def test_kiosk_srcdoc_and_html_css_js_combined_workflow(client, fac):
+    """Verify web_shell permits about:srcdoc for <iframe srcDoc> and backend supports combined HTML+CSS+JS slots & SVG artifact sync."""
+    import web_shell
+    from tests.conftest import auth, student_login
+
+    # 1. Native desktop shell allows about:srcdoc and about:blank
+    assert web_shell.is_url_allowed("about:srcdoc", "http://10.0.11.155:8473") is True
+    assert web_shell.is_url_allowed("about:blank", "http://10.0.11.155:8473") is True
+    assert web_shell.is_url_allowed("https://evil.example.com/", "http://10.0.11.155:8473") is False
+
+    # 2. Combined HTML + CSS + JS slot + SVG artifact refresh
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "WEB-STACK-TEST",
+            "exam_title": "HTML CSS JS Combined App",
+            "faculty_in_charge": "Dr. Web",
+            "target_year": "2nd Year",
+            "entry_password": "web-enter",
+            "viva_password": "web-viva",
+            "finish_password": "web-finish",
+            "duration_mins": 45,
+            "allowed_languages": ["html", "css", "javascript"],
+            "require_agent": False,
+            "auto_enroll": False,
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot = r_slot.json()["slot"]
+    assert set(slot["allowed_languages"]) == {"html", "css", "javascript"}
+
+    assert client.post(
+        f"/api/faculty/slots/{slot['id']}/candidates",
+        headers=fac,
+        json={"roll_number": "2026WEB01", "full_name": "Web Dev Student", "password": "pw1"},
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot['id']}/launch", headers=fac).status_code == 200
+
+    hdr_stu = auth(student_login(client, slot["exam_lab_id"], "2026WEB01", "pw1", entry="web-enter"))
+    assert client.post("/api/student/start", headers=hdr_stu).status_code == 200
+
+    svg_v1 = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>'
+    assert client.put(
+        "/api/student/files",
+        headers=hdr_stu,
+        json={"files": [
+            {"file_path": "index.html", "file_content": '<!DOCTYPE html><html><head><link rel="stylesheet" href="css/style.css"><script defer src="js/app.js"></script></head><body><h1 id="t">Hi</h1><img src="assets/dot.svg"></body></html>'},
+            {"file_path": "css/style.css", "file_content": "h1 { color: #2563eb; }"},
+            {"file_path": "js/app.js", "file_content": "document.getElementById('t').textContent = 'Updated'; console.log('ready');"},
+            {"file_path": "assets/dot.svg", "file_content": svg_v1},
+        ]},
+    ).status_code == 200
+
+    art1 = client.get("/api/student/artifacts/assets/dot.svg", headers=hdr_stu)
+    assert art1.status_code == 200
+    assert b"red" in art1.content
+
+    # Updating SVG in drafts must be reflected immediately in artifacts endpoint (no stale disk cache)
+    svg_v2 = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="green"/></svg>'
+    assert client.put(
+        "/api/student/files",
+        headers=hdr_stu,
+        json={"files": [{"file_path": "assets/dot.svg", "file_content": svg_v2}]},
+    ).status_code == 200
+    art2 = client.get("/api/student/artifacts/assets/dot.svg", headers=hdr_stu)
+    assert art2.status_code == 200
+    assert b"green" in art2.content
+
+
+
 
 
 

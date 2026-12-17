@@ -74,7 +74,84 @@ export const isPreviewable = (p) => isHtmlFile(p) || isReactFile(p);
  */
 export function bundle(content, files = {}, theme = 'light', targetFile = 'index.html', imageBlobMap = {}) {
   if (!content && !targetFile) return '';
-  const resolve = (p) => (p || '').replace(/^(\.\/|\/)/, '');
+  const resolve = (p) => {
+    const cleanRef = String(p || '').split(/[?#]/)[0].trim();
+    if (!cleanRef) return '';
+    if (cleanRef.startsWith('/')) {
+      return cleanRef.replace(/^\/+/, '');
+    }
+    const baseParts = String(targetFile || '').replace(/^\/+/, '').split('/');
+    baseParts.pop(); // directory of current HTML/CSS document
+    const combined = cleanRef.startsWith('./')
+      ? [...baseParts, ...cleanRef.slice(2).split('/')]
+      : [...baseParts, ...cleanRef.split('/')];
+    const norm = [];
+    for (const seg of combined) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (norm.length) norm.pop();
+      } else {
+        norm.push(seg);
+      }
+    }
+    const joined = norm.join('/');
+    if (files && files[joined] !== undefined) return joined;
+    const flat = cleanRef.replace(/^(\.\/|\/)/, '');
+    return flat;
+  };
+  const findAsset = (rawRef) => {
+    const k = resolve(rawRef);
+    const flat = String(rawRef || '').split(/[?#]/)[0].replace(/^(\.\/|\/)/, '');
+    if (imageBlobMap && (imageBlobMap[k] || imageBlobMap[flat])) {
+      return imageBlobMap[k] || imageBlobMap[flat];
+    }
+    const rawFile = files && (files[k] !== undefined ? files[k] : (files[flat] !== undefined ? files[flat] : files[rawRef]));
+    if (typeof rawFile === 'string' && rawFile.startsWith('data:')) {
+      return rawFile;
+    }
+    if (typeof rawFile === 'string' && /\.svg$/i.test(k || flat) && rawFile.includes('<svg')) {
+      return `data:image/svg+xml;utf8,${encodeURIComponent(rawFile)}`;
+    }
+    return null;
+  };
+  const rewriteCssUrls = (cssText) => String(cssText || '').replace(
+    /url\(\s*(['"]?)([^'"():]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp|\.bmp)(?:[?#][^'"()]*)?)\1\s*\)/gi,
+    (m, q, assetRef) => {
+      const resolvedUrl = findAsset(assetRef);
+      return resolvedUrl ? `url("${escapeHtml(resolvedUrl)}")` : m;
+    },
+  );
+  const consoleCaptureScript = `<script data-uai-console="1">
+(function() {
+  var post = function(level, args) {
+    try {
+      var parts = Array.prototype.slice.call(args).map(function(a) {
+        if (typeof a === 'string') return a;
+        if (a instanceof Error) return a.stack || (a.name + ': ' + a.message);
+        try { return JSON.stringify(a); } catch (e) { return String(a); }
+      });
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: '__uai_preview_console', level: level, text: parts.join(' ') }, '*');
+      }
+    } catch (e) {}
+  };
+  ['log', 'info', 'warn', 'error'].forEach(function(lvl) {
+    var orig = console[lvl];
+    console[lvl] = function() {
+      post(lvl, arguments);
+      if (orig) return orig.apply(console, arguments);
+    };
+  });
+  window.addEventListener('error', function(e) {
+    var msg = (e && e.message) ? (e.message + (e.lineno ? ' (line ' + e.lineno + ')' : '')) : 'Uncaught runtime error';
+    post('error', [msg]);
+  });
+  window.addEventListener('unhandledrejection', function(e) {
+    var r = e && e.reason;
+    post('error', ['Unhandled Promise Rejection: ' + (r && (r.message || r.stack) ? (r.message || r.stack) : String(r))]);
+  });
+})();
+</script>`;
   const isDark = theme === 'dark';
   const defaultBg = isDark ? '#131421' : '#ffffff';
   const defaultColor = isDark ? '#e2e8f0' : '#0f172a';
@@ -232,17 +309,27 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
   let out = content || '';
 
   // 1. Bundle CSS
-  out = out.replace(/<link[^>]+href=["']([^"':]+\.css)["'][^>]*>/gi, (m, href) => {
+  out = out.replace(/<link[^>]+href=["']([^"':]+\.css(?:\?[^"']*)?)["'][^>]*>/gi, (m, href) => {
     const key = resolve(href);
-    const inlined = files && (files[key] !== undefined ? files[key] : files[href]);
-    return inlined !== undefined ? `<style data-source="${escapeHtml(key)}">\n${String(inlined).replace(/<\/style/gi, '<\\/style')}\n</style>` : m;
+    const flat = String(href || '').split(/[?#]/)[0].replace(/^(\.\/|\/)/, '');
+    const inlined = files && (files[key] !== undefined ? files[key] : (files[flat] !== undefined ? files[flat] : files[href]));
+    return inlined !== undefined
+      ? `<style data-source="${escapeHtml(key)}">\n${rewriteCssUrls(inlined).replace(/<\/style/gi, '<\\/style')}\n</style>`
+      : m;
   });
 
-  // 2. Bundle external JS / JSX referenced via <script src="...">
-  out = out.replace(/<script([^>]*)src=["']([^"':]+(?:\.js|\.jsx|\.tsx))["']([^>]*)>\s*<\/script>/gi, (m, a, src, b) => {
+  // 2. Bundle external JS / MJS / JSX referenced via <script src="...">
+  out = out.replace(/<script([^>]*)src=["']([^"':]+(?:\.js|\.mjs|\.jsx|\.tsx)(?:\?[^"']*)?)["']([^>]*)>\s*<\/script>/gi, (m, a, src, b) => {
     const key = resolve(src);
-    let inlined = files && (files[key] !== undefined ? files[key] : files[src]);
+    const flat = String(src || '').split(/[?#]/)[0].replace(/^(\.\/|\/)/, '');
+    let inlined = files && (files[key] !== undefined ? files[key] : (files[flat] !== undefined ? files[flat] : files[src]));
     if (inlined === undefined) return m;
+
+    const combinedAttrs = `${a} ${b}`;
+    const hadDefer = /\bdefer\b/i.test(combinedAttrs);
+    const stripDeferred = (s) => s
+      .replace(/\s+\b(?:defer|async)\b(?:=["'][^"']*["'])?/gi, '')
+      .replace(/\s+type=["']module["']/gi, '');
 
     if (key.endsWith('.jsx') || key.endsWith('.tsx')) {
       try {
@@ -251,11 +338,15 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
       } catch (err) {
         inlined = `console.error("Babel transpile error in " + ${JSON.stringify(key)} + ":", ${JSON.stringify(err.message)});`;
       }
-      const cleanA = a.replace(/type=["'][^"']*["']/gi, '');
-      const cleanB = b.replace(/type=["'][^"']*["']/gi, '');
+      const cleanA = stripDeferred(a).replace(/type=["'][^"']*["']/gi, '');
+      const cleanB = stripDeferred(b).replace(/type=["'][^"']*["']/gi, '');
       return `<script${cleanA} type="text/javascript"${cleanB}>\n${inlined.replace(/<\/script/gi, '<\\/script')}\n</script>`;
     }
-    return `<script${a}${b}>\n${inlined.replace(/<\/script/gi, '<\\/script')}\n</script>`;
+    const safeCode = String(inlined).replace(/<\/script/gi, '<\\/script');
+    const wrapped = hadDefer
+      ? `if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', function() {\n${safeCode}\n}); } else {\n${safeCode}\n}`
+      : safeCode;
+    return `<script${stripDeferred(a)}${stripDeferred(b)}>\n${wrapped}\n</script>`;
   });
 
   // 3. Transpile inline <script type="text/babel"> or <script type="text/jsx">
@@ -269,21 +360,15 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
   });
 
   // 4. Resolve relative workspace image artifacts using authenticated blob URLs (never leaking JWT in srcDoc)
-  out = out.replace(/<img([^>]+)src=["']([^"':]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp))["']([^>]*)>/gi, (m, a, src, b) => {
-    const key = resolve(src);
-    if (imageBlobMap && imageBlobMap[key]) {
-      return `<img${a}src="${escapeHtml(imageBlobMap[key])}"${b}>`;
-    }
-    const rawFile = files && (files[key] !== undefined ? files[key] : files[src]);
-    if (typeof rawFile === 'string' && rawFile.startsWith('data:')) {
-      return `<img${a}src="${escapeHtml(rawFile)}"${b}>`;
-    }
-    return m;
+  out = out.replace(/<img([^>]+)src=["']([^"':]+(?:\.png|\.jpg|\.jpeg|\.svg|\.gif|\.webp|\.bmp)(?:[?#][^"']*)?)["']([^>]*)>/gi, (m, a, src, b) => {
+    const resolvedUrl = findAsset(src);
+    return resolvedUrl ? `<img${a}src="${escapeHtml(resolvedUrl)}"${b}>` : m;
   });
+  out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (m, attrs, cssBody) => `<style${attrs}>${rewriteCssUrls(cssBody)}</style>`);
 
-  // 5. Inject CSP, theme styles, React runtime, and proctoring lockdown
+  // 5. Inject CSP, theme styles, console capture, React runtime, and proctoring lockdown
   // Use function replacer so $ patterns inside minified reactBundleText ($$typeof, -$&, $1) are never interpreted
-  const injectBlock = `\n  ${cspMeta}\n  ${themeBaseStyle}\n  ${reactRuntimeScript}\n  ${iframeHardeningScript}`;
+  const injectBlock = `\n  ${cspMeta}\n  ${themeBaseStyle}\n  ${consoleCaptureScript}\n  ${reactRuntimeScript}\n  ${iframeHardeningScript}`;
 
   if (/<head[^>]*>/i.test(out)) {
     out = out.replace(/(<head[^>]*>)/i, (m) => `${m}${injectBlock}`);

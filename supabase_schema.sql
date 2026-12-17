@@ -362,6 +362,7 @@ ALTER TABLE public.academic_students ADD COLUMN IF NOT EXISTS updated_at TIMESTA
 ALTER TABLE public.academic_students DROP CONSTRAINT IF EXISTS academic_students_year_check;
 
 -- 3. Exam Slots
+ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS department TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS faculty_email TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.exam_slots ADD COLUMN IF NOT EXISTS sql_dialect TEXT NOT NULL DEFAULT 'mysql';

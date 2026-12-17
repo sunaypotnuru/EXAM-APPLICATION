@@ -452,7 +452,7 @@ async def security_headers(request: Request, call_next):
             "worker-src 'self' blob:; "
             f"connect-src {connect_endpoints}; "
             "frame-src 'self' blob: data:; frame-ancestors 'none'; "
-            "object-src 'none'; base-uri 'self'; form-action 'self'"
+            "object-src 'self' blob:; base-uri 'self'; form-action 'self'"
         )
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = (
@@ -2495,6 +2495,51 @@ VISUAL_ARTIFACT_EXTS = {
 }
 
 
+def _decode_visual_draft_bytes(raw_content: Any) -> bytes:
+    """Decode text, data-URI base64, or __BASE64__ draft payloads into raw artifact bytes."""
+    raw_c = str(raw_content or "")
+    if raw_c.startswith("data:") and ";base64," in raw_c:
+        try:
+            return base64.b64decode(raw_c.split(";base64,", 1)[1])
+        except Exception:
+            return raw_c.encode("utf-8")
+    if raw_c.startswith("__BASE64__:"):
+        try:
+            return base64.b64decode(raw_c[len("__BASE64__:"):])
+        except Exception:
+            return raw_c.encode("utf-8")
+    return raw_c.encode("utf-8")
+
+
+def _sync_visual_drafts_to_wdir(
+    wdir: Path, drafts: List[Dict[str, Any]], target_rel: Optional[str] = None
+) -> None:
+    """Keep visual artifact files (.svg, images, PDFs) in wdir synchronized with DB drafts."""
+    wdir_res = wdir.resolve()
+    for d in drafts or ():
+        if d.get("is_directory"):
+            continue
+        rel = str(d.get("file_path") or "")
+        if target_rel is not None:
+            try:
+                if sandbox.safe_rel_path(rel) != target_rel:
+                    continue
+            except ValueError:
+                continue
+        elif os.path.splitext(rel)[1].lower() not in VISUAL_ARTIFACT_EXTS:
+            continue
+        try:
+            clean_rel = sandbox.safe_rel_path(rel)
+            dst = wdir / clean_rel
+            if not dst.is_symlink() and dst.resolve().is_relative_to(wdir_res):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                raw_bytes = _decode_visual_draft_bytes(d.get("file_content"))
+                if not dst.exists() or dst.read_bytes() != raw_bytes:
+                    dst.write_bytes(raw_bytes)
+        except Exception:
+            pass
+
+
 @app.get("/api/student/artifacts")
 def student_artifacts(ctx: StudentCtx = Depends(student_auth)):
     fresh_cand = (
@@ -2505,11 +2550,12 @@ def student_artifacts(ctx: StudentCtx = Depends(student_auth)):
         raise HTTPException(403, "Examination has already been submitted and sealed.")
     service.assert_can_work(ctx.slot, fresh_cand, "view artifacts")
     wdir = sandbox.workspace_dir(ctx.slot["id"], ctx.cand["roll_number"])
+    drafts = service.get_drafts(ctx.slot["id"], ctx.cand["roll_number"])
     if not wdir.exists():
-        # Materialize files if drafts exist
-        drafts = service.get_drafts(ctx.slot["id"], ctx.cand["roll_number"])
         if drafts:
             sandbox.prepare_workspace(ctx.slot["id"], ctx.cand["roll_number"], drafts)
+    elif drafts:
+        _sync_visual_drafts_to_wdir(wdir, drafts)
     if not wdir.exists():
         return {"artifacts": []}
     artifacts = []
@@ -2569,11 +2615,12 @@ def student_artifact_file(file_path: str, ctx: StudentCtx = Depends(student_auth
         raise HTTPException(400, "Requested file type is not a viewable artifact.")
     wdir = sandbox.workspace_dir(ctx.slot["id"], ctx.cand["roll_number"])
     unresolved_target = wdir / clean_path
+    drafts = service.get_drafts(ctx.slot["id"], ctx.cand["roll_number"])
     if not unresolved_target.is_file():
-        # Ensure drafts are materialized to disk
-        drafts = service.get_drafts(ctx.slot["id"], ctx.cand["roll_number"])
         if drafts:
             sandbox.prepare_workspace(ctx.slot["id"], ctx.cand["roll_number"], drafts)
+    elif drafts:
+        _sync_visual_drafts_to_wdir(wdir, drafts, target_rel=clean_path)
     if unresolved_target.is_symlink():
         raise HTTPException(403, "Symlinks are not permitted.")
     target = unresolved_target.resolve()

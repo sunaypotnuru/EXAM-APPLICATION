@@ -526,7 +526,9 @@ export default function StudentView({
         setDirty(restoredDirty);
         setReadOnly(finalReadOnly);
         setPaper(pres);
-        const first = finalList.find((f) => f.file_path !== vPath && runLang(f.file_path))
+        const first = finalList.find((f) => f.file_path !== vPath && /^index\.html?$/i.test(f.file_path.split('/').pop() || ''))
+          || finalList.find((f) => f.file_path !== vPath && isPreviewable(f.file_path))
+          || finalList.find((f) => f.file_path !== vPath && runLang(f.file_path))
           || finalList.find((f) => f.file_path !== vPath)
           || finalList[0];
         if (first) { setActiveFile(first.file_path); setTabs([first.file_path]); }
@@ -857,9 +859,12 @@ export default function StudentView({
         || (contents[previewSourceFile] !== undefined ? previewSourceFile : null);
       setActiveFile(lastCodeTab);
     } else {
-      openPreview(isPreviewable(activeFile) ? activeFile : previewSourceFile);
+      const fallbackHtml = (files.some((f) => f.file_path === previewSourceFile) && isPreviewable(previewSourceFile))
+        ? previewSourceFile
+        : (files.find((f) => isPreviewable(f.file_path))?.file_path || 'index.html');
+      openPreview(isPreviewable(activeFile) ? activeFile : fallbackHtml);
     }
-  }, [activeFile, contents, openPreview, previewSourceFile, tabs]);
+  }, [activeFile, contents, files, openPreview, previewSourceFile, tabs]);
   const validName = (name) => {
     const n = (name || '').trim().replace(/\\/g, '/');
     if (!n || n.startsWith('/') || n.includes('..') || n.split('/').some((s) => s.startsWith('.') || !s)) return 'Invalid file name.';
@@ -1414,7 +1419,14 @@ export default function StudentView({
   const resolvedRunTarget = activeFile === PREVIEW_TAB ? previewSourceFile : activeFile;
   const hasPreviewable = useMemo(() => files.some((f) => isPreviewable(f.file_path)) || isPreviewable(activeFile), [files, activeFile]);
   const isCssTarget = Boolean(resolvedRunTarget && /\.css$/i.test(resolvedRunTarget));
-  const isPreviewTarget = Boolean(resolvedRunTarget && !runLang(resolvedRunTarget) && (isPreviewable(resolvedRunTarget) || isCssTarget));
+  const isBrowserWebJs = useMemo(() => {
+    if (!resolvedRunTarget || !/\.(?:js|mjs)$/i.test(resolvedRunTarget) || !hasPreviewable) return false;
+    const jsBody = contents[resolvedRunTarget] || '';
+    if (/\b(?:document|window|alert|confirm|prompt)\b/.test(jsBody)) return true;
+    const jsBase = resolvedRunTarget.split('/').pop();
+    return files.some((f) => isPreviewable(f.file_path) && (contents[f.file_path] || '').includes(jsBase));
+  }, [resolvedRunTarget, hasPreviewable, contents, files]);
+  const isPreviewTarget = Boolean(resolvedRunTarget && ((isPreviewable(resolvedRunTarget) || isCssTarget) || isBrowserWebJs));
   const showPreviewActivity = hasPreviewable || allowed.length === 0 || allowed.some((l) => ['html', 'css', 'react'].includes(l));
   const canRun = Boolean(runLang(resolvedRunTarget) || isPreviewTarget) && !isVirtualPaperActive && workable && !timeOver;
   const runEntryFile = (runLang(resolvedRunTarget) || isPreviewTarget) ? resolvedRunTarget : null;
@@ -1469,17 +1481,19 @@ export default function StudentView({
 
   const handleRunOverride = useCallback(async (targetFile, term) => {
     const rawTarget = targetFile || (activeFile === PREVIEW_TAB ? previewSourceFile : activeFile);
-    if (!rawTarget || runLang(rawTarget)) return false;
+    if (!rawTarget) return false;
     const isCss = /\.css$/i.test(rawTarget);
-    if (!isPreviewable(rawTarget) && !isCss) return false;
+    const shouldPreview = isPreviewable(rawTarget) || isCss || isBrowserWebJs;
+    if (!shouldPreview) return false;
     await saveAll();
-    const previewEntry = isPreviewable(rawTarget)
-      ? rawTarget
+    const fallbackPreview = (files.some((f) => f.file_path === previewSourceFile) && isPreviewable(previewSourceFile))
+      ? previewSourceFile
       : (files.find((f) => isPreviewable(f.file_path))?.file_path || 'index.html');
+    const previewEntry = isPreviewable(rawTarget) ? rawTarget : fallbackPreview;
     openPreview(previewEntry);
     if (term) term.writeln(`\r\n\x1b[32m▶ Live Preview opened for ${previewEntry}\x1b[0m`);
     return true;
-  }, [activeFile, files, openPreview, previewSourceFile, saveAll]);
+  }, [activeFile, files, isBrowserWebJs, openPreview, previewSourceFile, saveAll]);
 
   return (
     <div className="ide" style={clippedHeight ? { height: `${clippedHeight}px` } : undefined}>

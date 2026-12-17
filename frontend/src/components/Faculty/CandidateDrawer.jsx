@@ -4,15 +4,17 @@ import {
   Lock, Unlock, PauseCircle, PlayCircle, TimerReset, MessageSquare, RotateCcw,
   Send, Download, FlaskConical, Code2, History, ShieldAlert, ShieldCheck, ShieldOff,
   AlertTriangle, Info, RefreshCw, Undo2, LifeBuoy, Award, CheckCircle, Save, Camera,
-  Play, Terminal, Copy, Check, Loader2, X, Volume2, VolumeX,
+  Play, Terminal, Copy, Check, Loader2, X, Volume2, VolumeX, Globe,
 } from 'lucide-react';
 import { Drawer, CandidateStatus, SetBadge, Modal, AuthImage } from './common';
 import { useToast, fmtClock, fmtTime, fmtDateTime } from './facultyUtils';
 import AnomalyTable from './AnomalyTable';
 import CandidateMCQReview from './CandidateMCQReview';
 import { facultyApi, tokens } from '../../services/api';
+import { isPreviewable } from '../../services/webviewUtils';
 import { useLiveEvent } from '../../hooks/useFacultySocket';
 import TerminalPanel from '../Student/TerminalPanel';
+import WebviewPreview from '../Student/WebviewPreview';
 
 function Base64PdfFrame({ dataUri, title }) {
   const { blobUrl, err } = useMemo(() => {
@@ -131,6 +133,7 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
   const [customStdin, setCustomStdin] = useState('');
   const [showStdinBox, setShowStdinBox] = useState(false);
   const [showConsole, setShowConsole] = useState(false);
+  const [showWebPreview, setShowWebPreview] = useState(false);
   const [showTerm, setShowTerm] = useState(false);
   const [copiedStdout, setCopiedStdout] = useState(false);
   const [trBusy, setTrBusy] = useState(false);
@@ -378,6 +381,23 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
 
   const c = info?.candidate;
   const files = (info?.files || []).filter((f) => !f.is_directory);
+  const candFilesMap = useMemo(() => {
+    const m = {};
+    for (const f of (info?.files || [])) {
+      if (f && !f.is_directory && f.file_path) m[f.file_path] = f.file_content ?? '';
+    }
+    return m;
+  }, [info]);
+  const webPreviewTarget = useMemo(() => {
+    const list = (info?.files || []).filter((f) => !f.is_directory);
+    if (file && isPreviewable(file)) return file;
+    return (
+      list.find((f) => /^index\.html?$/i.test((f.file_path || '').split('/').pop() || ''))?.file_path
+      || list.find((f) => isPreviewable(f.file_path))?.file_path
+      || ''
+    );
+  }, [file, info]);
+  const hasWebPreviewFiles = Boolean(webPreviewTarget);
   const current = files.find((f) => f.file_path === file);
   const snap = snaps[snapIdx];
   const currentContent = (tab === 'timeline' ? snap?.file_content : current?.file_content) || '';
@@ -795,6 +815,17 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
                     )}
                   </button>
                 )}
+                {hasWebPreviewFiles && tab === 'code' && (
+                  <button
+                    type="button"
+                    className={`f-btn sm ${showWebPreview ? 'f-btn-primary' : ''}`}
+                    style={{ padding: '3px 10px', fontSize: '.75rem' }}
+                    onClick={() => setShowWebPreview((v) => !v)}
+                    title="Render combined HTML / CSS / JS live preview of student submission"
+                  >
+                    <Globe size={13} /> {showWebPreview ? 'Code View' : 'Web Preview'}
+                  </button>
+                )}
                 {isOwner && (
                   <>
                     <button
@@ -852,7 +883,18 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
                   onChange={(e) => setCustomStdin(e.target.value)}
                 />
                 <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                  {isOwner && (
+                  {hasWebPreviewFiles && tab === 'code' && (
+                  <button
+                    type="button"
+                    className={`f-btn sm ${showWebPreview ? 'f-btn-primary' : ''}`}
+                    style={{ padding: '3px 10px', fontSize: '.75rem' }}
+                    onClick={() => setShowWebPreview((v) => !v)}
+                    title="Render combined HTML / CSS / JS live preview of student submission"
+                  >
+                    <Globe size={13} /> {showWebPreview ? 'Code View' : 'Web Preview'}
+                  </button>
+                )}
+                {isOwner && (
                     <button
                       type="button"
                       className="f-btn sm f-btn-primary"
@@ -867,8 +909,17 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
               </div>
             )}
 
-            <div style={{ flex: 1, minHeight: 180, position: 'relative' }}>
-              {file && file.toLowerCase().endsWith('.pdf') ? (() => {
+            <div style={{ flex: 1, minHeight: showWebPreview && hasWebPreviewFiles && tab === 'code' ? 440 : 180, display: 'flex', flexDirection: 'column', position: 'relative' }}>
+              {showWebPreview && hasWebPreviewFiles && tab === 'code' ? (
+                <WebviewPreview
+                  htmlContent={candFilesMap[webPreviewTarget] ?? ''}
+                  files={candFilesMap}
+                  activeFile={webPreviewTarget}
+                  onClose={() => setShowWebPreview(false)}
+                  theme="light"
+                  enableArtifacts={false}
+                />
+              ) : file && file.toLowerCase().endsWith('.pdf') ? (() => {
                 const rawPdf = tab === 'timeline' ? (snap?.file_content ?? '') : (current?.file_content ?? '');
                 return <Base64PdfFrame dataUri={rawPdf} title={file} />;
               })() : file && /\.(png|jpe?g|gif|webp|ico|svg)$/i.test(file) ? (() => {
@@ -1217,6 +1268,17 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
                     }}
                   >
                     {(c?.transcript_published || slot?.results_published) ? 'Unpublish Student Transcript' : 'Publish Student Transcript'}
+                  </button>
+                )}
+                {hasWebPreviewFiles && tab === 'code' && (
+                  <button
+                    type="button"
+                    className={`f-btn sm ${showWebPreview ? 'f-btn-primary' : ''}`}
+                    style={{ padding: '3px 10px', fontSize: '.75rem' }}
+                    onClick={() => setShowWebPreview((v) => !v)}
+                    title="Render combined HTML / CSS / JS live preview of student submission"
+                  >
+                    <Globe size={13} /> {showWebPreview ? 'Code View' : 'Web Preview'}
                   </button>
                 )}
                 {isOwner && (

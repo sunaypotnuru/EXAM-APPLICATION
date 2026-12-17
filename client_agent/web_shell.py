@@ -214,7 +214,7 @@ def is_url_allowed(
                 return is_url_allowed(parsed.path, allowed_origin, extra_origins)
         return True
     if scheme == "about":
-        return raw.lower() == "about:blank"
+        return raw.lower() in ("about:blank", "about:srcdoc")
     if scheme in ("file", "chrome", "devtools", "view-source", "ftp", "javascript"):
         return False
     if scheme not in ("http", "https", "ws", "wss"):
@@ -1361,6 +1361,9 @@ def launch_kiosk_shell(
                 return False
             if not is_url_allowed(url_str, origin):
                 _LOG.warning("Blocked navigation outside exam origin: %s", url_str)
+                return False
+            if is_main_frame and url_str.strip().lower() == "about:srcdoc":
+                _LOG.warning("Blocked top-level about:srcdoc navigation in exam frame")
                 return False
             if is_main_frame and self._owner.is_kiosk_locked():
                 nav_back_fwd = getattr(QWebEnginePage.NavigationType, "NavigationTypeBackForward", None)
