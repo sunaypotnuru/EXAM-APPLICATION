@@ -87,3 +87,78 @@ def test_anomaly_count_preserved_across_workstation_unlock():
     except Exception:
         pass
     print(f"\n[SUCCESS] Anomaly retention verified: active points=0, historical anomalies={c_after['total_violations']}")
+
+
+def test_deleted_slot_anomalies_purged_from_dashboard_and_radar(client, fac):
+    """Deleting a slot must immediately exclude any anomalies for that slot from dashboard, radar API, and live WS feed."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    ws_js = (root / "frontend" / "src" / "hooks" / "useFacultySocket.js").read_text(encoding="utf-8")
+    dash_js = (root / "frontend" / "src" / "components" / "Faculty" / "pages" / "DashboardPage.jsx").read_text(encoding="utf-8")
+    anom_js = (root / "frontend" / "src" / "components" / "Faculty" / "pages" / "AnomaliesPage.jsx").read_text(encoding="utf-8")
+    assert "status === 'DELETED'" in ws_js and "slot_id" in ws_js
+    assert "activeSlotIds" in dash_js and "reloadRecent" in dash_js
+    assert "activeSlotIds" in anom_js and "status === 'DELETED'" in anom_js
+
+    r = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "DELRADAR01",
+            "exam_title": "Deleted Slot Radar Cleanup Test",
+            "subject_name": "Proctoring Cleanup",
+            "faculty_in_charge": "Dr. Cleanup",
+            "entry_password": "entry_del_test",
+            "viva_password": "viva_del_test",
+            "finish_password": "fin_del_test",
+            "duration_mins": 60,
+            "max_violations": 20,
+            "auto_lock": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    slot_id = r.json()["slot"]["id"]
+
+    client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": "DELRAD001", "full_name": "Deleted Radar Tester", "year": "3rd Year"},
+    )
+    client.post(
+        f"/api/faculty/slots/{slot_id}/candidates",
+        headers=fac,
+        json={"roll_number": "DELRAD001", "full_name": "Deleted Radar Tester"},
+    )
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot_id}/complete", headers=fac).status_code == 200
+
+    # Insert an anomaly (or simulate a telemetry row) directly before deletion
+    repo.insert(
+        "security_telemetry",
+        {
+            "id": "tel-deleted-slot-01",
+            "slot_id": slot_id,
+            "roll_number": "DELRAD001",
+            "event_type": "TAB_SWITCH",
+            "severity": "HIGH",
+            "points": 2,
+            "source": "BROWSER",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+            "details": {"label": "Tab switched", "detail": "Orphan check"},
+        },
+    )
+
+    pre_tel = client.get("/api/faculty/telemetry", headers=fac)
+    assert pre_tel.status_code == 200
+    assert any(t.get("slot_id") == slot_id for t in pre_tel.json()["telemetry"])
+
+    del_res = client.delete(f"/api/faculty/slots/{slot_id}", headers=fac)
+    assert del_res.status_code == 200, del_res.text
+
+    post_tel = client.get("/api/faculty/telemetry", headers=fac)
+    assert post_tel.status_code == 200
+    assert not any(t.get("slot_id") == slot_id for t in post_tel.json()["telemetry"])
+    dash_res = client.get("/api/faculty/dashboard", headers=fac)
+    assert dash_res.status_code == 200
+    assert not any(s.get("id") == slot_id for s in dash_res.json().get("live_slots", []))

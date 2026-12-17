@@ -7,11 +7,17 @@ import { useLiveEvent, useLive } from '../../../hooks/useFacultySocket';
 
 export default function DashboardPage({ go, user }) {
   const dash = useAsync(() => facultyApi.dashboard(), [], { interval: 30000 });
-  const recent = useAsync(() => facultyApi.telemetry({ min_severity: 'MEDIUM', limit: 60 }), []);
+  const recent = useAsync(() => facultyApi.telemetry({ min_severity: 'MEDIUM', limit: 60 }), [], { interval: 30000 });
+  const slotsReq = useAsync(() => facultyApi.slots(), [], { interval: 30000 });
   const reloadDash = dash.reload;
   const reloadRecent = recent.reload;
+  const reloadSlots = slotsReq.reload;
   const { feed, connected } = useLive();
-  const refresh = useThrottled(reloadDash, 700);
+  const refreshAll = useThrottled(() => {
+    reloadDash();
+    reloadRecent();
+    reloadSlots();
+  }, 700);
   const presenceRefresh = useThrottled(reloadDash, 1000);
   const bgRefresh = useThrottled(reloadDash, 8000);
   const wasConnectedRef = useRef(!!connected);
@@ -20,9 +26,10 @@ export default function DashboardPage({ go, user }) {
     if (isConn && !wasConnectedRef.current) {
       reloadDash();
       reloadRecent();
+      reloadSlots();
     }
     wasConnectedRef.current = isConn;
-  }, [connected, reloadDash, reloadRecent]);
+  }, [connected, reloadDash, reloadRecent, reloadSlots]);
   useLiveEvent((m) => {
     if (m.event === 'telemetry' && m.telemetry) {
       const t = m.telemetry;
@@ -54,14 +61,30 @@ export default function DashboardPage({ go, user }) {
       presenceRefresh();
       return;
     }
+    if (m.event === 'slot_changed' && (m.status === 'DELETED' || m.deleted) && m.slot_id) {
+      recent.setData((prev) => (prev && Array.isArray(prev.telemetry)
+        ? { ...prev, telemetry: prev.telemetry.filter((t) => t.slot_id !== m.slot_id) }
+        : prev));
+      slotsReq.setData((prev) => (prev && Array.isArray(prev.slots)
+        ? { ...prev, slots: prev.slots.filter((s) => s.id !== m.slot_id) }
+        : prev));
+      refreshAll();
+      return;
+    }
     if (['slot_changed', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'directory_changed'].includes(m.event)) {
-      refresh();
+      refreshAll();
     }
   });
   const d = dash.data || {};
+  const activeSlotIds = Array.isArray(slotsReq.data?.slots)
+    ? new Set(slotsReq.data.slots.map((s) => s.id))
+    : null;
   const merged = [...feed.filter((t) => t.severity !== 'INFO' && t.severity !== 'LOW'), ...((recent.data?.telemetry) || [])];
   const seen = new Set();
-  const events = merged.filter((t) => (t.id ? (seen.has(t.id) ? false : seen.add(t.id)) : true)).slice(0, 40);
+  const events = merged.filter((t) => {
+    if (activeSlotIds && t.slot_id && !activeSlotIds.has(t.slot_id)) return false;
+    return t.id ? (seen.has(t.id) ? false : seen.add(t.id)) : true;
+  }).slice(0, 40);
 
   const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 

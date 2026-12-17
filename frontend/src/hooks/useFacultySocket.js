@@ -49,10 +49,15 @@ export default function useFacultySocket(enabled) {
           return;
         }
         if (m.event === 'telemetry' && m.telemetry) {
-          const t = m.telemetry;
+          const t = m.telemetry.slot_id || !m.slot_id
+            ? m.telemetry
+            : { ...m.telemetry, slot_id: m.slot_id };
           if (t.severity !== 'INFO' || Number(t.points || 0) > 0 || t.is_anomaly) {
             setFeed((f) => [t, ...f].slice(0, 800));
           }
+        }
+        if (m.event === 'slot_changed' && (m.status === 'DELETED' || m.deleted) && m.slot_id) {
+          setFeed((f) => f.filter((t) => t.slot_id !== m.slot_id));
         }
         subs.current.forEach((fn) => { try { fn(m); } catch { /* ignore */ } });
       };

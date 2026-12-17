@@ -40,6 +40,9 @@ export default function AnomaliesPage({ go }) {
 
   useLiveEvent((m) => {
     if (m.event === 'slot_changed') {
+      if ((m.status === 'DELETED' || m.deleted) && m.slot_id) {
+        setLiveEvents((r) => r.filter((t) => t.slot_id !== m.slot_id));
+      }
       thReloadSlots();
       thReload();
       return;
@@ -63,15 +66,19 @@ export default function AnomaliesPage({ go }) {
 
   const rows = useMemo(() => {
     const initial = data?.telemetry || [];
+    const activeSlotIds = Array.isArray(slotsData?.slots)
+      ? new Set(slotsData.slots.map((s) => s.id))
+      : null;
     const seen = new Set();
     return [...liveEvents, ...initial].filter((t) => {
+      if (activeSlotIds && t.slot_id && !activeSlotIds.has(t.slot_id)) return false;
       const id = t.id || `${t.timestamp}-${t.roll_number}-${t.event_type}`;
       return seen.has(id) ? false : seen.add(id);
     }).map((t) => {
       const s = slotMap[t.slot_id];
       return s ? { ...t, slot_status: s.status || t.slot_status || '', exam_lab_id: t.exam_lab_id || s.exam_lab_id, subject_name: t.subject_name || s.subject_name } : t;
     });
-  }, [data, liveEvents, slotMap]);
+  }, [data, liveEvents, slotMap, slotsData]);
 
   const isLockDisabledForEvent = (t) => {
     const s = slotMap[t.slot_id];

@@ -2042,6 +2042,11 @@ class ExamService:
                 )
             ]
             self._remember_deleted_slot_acl(slot)
+            for _child_tbl in ("security_telemetry", "final_submissions", "candidates"):
+                try:
+                    repo.delete(_child_tbl, {"slot_id": slot["id"]})
+                except Exception:
+                    pass
             repo.delete("exam_slots", {"id": slot["id"]})  # cascades
             self._invalidate_slot(slot)
         from polyglot_sandbox import purge_workspace
@@ -8676,7 +8681,8 @@ th{{background:#f1f5f9;}}
                     "id,slot_id,severity",
                 )
                 slots = f_slots.result()
-                recent = f_recent.result()
+                slot_ids = {s["id"] for s in slots}
+                recent = [r for r in f_recent.result() if r.get("slot_id") in slot_ids]
         else:
             slots = self.list_slots(user=user)
             slot_ids = {s["id"] for s in slots}

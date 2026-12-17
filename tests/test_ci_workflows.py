@@ -39,7 +39,6 @@ def test_github_workflows_compute_budget_and_integrity():
     assert 'RUN_AGENTS="true"' in ci_text
     assert "Pre-warm Go build cache (Windows)" in ci_text
     assert "Verify & Run Windows Native Installers (MSI & Burn EXE)" in ci_text
-    assert "macos-14" in ci_text
     assert "macos-15" in ci_text
     assert "macos-arm64-installers" in ci_text
     assert "release-assets/unlock.ps1" not in ci_text

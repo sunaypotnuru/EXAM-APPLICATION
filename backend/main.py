@@ -6115,7 +6115,7 @@ def all_telemetry(
             f_slots = pool.submit(service.list_slots, user)
             f_rows = pool.submit(service.telemetry, None, None, limit, since, min_severity, None)
             slots = {s["id"]: s for s in f_slots.result()}
-            rows = f_rows.result()
+            rows = [r for r in f_rows.result() if r.get("slot_id") in slots]
     else:
         slots = {s["id"]: s for s in service.list_slots(user=user)}
         rows = service.telemetry(
