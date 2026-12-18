@@ -52,9 +52,29 @@ echo "[1/6] Checking for lingering ExamProctor session..."
 pkill -TERM -f "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor.*(--launch|kiosk)" 2>/dev/null || true
 sleep 0.3
 
-# 2. If saved pre-exam backup state exists (~/.uai_exam/dock_state.json), restore exact snapshot first
-RESTORED_FROM_SNAPSHOT=0
-if [ -f "$DOCK_JSON" ] && [ -n "$PYTHON3_BIN" ]; then
+# 1b. Run bundled ExamProctor.app --restore FIRST while exact pre-exam snapshots still exist
+# (uses bundled Python3 even on Macs with no Homebrew Python3 or Xcode Command Line Tools)
+RESTORED_FROM_APP=0
+if [ -x "$APP_BIN" ] && { [ -f "$DOCK_JSON" ] || [ -f "$STATE_DIR/bt_state.json" ] || [ -f "$STATE_DIR/volume_state.json" ]; }; then
+    echo "[1b/6] Restoring exact pre-exam snapshot via bundled ExamProctor --restore..."
+    run_as_user "$APP_BIN" --restore >/dev/null 2>&1 &
+    RESTORE_PID=$!
+    for _ in $(seq 1 60); do
+        if ! kill -0 "$RESTORE_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.5
+    done
+    if kill -0 "$RESTORE_PID" 2>/dev/null; then
+        kill -TERM "$RESTORE_PID" >/dev/null 2>&1
+    elif [ ! -f "$DOCK_JSON" ] && [ ! -f "$STATE_DIR/bt_state.json" ] && [ ! -f "$STATE_DIR/volume_state.json" ]; then
+        RESTORED_FROM_APP=1
+    fi
+fi
+
+# 2. If saved pre-exam backup state still exists (~/.uai_exam/dock_state.json), restore exact snapshot first
+RESTORED_FROM_SNAPSHOT="$RESTORED_FROM_APP"
+if [ "$RESTORED_FROM_APP" -eq 0 ] && [ -f "$DOCK_JSON" ] && [ -n "$PYTHON3_BIN" ]; then
     echo "[2/6] Applying saved Dock, Trackpad, Mouse, WindowManager & SymbolicHotKeys snapshot..."
     TMP_RESTORE_PY="$(mktemp /tmp/examproctor_restore_XXXXXX.py 2>/dev/null || echo "/tmp/examproctor_restore_$$.py")"
     chmod 644 "$TMP_RESTORE_PY" 2>/dev/null || true
@@ -162,7 +182,7 @@ PYEOF
         echo "      Snapshot restore returned non-zero; applying safe macOS defaults fallback."
     fi
     rm -f "$TMP_RESTORE_PY" 2>/dev/null || true
-else
+elif [ "$RESTORED_FROM_APP" -eq 0 ]; then
     echo "[2/6] Clearing locked symbolic hotkeys (Cmd+Space / Mission Control)..."
     run_as_user defaults delete com.apple.symbolichotkeys
 fi
@@ -249,14 +269,18 @@ if [ "$RESTORED_FROM_SNAPSHOT" -eq 0 ]; then
     run_as_user defaults -currentHost write -g com.apple.trackpad.twoFingerFromRightEdgeSwipeGesture -int 3
 fi
 
-# 5. Restore Bluetooth Power & System Audio Volume / Mute State
+# 5. Restore Bluetooth Power & System Audio Volume / Mute State (skip if bundled --restore already restored & cleared backups)
 echo "[5/6] Restoring Bluetooth radio power and system Audio output..."
+if [ "$RESTORED_FROM_APP" -eq 0 ]; then
 RESTORE_BT=1
 if [ -f "$STATE_DIR/bt_state.json" ] && [ -n "$PYTHON3_BIN" ]; then
     ORIG_BT_PWR="$("$PYTHON3_BIN" -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("controller_power",1))' "$STATE_DIR/bt_state.json" 2>/dev/null || echo 1)"
     if [ "$ORIG_BT_PWR" = "0" ]; then
         RESTORE_BT=0
     fi
+elif [ -f "$STATE_DIR/bt_state.json" ]; then
+    # Without Python to inspect saved controller_power, avoid forcing BT ON if user had it OFF
+    RESTORE_BT=0
 fi
 if [ "$RESTORE_BT" -eq 1 ]; then
     if [ "$(id -u)" -eq 0 ]; then
@@ -278,22 +302,10 @@ if [ -f "$STATE_DIR/volume_state.json" ] && [ -n "$PYTHON3_BIN" ]; then
         run_as_user osascript -e 'set volume with output muted'
     fi
 fi
-
-# 6. Invoke bundled ExamProctor --restore while backups exist, then clear recovery files & reload Dock/Spotlight ONCE
-echo "[6/6] Reloading macOS Dock, Preferences Daemon & Multitouch Services..."
-if [ -x "$APP_BIN" ]; then
-    run_as_user "$APP_BIN" --restore >/dev/null 2>&1 &
-    RESTORE_PID=$!
-    for _ in $(seq 1 60); do
-        if ! kill -0 "$RESTORE_PID" 2>/dev/null; then
-            break
-        fi
-        sleep 0.5
-    done
-    if kill -0 "$RESTORE_PID" 2>/dev/null; then
-        kill -TERM "$RESTORE_PID" >/dev/null 2>&1
-    fi
 fi
+
+# 6. Clear remaining recovery files & reload Dock/Spotlight ONCE
+echo "[6/6] Reloading macOS Dock, Preferences Daemon & Multitouch Services..."
 rm -f "$STATE_DIR/dock_state.json" "$STATE_DIR/bt_state.json" "$STATE_DIR/volume_state.json" "$STATE_DIR/recovery_checkpoint.json" 2>/dev/null
 if [ "$(id -u)" -eq 0 ]; then
     rm -f "/Library/Application Support/ExamProctor/recovery_checkpoint.json" 2>/dev/null

@@ -1058,10 +1058,16 @@ def test_macos_cross_spec_reliability_hardening():
     sh_src = (ROOT / "scripts" / "ExamProctor_Restore_macOS.sh").read_text(encoding="utf-8")
     build_sh = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
 
-    # 1. Media permission completion block pinned against >8s UAF/EXC_BAD_ACCESS
+    # 1. Media permission completion block pinned against >8s UAF/EXC_BAD_ACCESS (never self-popped inside callback)
     assert "_PINNED_MEDIA_BLOCKS" in px_src
     assert "_PINNED_MEDIA_BLOCKS[pin_key]" in px_src
-    assert "_PINNED_MEDIA_BLOCKS.pop(pin_key, None)" in px_src
+    assert "stale_keys = [k for k, v in _PINNED_MEDIA_BLOCKS.items() if v[3].is_set()]" in px_src
+    on_done_block = px_src.split("def _on_done")[1].split("global_isa")[0]
+    assert ".pop(" not in on_done_block
+
+    # 1b. restore_posix_dock_state returns ok (not unconditional True) after clearing dock_file so failed vol/BT still retry
+    rest_tail = px_src.split("macOS dock/defaults restore reported partial return code")[1].split("ok = dock_restored and ok")[0]
+    assert "return ok" in rest_tail and "return True" not in rest_tail
 
     # 2. CursorUIViewService excluded from overlay strikes; system UI agents protected
     assert '"cursoruiviewservice"' in px_src

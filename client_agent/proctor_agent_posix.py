@@ -2351,6 +2351,8 @@ def _mac_chrome_window_count() -> int:
         cg.CGRectMakeWithDictionaryRepresentation.restype = ctypes.c_bool
         cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CGRect)]
         k_owner = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerName")
+        k_owner_pid = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerPID")
+        k_alpha = ctypes.c_void_p.in_dll(cg, "kCGWindowAlpha")
         k_name = ctypes.c_void_p.in_dll(cg, "kCGWindowName")
         k_layer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
         k_bounds = ctypes.c_void_p.in_dll(cg, "kCGWindowBounds")
@@ -2359,16 +2361,28 @@ def _mac_chrome_window_count() -> int:
             return 0
         buf = ctypes.create_string_buffer(256)
         count = cf.CFArrayGetCount(cf_ref)
+        my_pid = os.getpid()
         wins = 0
         for i in range(min(count, 2048)):
             d = cf.CFArrayGetValueAtIndex(cf_ref, i)
             if not d:
                 continue
+            aptr = cf.CFDictionaryGetValue(d, k_alpha)
+            if aptr:
+                aval = ctypes.c_double(1.0)
+                if cf.CFNumberGetValue(aptr, 6, ctypes.byref(aval)) and aval.value <= 0.01:
+                    continue
             optr = cf.CFDictionaryGetValue(d, k_owner)
             if not optr or not cf.CFStringGetCString(optr, buf, 256, 0x08000100):
                 continue
-            if buf.value.decode("utf-8", "ignore") not in ("ExamProctor", "Python"):
+            owner = buf.value.decode("utf-8", "ignore")
+            if owner not in ("ExamProctor", "Python"):
                 continue
+            if owner == "Python":
+                pptr = cf.CFDictionaryGetValue(d, k_owner_pid)
+                pval = ctypes.c_int(0)
+                if pptr and cf.CFNumberGetValue(pptr, 3, ctypes.byref(pval)) and int(pval.value) != my_pid:
+                    continue
             nptr = cf.CFDictionaryGetValue(d, k_name)
             if nptr and cf.CFStringGetCString(nptr, buf, 256, 0x08000100):
                 wname = buf.value.decode("utf-8", "ignore").lower()
@@ -3092,9 +3106,8 @@ class MacEventTap:
 
             @cb_type
             def _on_done(_block: Any, _granted: bool) -> None:
+                # Never pop the live CFUNCTYPE trampoline's own last reference inside the C callback
                 done_ev.set()
-                with _PINNED_MEDIA_BLOCKS_LOCK:
-                    _PINNED_MEDIA_BLOCKS.pop(pin_key, None)
 
             global_isa = ctypes.c_void_p.in_dll(ctypes.CDLL("/usr/lib/libSystem.B.dylib"), "_NSConcreteGlobalBlock")
             desc = _BlockDesc(0, ctypes.sizeof(_BlockLit))
@@ -3105,8 +3118,11 @@ class MacEventTap:
                 ctypes.cast(_on_done, ctypes.c_void_p).value,
                 ctypes.pointer(desc),
             )
-            # Pin callback & block until AVFoundation invokes _on_done so slow >8s TCC responses never UAF/EXC_BAD_ACCESS
+            # Lazily reap previously completed blocks outside C callbacks, and pin this block until done_ev is set
             with _PINNED_MEDIA_BLOCKS_LOCK:
+                stale_keys = [k for k, v in _PINNED_MEDIA_BLOCKS.items() if v[3].is_set()]
+                for sk in stale_keys:
+                    _PINNED_MEDIA_BLOCKS.pop(sk, None)
                 _PINNED_MEDIA_BLOCKS[pin_key] = (block, desc, _on_done, done_ev, cb_type)
             sel_req = objc.sel_registerName(b"requestAccessForMediaType:completionHandler:")
             send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
@@ -4613,7 +4629,9 @@ def _make_watchdog_class():
                 "coreauthenticationui",
                 "authorizationhost",
                 "notificationcenter",
+                "notification center",
                 "controlcenter",
+                "control center",
                 "dock",
                 "windowmanager",
                 "systemuiserver",
@@ -5992,7 +6010,7 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                 os.unlink(dock_file)
             except OSError:
                 pass
-            return True
+            return ok
         ok = dock_restored and ok
         if ok or os.environ.get("PYTEST_CURRENT_TEST"):
             try:
