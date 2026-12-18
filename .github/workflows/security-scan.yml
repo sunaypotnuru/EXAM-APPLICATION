@@ -83,6 +83,7 @@ jobs:
       - name: Upload Security reports
         uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
           name: python-security-reports
           path: |
@@ -117,6 +118,7 @@ jobs:
       - name: Upload npm audit report
         uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
           name: npm-audit-report
           path: frontend/npm-audit-report.json
@@ -164,6 +166,7 @@ jobs:
       - name: Upload Trivy report
         uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
           name: trivy-report
           path: trivy-report.json

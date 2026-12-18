@@ -129,12 +129,22 @@ jobs:
           ls -lh frontend/dist/
           ls -lh frontend/dist/assets/
 
-      - name: Upload frontend distribution artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: frontend-dist
-          path: frontend/dist/
-          retention-days: 3
+      - name: Stage frontend distribution bundle on CI pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar -czf frontend-dist.tar.gz -C frontend dist
+          TAG="ci-build-${{ github.run_id }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" frontend-dist.tar.gz --clobber
+          else
+            gh release create "$TAG" frontend-dist.tar.gz \
+              --target "${{ github.sha }}" \
+              --prerelease \
+              --title "CI Build ${{ github.run_id }}" \
+              --notes "Automated CI staging assets for ${{ github.sha }}"
+          fi
+          rm -f frontend-dist.tar.gz
 
   # =============================================================================
   # 2. BACKEND CROSS-PLATFORM MATRIX TEST JOB
@@ -164,10 +174,21 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download frontend dist for bundle verification tests
-        uses: actions/download-artifact@v8
-        with:
-          name: frontend-dist
-          path: frontend/dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          for attempt in 1 2 3; do
+            if gh release download "$TAG" --pattern "frontend-dist.tar.gz" --clobber; then
+              mkdir -p frontend
+              tar -xzf frontend-dist.tar.gz -C frontend
+              rm -f frontend-dist.tar.gz
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 3
+          done
 
       - name: Setup Python 3.12
         uses: actions/setup-python@v7
@@ -297,6 +318,7 @@ jobs:
       - name: Upload test results
         uses: actions/upload-artifact@v7
         if: always()
+        continue-on-error: true
         with:
           name: test-results-${{ runner.os }}
           path: |
@@ -686,10 +708,20 @@ jobs:
 
       - name: Download frontend dist for Mac verification tests
         if: runner.os == 'macOS'
-        uses: actions/download-artifact@v8
-        with:
-          name: frontend-dist
-          path: frontend/dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          for attempt in 1 2 3; do
+            if gh release download "$TAG" --pattern "frontend-dist.tar.gz" --clobber; then
+              mkdir -p frontend
+              tar -xzf frontend-dist.tar.gz -C frontend
+              rm -f frontend-dist.tar.gz
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 3
+          done
 
       - name: Verify macOS app signatures, DMG/PKG payloads, and Intel/ARM64 tests
         if: runner.os == 'macOS'
@@ -788,12 +820,32 @@ jobs:
             tests/test_macos_kiosk_hardening.py \
             -q --tb=short
 
-      - name: Upload native installer artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.out_glob }}
-          retention-days: 3
+      - name: Upload native installer assets to CI pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ART_LABEL: ${{ matrix.artifact }}
+        shell: bash
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          shopt -s nullglob
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            FILES=(build/windows/out/*.msi build/windows/out/*.exe)
+          else
+            FILES=(build/macos/out/*.pkg build/macos/out/*.dmg)
+          fi
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::No installer files found to upload for ${ART_LABEL}"
+            exit 1
+          fi
+          for attempt in 1 2 3 4; do
+            if gh release upload "$TAG" "${FILES[@]}" --clobber; then
+              echo "Uploaded ${#FILES[@]} file(s) for ${ART_LABEL} to ${TAG}"
+              exit 0
+            fi
+            echo "Retrying release upload (${attempt}/4)..." >&2
+            sleep $((attempt * 4))
+          done
+          exit 1
 
   # =============================================================================
   # 4. RELEASE ASSET PACKAGING JOB (Collects Installers & SHA256SUMS)
@@ -807,11 +859,12 @@ jobs:
 
     steps:
       - name: Download built Windows & macOS installers
-        uses: actions/download-artifact@v8
-        with:
-          pattern: '*-installers'
-          path: release-assets
-          merge-multiple: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --clobber
 
       - name: Verify non-empty installers & generate SHA256SUMS.txt
         run: |
@@ -823,12 +876,17 @@ jobs:
           sha256sum ExamProctor-x64.msi ExamProctorSetup-x64.exe ExamProctorFaculty-x64.msi ExamProctorFacultySetup-x64.exe ExamProctor*.pkg ExamProctor*.dmg > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload combined release assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: kiosk-release-assets
-          path: release-assets/*
-          retention-days: 3
+      - name: Upload SHA256SUMS & prune stale CI pre-releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
+          gh release list --limit 20 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName | startswith("ci-build-"))) | .tagName' | while read -r old_tag; do
+            if [ -n "$old_tag" ] && [ "$old_tag" != "$TAG" ]; then
+              gh release delete "$old_tag" --cleanup-tag -y || true
+            fi
+          done
 
   # =============================================================================
   # 5. GITHUB RELEASE ATTACHMENT JOB (ON RELEASE TAGS)
@@ -844,10 +902,12 @@ jobs:
 
     steps:
       - name: Download release assets
-        uses: actions/download-artifact@v8
-        with:
-          name: kiosk-release-assets
-          path: release-assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ci-build-${{ github.run_id }}"
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --pattern 'SHA256SUMS.txt' --clobber
 
       - name: Create GitHub Release and Attach Assets
         uses: softprops/action-gh-release@v3
