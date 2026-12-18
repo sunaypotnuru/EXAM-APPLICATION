@@ -871,7 +871,7 @@ jobs:
         run: |
           TAG="ci-build-${{ github.run_id }}"
           mkdir -p release-assets
-          gh release download "$TAG" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --clobber
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --clobber
 
       - name: Verify non-empty installers & generate SHA256SUMS.txt
         run: |
@@ -888,10 +888,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="ci-build-${{ github.run_id }}"
-          gh release upload "$TAG" release-assets/SHA256SUMS.txt --clobber
-          gh release list --limit 20 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName | startswith("ci-build-"))) | .tagName' | while read -r old_tag; do
+          gh release upload "$TAG" release-assets/SHA256SUMS.txt --repo "${{ github.repository }}" --clobber
+          gh release list --repo "${{ github.repository }}" --limit 20 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName | startswith("ci-build-"))) | .tagName' | while read -r old_tag; do
             if [ -n "$old_tag" ] && [ "$old_tag" != "$TAG" ]; then
-              gh release delete "$old_tag" --cleanup-tag -y || true
+              gh release delete "$old_tag" --repo "${{ github.repository }}" --cleanup-tag -y || true
             fi
           done
 
@@ -914,7 +914,7 @@ jobs:
         run: |
           TAG="ci-build-${{ github.run_id }}"
           mkdir -p release-assets
-          gh release download "$TAG" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --pattern 'SHA256SUMS.txt' --clobber
+          gh release download "$TAG" --repo "${{ github.repository }}" --dir release-assets --pattern '*.msi' --pattern '*.exe' --pattern '*.pkg' --pattern '*.dmg' --pattern 'SHA256SUMS.txt' --clobber
 
       - name: Create GitHub Release and Attach Assets
         uses: softprops/action-gh-release@v3
