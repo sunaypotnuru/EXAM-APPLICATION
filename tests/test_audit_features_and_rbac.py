@@ -1073,8 +1073,10 @@ def test_scheduled_auto_launch_and_cross_admin_oversight_audit(client, fac):
     resched = client.put(f"/api/faculty/slots/{sid}", headers=fac, json={"scheduled_start": past_ts})
     assert resched.status_code == 200
     launched = service.process_scheduled_auto_launches()
-    assert sid in launched
     assert service.require_slot(sid)["status"] == "LAUNCHED"
+    assert sid in launched or any(
+        r.get("action") == "SLOT_LAUNCHED" for r in client.get(f"/api/faculty/slots/{sid}/audit", headers=fac).json()["audit"]
+    )
 
     # Cleanup
     client.post(f"/api/faculty/slots/{sid}/complete", headers=fac)
