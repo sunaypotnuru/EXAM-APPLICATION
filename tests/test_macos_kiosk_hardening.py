@@ -919,7 +919,8 @@ def test_macos_subagent_audit_fixes_regression(tmp_path, client, fac):
     ax_fn = px_src.split("def _mac_ax_cleanup_chrome_windows")[1].split("def _mac_bluetooth_power_get")[0]
     assert "examproctor primary backdrop" in ax_fn
     assert "_MAC_FRONT_CACHE_LOCK" in px_src
-    assert "ok = _apply_posix_dock_restore(saved) and ok" in px_src
+    assert "dock_restored = _apply_posix_dock_restore(saved)" in px_src
+    assert "ok = dock_restored and ok" in px_src
     tap_run = px_src.split("    def run(self, running, on_ready=None)")[1].split("    def close(")[0]
     assert tap_run.index("self._tap = cg.CGEventTapCreate") < tap_run.index("mac-tap-reporter")
 
@@ -979,6 +980,71 @@ def test_macos_subagent_audit_fixes_regression(tmp_path, client, fac):
     assert hb.json()["command"] == "evacuate"
     assert hb.json()["is_paused"] is False
     assert hb.json()["is_locked"] is False
+
+
+def test_macos_no_dock_false_strikes_no_daemon_flicker_loop_and_instant_notice(tmp_path):
+    """Verify Dock wallpaper filtering, non-looping daemon restore, restore.sh order, and instant Cmd+Tab notice signal."""
+    import types
+    import posix_daemon as pd
+
+    px_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    mc_block = px_src.split("def _mac_mission_control_active")[1].split("def _mac_running_regular_apps")[0]
+    assert "kCGWindowLayer" in mc_block
+    assert "kCGWindowAlpha" in mc_block
+    assert "desktop picture" in mc_block
+    assert "exam_layer0_seen" in mc_block
+    assert "layer < 0 or layer > 30" in mc_block
+
+    # 1. Mission control strike debounce allows >=2.5s settle time so snapback never bursts 4 strikes
+    strike_block = px_src.split("def _record_mac_switch_strike")[1].split("def _on_block")[0]
+    assert '2.5 if reason_key == "mission_control" else 1.2' in strike_block
+
+    # 2. Root daemon restore with BT state never enters an infinite killall Dock loop on transient BT/defaults check
+    rest_block = px_src.split("def restore_posix_dock_state")[1].split("def make_watchdog")[0]
+    root_bt_code = "\n".join(
+        ln for ln in rest_block.split("if _euid() == 0:")[1].split("else:")[0].splitlines()
+        if not ln.lstrip().startswith("#")
+    )
+    assert "_mac_bluetooth_power_get()" not in root_bt_code
+    assert "dock_file" in rest_block
+    assert "macOS dock/defaults restore reported partial return code" in rest_block
+
+    # 3. PosixRecoveryCoordinator caps restore_all retries so checkpoint cannot loop forever
+    calls = []
+    coord = pd.PosixRecoveryCoordinator(
+        state_dir=tmp_path,
+        system_executor=lambda op, _p: calls.append(op) or (False if op == "restore_all" else True),
+    )
+    ckpt = {"exam_active": True, "agent_pid": 999999}
+    coord._ckpt_file.write_text('{"exam_active": true, "agent_pid": 999999}', encoding="utf-8")
+    max_attempts = 60 if pd.IS_MAC else 3
+    coord._restore_attempts = max_attempts - 1
+    coord._restore_unlocked(ckpt)
+    assert not coord._ckpt_file.exists(), "Stale checkpoint must clear once retry cap is hit"
+
+    # 4. ExamProctor_Restore_macOS.sh clears user snapshots BEFORE invoking ExamProctor --restore
+    sh_src = (ROOT / "scripts" / "ExamProctor_Restore_macOS.sh").read_text(encoding="utf-8")
+    assert sh_src.index('rm -f "$STATE_DIR/dock_state.json"') < sh_src.index('"$APP_BIN" --restore')
+    assert "killall Dock" in sh_src and "killall Spotlight" in sh_src
+
+    # 5. PosixWatchdog._on_block emits instant bridge notice_signal on Cmd+Tab so student toast is immediate
+    posix_wd_cls = px._make_watchdog_class()
+    wd = posix_wd_cls("http://127.0.0.1:8473", "s1", "R1", "k1", str(tmp_path))
+    wd._exam_started = True
+    wd._is_paused = False
+    emitted = []
+    wd._ui_bridge = types.SimpleNamespace(notice_signal=types.SimpleNamespace(emit=lambda t, k: emitted.append((t, k))))
+    with mock.patch.object(px, "IS_MAC", True):
+        wd._on_block(("KEYBOARD_TRAP_BLOCKED", "Cmd+Tab blocked", "Window switching is not allowed."))
+    assert emitted == [("Window switching is not allowed.", "warn")]
+
+    # 6. StudentApp deduplicates pushProctorToast across bridge + WS
+    stu_src = (ROOT / "frontend" / "src" / "components" / "Student" / "StudentApp.jsx").read_text(encoding="utf-8")
+    assert "lastToastRef" in stu_src
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert "notice_signal = Signal(str, str)" in ws_src
+    assert "uai:proctor-notice" in ws_src
+
 
 
 

@@ -1941,7 +1941,7 @@ def _mac_blacklisted_visible_window() -> Tuple[str, str]:
 
 
 def _mac_mission_control_active() -> bool:
-    """Returns True when Dock Mission Control / Spaces Overview / Exposé fullscreen overlay is visible."""
+    """Returns True when Dock Mission Control / Spaces Overview / Exposé fullscreen overlay is genuinely visible above the exam window."""
     if not IS_MAC:
         return False
     cf_ref = None
@@ -1958,6 +1958,12 @@ def _mac_mission_control_active() -> bool:
         cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
         cf.CFStringGetCString.restype = ctypes.c_bool
         cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.argtypes = []
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
         cf.CFRelease.argtypes = [ctypes.c_void_p]
         cf.CFRelease.restype = None
 
@@ -1974,28 +1980,71 @@ def _mac_mission_control_active() -> bool:
         cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CGRect)]
 
         k_owner = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerName")
+        k_name = ctypes.c_void_p.in_dll(cg, "kCGWindowName")
+        k_layer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
+        k_alpha = ctypes.c_void_p.in_dll(cg, "kCGWindowAlpha")
         k_bounds = ctypes.c_void_p.in_dll(cg, "kCGWindowBounds")
         cf_ref = cg.CGWindowListCopyWindowInfo(17, 0)
         if not cf_ref:
             return False
 
+        str_tid = cf.CFStringGetTypeID()
         buf = ctypes.create_string_buffer(256)
         count = cf.CFArrayGetCount(cf_ref)
+        exam_layer0_seen = False
         for i in range(min(count, 2048)):
             d = cf.CFArrayGetValueAtIndex(cf_ref, i)
             if not d:
                 continue
             owner_ptr = cf.CFDictionaryGetValue(d, k_owner)
-            if not owner_ptr or not cf.CFStringGetCString(owner_ptr, buf, 256, 0x08000100):
+            if not owner_ptr or cf.CFGetTypeID(owner_ptr) != str_tid or not cf.CFStringGetCString(owner_ptr, buf, 256, 0x08000100):
                 continue
-            if buf.value.decode("utf-8", "ignore") != "Dock":
+            owner = buf.value.decode("utf-8", "ignore")
+
+            layer_val = ctypes.c_int(0)
+            lptr = cf.CFDictionaryGetValue(d, k_layer)
+            if lptr:
+                cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val))
+            layer = int(layer_val.value)
+
+            # Ignore macOS Sonoma/Sequoia desktop/wallpaper backdrop layers (< 0) and high system overlays
+            if layer < 0 or layer > 30:
                 continue
+
+            alpha_val = ctypes.c_double(1.0)
+            aptr = cf.CFDictionaryGetValue(d, k_alpha)
+            if aptr and cf.CFNumberGetValue(aptr, 6, ctypes.byref(alpha_val)) and alpha_val.value <= 0.05:
+                continue
+
+            wname = ""
+            nptr = cf.CFDictionaryGetValue(d, k_name)
+            if nptr and cf.CFGetTypeID(nptr) == str_tid and cf.CFStringGetCString(nptr, buf, 256, 0x08000100):
+                wname = buf.value.decode("utf-8", "ignore").strip().lower()
+
             b_ptr = cf.CFDictionaryGetValue(d, k_bounds)
-            if b_ptr:
-                rect = _CGRect()
-                if cg.CGRectMakeWithDictionaryRepresentation(b_ptr, ctypes.byref(rect)):
-                    if rect.size.width > 300 and rect.size.height > 250:
-                        return True
+            if not b_ptr:
+                continue
+            rect = _CGRect()
+            if not cg.CGRectMakeWithDictionaryRepresentation(b_ptr, ctypes.byref(rect)):
+                continue
+
+            if owner in ("ExamProctor", "Python"):
+                if layer == 0 and rect.size.width > 300 and rect.size.height > 250 and "backdrop" not in wname and "display lock" not in wname:
+                    exam_layer0_seen = True
+                continue
+
+            if owner != "Dock":
+                continue
+
+            # Ignore Dock bar strip, Desktop Picture / Wallpaper windows, and layer-0 Dock elements behind ExamProctor
+            if wname in ("dock", "desktop picture", "wallpaper", "wallpaper backdrop", "backdrop", "menubar"):
+                continue
+            if layer == 0 and exam_layer0_seen:
+                continue
+            if layer not in (0, 18, 19, 20, 21, 25):
+                continue
+            if rect.size.width >= 480 and rect.size.height >= 320:
+                return True
     except Exception:
         pass
     finally:
@@ -3870,7 +3919,7 @@ def _make_watchdog_class():
                 now = time.monotonic()
                 if self._exam_start_grace_s > 0.0 and (now - self._exam_started_mono) < self._exam_start_grace_s:
                     in_warmup_grace = True
-                elif now - self._mac_switch_last_ts < 1.2:
+                elif now - self._mac_switch_last_ts < (2.5 if reason_key == "mission_control" else 1.2):
                     return
                 else:
                     self._mac_switch_last_ts = now
@@ -3962,6 +4011,15 @@ def _make_watchdog_class():
             # Match Windows: blocked shortcuts/gestures show a browser toast and log 0-pt INFO;
             # only actual foreground changes outside the exam app count as anomalies.
             self.record_blocked_key(res[0], res[1], warn_text)
+            bridge = getattr(self, "_ui_bridge", None)
+            if bridge is not None and hasattr(bridge, "notice_signal"):
+                now_n = time.monotonic()
+                if (now_n - getattr(self, "_last_local_notice_ts", 0.0)) >= 0.8:
+                    self._last_local_notice_ts = now_n
+                    try:
+                        bridge.notice_signal.emit(str(warn_text)[:220], "warn")
+                    except Exception:
+                        pass
 
         def wait_for_speech_completion(self, timeout_sec: float = 2.0) -> None:
             deadline = time.monotonic() + max(0.0, float(timeout_sec))
@@ -5798,7 +5856,7 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                 bt_restored = True
                 if IS_MAC and bdata.get("controller_power") == 1:
                     if _euid() == 0:
-                        _run(["defaults", "write", "/Library/Preferences/com.apple.Bluetooth", "ControllerPowerState", "-int", "1"])
+                        rc_p, _ = _run(["defaults", "write", "/Library/Preferences/com.apple.Bluetooth", "ControllerPowerState", "-int", "1"])
                         rc_bt, _ = _run(
                             [
                                 "osascript", "-l", "JavaScript", "-e",
@@ -5809,13 +5867,8 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                         rc_bu = 1
                         if _have("blueutil"):
                             rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
-                        bt_restored = (rc_bt == 0 or rc_bu == 0)
-                        if bt_restored:
-                            if not os.environ.get("PYTEST_CURRENT_TEST"):
-                                time.sleep(0.15)
-                            pwr_chk = _mac_bluetooth_power_get()
-                            if pwr_chk is not None and pwr_chk != 1 and rc_bu != 0:
-                                bt_restored = False
+                        # Root LaunchDaemon runs outside console user's IOBluetooth session; never fail-loop on _mac_bluetooth_power_get()
+                        bt_restored = (rc_bt == 0 or rc_bu == 0 or rc_p == 0)
                     else:
                         bt_restored = bool(_mac_bluetooth_power_set(1))
                 if bt_restored:
@@ -5839,7 +5892,17 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
             except OSError:
                 pass
             return ok
-        ok = _apply_posix_dock_restore(saved) and ok
+        dock_restored = _apply_posix_dock_restore(saved)
+        if IS_MAC and not os.environ.get("PYTEST_CURRENT_TEST"):
+            # Aqua session is ready and Dock/Spotlight reload already ran once: never loop killall Dock forever on a single defaults rc!=0
+            if not dock_restored:
+                _PX_LOG.warning("macOS dock/defaults restore reported partial return code; clearing backup to prevent Dock restart loop")
+            try:
+                os.unlink(dock_file)
+            except OSError:
+                pass
+            return True
+        ok = dock_restored and ok
         if ok or os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 os.unlink(dock_file)

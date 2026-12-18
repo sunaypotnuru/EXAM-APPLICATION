@@ -218,6 +218,7 @@ class PosixRecoveryCoordinator:
         self._exec_hook = system_executor
         self._active_pid: Optional[int] = None
         self._active_create_time: Optional[float] = None
+        self._restore_attempts: int = 0
         self._stop_ev = threading.Event()
         self._watchdog_thread: Optional[threading.Thread] = None
 
@@ -323,6 +324,7 @@ class PosixRecoveryCoordinator:
                 _atomic_write_json(self._ckpt_file, ckpt)
                 self._active_pid = agent_pid
                 self._active_create_time = agent_ctime
+                self._restore_attempts = 0
                 self._run_op("enter_exam_lock", ckpt)
                 return {"ok": True, "verb": verb, "checkpoint": str(self._ckpt_file)}
 
@@ -395,10 +397,22 @@ class PosixRecoveryCoordinator:
         self._active_pid = None
         self._active_create_time = None
         if restored_ok:
+            self._restore_attempts = 0
             try:
                 self._ckpt_file.unlink(missing_ok=True)
             except OSError:
                 pass
+        else:
+            self._restore_attempts += 1
+            # Cap retries so the daemon can never enter a permanent reboot-surviving killall Dock loop
+            max_retries = 60 if IS_MAC else 3
+            if self._restore_attempts >= max_retries:
+                _LOG.error("POSIX restore failed after %d attempts; clearing stale checkpoint to protect desktop stability", self._restore_attempts)
+                self._restore_attempts = 0
+                try:
+                    self._ckpt_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def run_unix_socket_server(

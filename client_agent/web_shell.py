@@ -1211,6 +1211,7 @@ def launch_kiosk_shell(
         """Thread-safe signal bridge connecting detached OS hook workers to Qt UI."""
 
         violation_signal = Signal(str, str)
+        notice_signal = Signal(str, str)
         lock_signal = Signal(str)
         unlock_signal = Signal()
         finish_signal = Signal(str)
@@ -2185,6 +2186,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._view.loadFinished.connect(self._on_portal_load_finished)
             self._view.titleChanged.connect(self._on_page_title_changed)
             self._bridge.finish_signal.connect(self._handle_exam_finished)
+            self._bridge.notice_signal.connect(self._handle_native_notice)
             self._configure_shortcut_guards()
             self._sync_shortcut_guards()
             self._sync_mac_menubar()
@@ -3624,6 +3626,18 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._refresh_webengine_surface_and_focus()
             finally:
                 self._restoring_geometry = False
+
+        def _handle_native_notice(self, text: str, kind: str = "warn") -> None:
+            msg = str(text or "").strip()[:220]
+            if not msg or not getattr(self, "_page", None):
+                return
+            k = "err" if str(kind).lower() == "err" else ("ok" if str(kind).lower() == "ok" else "warn")
+            try:
+                self._page.runJavaScript(
+                    f"window.dispatchEvent(new CustomEvent('uai:proctor-notice', {{ detail: {{ text: {_json.dumps(msg)}, kind: {_json.dumps(k)} }} }}));"
+                )
+            except Exception:
+                pass
 
         def _handle_exam_finished(self, reason: str) -> None:
             if not self._kiosk_locked:

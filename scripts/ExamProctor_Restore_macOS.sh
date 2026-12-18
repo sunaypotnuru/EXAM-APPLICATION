@@ -30,28 +30,15 @@ run_as_user() {
     fi
 }
 
-# 1. Try installed ExamProctor binary --restore (triggers privileged daemon RESTORE_ALL)
-APP_BIN="/Applications/ExamProctor.app/Contents/MacOS/ExamProctor"
-if [ -x "$APP_BIN" ]; then
-    echo "[1/6] Running installed ExamProctor --restore ..."
-    run_as_user "$APP_BIN" --restore >/dev/null 2>&1 &
-    RESTORE_PID=$!
-    for _ in $(seq 1 16); do
-        if ! kill -0 "$RESTORE_PID" 2>/dev/null; then
-            break
-        fi
-        sleep 0.5
-    done
-    if kill -0 "$RESTORE_PID" 2>/dev/null; then
-        kill -TERM "$RESTORE_PID" >/dev/null 2>&1
-    fi
-else
-    echo "[1/6] /Applications/ExamProctor.app not found; running standalone macOS restore..."
-fi
-
-# 2. If saved pre-exam backup state exists (~/.uai_exam/dock_state.json), restore exact snapshot first
+# 1. Stop any stuck student ExamProctor window before restoring preferences
 STATE_DIR="$USER_HOME/.uai_exam"
 DOCK_JSON="$STATE_DIR/dock_state.json"
+APP_BIN="/Applications/ExamProctor.app/Contents/MacOS/ExamProctor"
+echo "[1/6] Checking for lingering ExamProctor session..."
+pkill -TERM -f "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor.*(--launch|kiosk)" 2>/dev/null || true
+sleep 0.3
+
+# 2. If saved pre-exam backup state exists (~/.uai_exam/dock_state.json), restore exact snapshot first
 RESTORED_FROM_SNAPSHOT=0
 if [ -f "$DOCK_JSON" ] && command -v python3 >/dev/null 2>&1; then
     echo "[2/6] Applying saved Dock, Trackpad, Mouse, WindowManager & SymbolicHotKeys snapshot..."
@@ -271,11 +258,29 @@ if [ -f "$STATE_DIR/volume_state.json" ] && command -v python3 >/dev/null 2>&1; 
     fi
 fi
 
-# 6. Flush cfprefsd, reload Dock/SystemUIServer, notify Multitouch daemon & clear stale state
+# 6. Clear local recovery snapshots first, flush Dock/Spotlight ONCE, then clear daemon checkpoint cleanly
 echo "[6/6] Reloading macOS Dock, Preferences Daemon & Multitouch Services..."
+rm -f "$STATE_DIR/dock_state.json" "$STATE_DIR/bt_state.json" "$STATE_DIR/volume_state.json" "$STATE_DIR/recovery_checkpoint.json" 2>/dev/null
+if [ "$(id -u)" -eq 0 ]; then
+    rm -f "/Library/Application Support/ExamProctor/recovery_checkpoint.json" 2>/dev/null
+fi
+if [ -x "$APP_BIN" ]; then
+    run_as_user "$APP_BIN" --restore >/dev/null 2>&1 &
+    RESTORE_PID=$!
+    for _ in $(seq 1 24); do
+        if ! kill -0 "$RESTORE_PID" 2>/dev/null; then
+            break
+        fi
+        sleep 0.5
+    done
+    if kill -0 "$RESTORE_PID" 2>/dev/null; then
+        kill -TERM "$RESTORE_PID" >/dev/null 2>&1
+    fi
+fi
 run_as_user killall cfprefsd
 sleep 0.25
 run_as_user killall Dock
+run_as_user killall Spotlight
 sleep 0.25
 ACT_SETTINGS="/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings"
 if [ -x "$ACT_SETTINGS" ]; then
@@ -308,11 +313,6 @@ try:
 except Exception:
     pass
 PYEOF
-fi
-
-rm -f "$STATE_DIR/dock_state.json" "$STATE_DIR/bt_state.json" "$STATE_DIR/volume_state.json" "$STATE_DIR/recovery_checkpoint.json" 2>/dev/null
-if [ "$(id -u)" -eq 0 ]; then
-    rm -f "/Library/Application Support/ExamProctor/recovery_checkpoint.json" 2>/dev/null
 fi
 
 echo ""

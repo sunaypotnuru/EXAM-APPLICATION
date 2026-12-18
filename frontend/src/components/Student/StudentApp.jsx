@@ -45,6 +45,7 @@ export default function StudentApp() {
   const examStartVoiceKeyRef = useRef('');
   const examCompleteVoiceKeyRef = useRef('');
   const agentKeyTimesRef = useRef({ fn: [], restricted: [] });
+  const lastToastRef = useRef({ key: '', ts: 0 });
   const announceExamCompleteOnce = useCallback(() => {
     const cur = stateRef.current;
     const key = `${cur?.slot?.id || ''}|${cur?.roll_number || ''}`;
@@ -54,8 +55,15 @@ export default function StudentApp() {
   }, []);
   const pushProctorToast = useCallback((text, kind = 'warn') => {
     if (!text) return;
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    setProctorToasts((prev) => [...prev.slice(-3), { id, text: String(text), kind }]);
+    const msg = String(text);
+    const sig = `${kind}|${msg}`;
+    const now = Date.now();
+    if (lastToastRef.current.key === sig && now - lastToastRef.current.ts < 1500) {
+      return;
+    }
+    lastToastRef.current = { key: sig, ts: now };
+    const id = `${now}-${Math.random().toString(36).slice(2, 8)}`;
+    setProctorToasts((prev) => [...prev.slice(-3), { id, text: msg, kind }]);
     setTimeout(() => setProctorToasts((prev) => prev.filter((x) => x.id !== id)), 4800);
   }, []);
   const recordAnomalyHistory = useCallback((items) => {
