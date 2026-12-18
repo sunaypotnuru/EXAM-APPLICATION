@@ -1718,7 +1718,7 @@ def launch_kiosk_shell(
             if self._transition_busy:
                 self.exitExamCompleted.emit(
                     req_id,
-                    _json.dumps({"ok": False, "error": "Exit transition already in progress."}),
+                    _json.dumps({"ok": True, "already_exiting": True, "reason": reason or "submitted"}),
                 )
                 return
             if not bypass_policy and on_can_exit_exam is not None:
@@ -1784,7 +1784,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
 <button class="btn" onclick="window.close()">Close Window</button>
 </div></div></body></html>"""
                 self._owner._view.setHtml(offline_html, QUrl(f"{origin}/"))
-            elif reason != "evacuate":
+            else:
                 self._owner._view.load(QUrl(f"{origin}/"))
             self.exitExamCompleted.emit(req_id, _json.dumps(payload if isinstance(payload, dict) else {"ok": True}))
 
@@ -3523,9 +3523,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                             self.setMinimumSize(0, 0)
                             self.setMaximumSize(16777215, 16777215)
                             self.setWindowFlags(target_unlocked_flags)
-                    elif not getattr(self, "_mac_win_flags_set", False):
-                        self.setWindowFlags(target_unlocked_flags)
-                        self._mac_win_flags_set = True
+                    else:
+                        if not getattr(self, "_mac_win_flags_set", False) or self.windowFlags() != target_unlocked_flags:
+                            # Restore standard macOS window flags if first show or launched directly into locked mode
+                            self.setWindowFlags(target_unlocked_flags)
+                            self._mac_win_flags_set = True
                     self.setMaximumSize(16777215, 16777215)
                     primary = app.primaryScreen()
                     if primary is not None:
@@ -3558,12 +3560,15 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self._apply_macos_kiosk_appkit()
                     if want_maximized:
                         self.showMaximized()
+                        # Re-apply AppKit unlocked properties after showMaximized so QCocoaWindow keeps standard controls
+                        self._apply_macos_kiosk_appkit()
                         if not os.environ.get("PYTEST_CURRENT_TEST"):
                             def _assert_startup_max() -> None:
                                 try:
                                     if not self._kiosk_locked and self.isVisible() and not self.isMinimized():
                                         if not self.isMaximized():
                                             self.showMaximized()
+                                        self._apply_macos_kiosk_appkit()
                                         if sys.platform == "darwin":
                                             cur_scr = self.screen() or app.primaryScreen()
                                             if cur_scr is not None:

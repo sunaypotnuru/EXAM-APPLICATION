@@ -2904,7 +2904,10 @@ class Watchdog:
                     batch.append(self.events.popleft())
 
             info = dict(self.info)
-            info.update(self._live_info())
+            try:
+                info.update(self._live_info())
+            except Exception:
+                pass
             if failures > 0:
                 info["reconnected_after_failures"] = failures
             try:
@@ -2966,14 +2969,31 @@ class Watchdog:
                         print("[AGENT] Exam submitted / concluded — releasing workstation.")
                         self.report("AGENT_STOPPED_CLEANLY", "Exam finished; agent exiting.")
                     self._flush_final()
-                    if not is_evac and not is_evicted and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
-                        # Allow "Exam completed." voice announcement to finish before closing the embedded kiosk window.
-                        time.sleep(6.5)
-                        if hasattr(self, "wait_for_speech_completion"):
-                            self.wait_for_speech_completion(2.0)
-                        wait_for_speech_completion(2.0)
-                    self.stop()
-                    self._terminate_kiosk_browser("evacuate" if is_evac else "finished")
+                    if is_evac:
+                        # Release event tap & emit window release BEFORE slow teardown joins/defaults so macOS unlocks immediately
+                        tap = getattr(self, "_tap", None)
+                        if tap:
+                            try:
+                                tap.close()
+                            except Exception:
+                                pass
+                        guard = getattr(self, "_guard", None)
+                        if guard:
+                            try:
+                                guard.close()
+                            except Exception:
+                                pass
+                        self._terminate_kiosk_browser("evacuate")
+                        self.stop()
+                    else:
+                        if not is_evicted and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
+                            # Allow "Exam completed." voice announcement to finish before closing the embedded kiosk window.
+                            time.sleep(6.5)
+                            if hasattr(self, "wait_for_speech_completion"):
+                                self.wait_for_speech_completion(2.0)
+                            wait_for_speech_completion(2.0)
+                        self.stop()
+                        self._terminate_kiosk_browser("finished")
                     return
                 elif cmd == "vm_blocked" or resp.get("vm_blocked") is True:
                     self._clean_exit = True
@@ -5632,16 +5652,17 @@ class Watchdog:
         print("=" * 78)
         self.report("WATCHDOG_AGENT_ONLINE", f"Agent started on {self.info['hostname']}", throttle_s=0)
 
-        # Register cleanup on unhandled termination
+        # Register cleanup on unhandled termination (main thread only for sys.excepthook)
         atexit.register(self.stop)
 
-        orig_excepthook = sys.excepthook
+        if threading.current_thread() is threading.main_thread():
+            orig_excepthook = sys.excepthook
 
-        def on_exception(exc_type, exc_val, exc_tb):
-            self.stop()
-            orig_excepthook(exc_type, exc_val, exc_tb)
+            def on_exception(exc_type, exc_val, exc_tb):
+                self.stop()
+                orig_excepthook(exc_type, exc_val, exc_tb)
 
-        sys.excepthook = on_exception
+            sys.excepthook = on_exception
 
         if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
             if not getattr(self, "_touchpad_disabled", False):

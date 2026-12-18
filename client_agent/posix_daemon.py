@@ -194,7 +194,11 @@ def verify_posix_caller(
         allowed = exe_path.startswith("/opt/examproctor/")
         return allowed, pid, "" if allowed else f"Untrusted Linux caller: {exe_path}"
     if IS_MAC:
-        allowed = exe_path.startswith("/Applications/ExamProctor.app/")
+        try:
+            real_exe = os.path.realpath(exe_path)
+        except OSError:
+            real_exe = exe_path
+        allowed = exe_path.startswith("/Applications/ExamProctor.app/") or real_exe.startswith("/Applications/ExamProctor.app/")
         return allowed, pid, "" if allowed else f"Untrusted macOS caller: {exe_path}"
     return False, pid, "Unsupported POSIX platform"
 
@@ -421,7 +425,7 @@ def run_unix_socket_server(
     def _handle_client(conn: socket.socket) -> None:
         with conn:
             try:
-                conn.settimeout(3.0)
+                conn.settimeout(25.0)
                 ok, cpid, err = verify_posix_caller(conn, override_verifier=caller_verifier)
                 if not ok:
                     resp = json.dumps({"ok": False, "error": err}).encode("utf-8")
@@ -452,7 +456,7 @@ def run_unix_socket_server(
             pass
 
 
-def send_unix_request(req: Dict[str, Any], socket_path: str = SOCKET_PATH, timeout_sec: float = 5.0) -> Dict[str, Any]:
+def send_unix_request(req: Dict[str, Any], socket_path: str = SOCKET_PATH, timeout_sec: float = 25.0) -> Dict[str, Any]:
     """Client helper called by User-Session `app_main.py` on macOS/Linux."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
         cli.settimeout(timeout_sec)

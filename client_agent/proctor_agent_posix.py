@@ -1019,12 +1019,22 @@ def is_kiosk_chrome_process(pid: int, server_host: str = "") -> bool:
 
 
 def protected_pids(procs: List[Tuple[int, int, str, str]]) -> Set[int]:
-    """This process, its ancestors (launcher shell, terminal) and pid 1 are never killed."""
+    """This process, its ancestors, and its active child/helper descendants are never killed."""
     parent = {pid: ppid for pid, ppid, _n, _p in procs}
-    keep, cur = {1, os.getpid()}, os.getpid()
+    children: Dict[int, List[int]] = {}
+    for pid, ppid, _n, _p in procs:
+        children.setdefault(ppid, []).append(pid)
+    me = os.getpid()
+    keep, cur = {1, me}, me
     while cur in parent and parent[cur] not in keep and parent[cur] > 1:
         cur = parent[cur]
         keep.add(cur)
+    stack = list(children.get(me, []))
+    while stack:
+        ch = stack.pop()
+        if ch not in keep:
+            keep.add(ch)
+            stack.extend(children.get(ch, []))
     return keep
 
 
@@ -1545,99 +1555,48 @@ _MAC_SL_CACHE: Optional[Tuple[Any, Any, Any]] = None
 
 
 def _mac_instant_activate(target_pid: Optional[int] = None) -> bool:
-    """Activate Google Chrome in-memory via AppKit NSRunningApplication + SkyLight in < 1ms without spawning subprocesses."""
+    """Activate ExamProctor cleanly from any thread using thread-safe C HIServices + SkyLight (no off-main-thread AppKit ObjC)."""
     if not IS_MAC:
         return False
     global _MAC_SL_CACHE
-    pool = None
-    send_void = None
-    sel_drain = None
     activated = False
     try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_i = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)(msg_addr)
-        send_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(msg_addr)
-        send_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_cstr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(msg_addr)
-        send_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        activate_func = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(msg_addr)
-
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        sel_alloc = objc.sel_registerName(b"alloc")
-        sel_init = objc.sel_registerName(b"init")
-        sel_drain = objc.sel_registerName(b"drain")
-        if cls_pool:
-            pool_raw = send_0(cls_pool, sel_alloc)
-            if pool_raw:
-                pool = send_0(pool_raw, sel_init)
-
-        cls_nsrunningapp = objc.objc_getClass(b"NSRunningApplication")
-        cls_nsstring = objc.objc_getClass(b"NSString")
-        if not cls_nsrunningapp or not cls_nsstring:
+        pids_to_slps: List[int] = []
+        if target_pid and int(target_pid) > 1:
+            pids_to_slps.append(int(target_pid))
+        cur_pid = os.getpid()
+        if cur_pid > 1 and cur_pid not in pids_to_slps:
+            pids_to_slps.append(cur_pid)
+        for p in _mac_chrome_pids():
+            if p > 1 and p not in pids_to_slps:
+                pids_to_slps.append(p)
+        if not pids_to_slps:
             return False
 
-        sel_activate = objc.sel_registerName(b"activateWithOptions:")
-        if target_pid:
-            sel_by_pid = objc.sel_registerName(b"runningApplicationWithProcessIdentifier:")
-            pid_app = send_i(cls_nsrunningapp, sel_by_pid, int(target_pid))
-            if pid_app and activate_func(pid_app, sel_activate, ctypes.c_ulong(3)):
-                activated = True
+        # SkyLight _SLPSSetFrontProcessWithOptions bypasses macOS 14+ cooperative focus blocks safely in pure C
+        if _MAC_SL_CACHE is None:
+            hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            sl = ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")
 
-        sel_str_utf8 = objc.sel_registerName(b"stringWithUTF8String:")
-        sel_running_apps = objc.sel_registerName(b"runningApplicationsWithBundleIdentifier:")
-        sel_count = objc.sel_registerName(b"count")
-        sel_obj_at = objc.sel_registerName(b"objectAtIndex:")
-        sel_pid = objc.sel_registerName(b"processIdentifier")
-        send_pid = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            class _PSN(ctypes.Structure):
+                _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
 
-        pids_to_slps: List[int] = [int(target_pid)] if target_pid else []
-        bundle_id_str = send_cstr(cls_nsstring, sel_str_utf8, b"in.universalai.examproctor")
-        if bundle_id_str:
-            apps = send_ptr(cls_nsrunningapp, sel_running_apps, bundle_id_str)
-            cnt = int(send_ul(apps, sel_count)) if apps else 0
-            for idx in range(min(cnt, 8)):
-                app = send_idx(apps, sel_obj_at, ctypes.c_ulong(idx))
-                if app:
-                    p = int(send_pid(app, sel_pid))
-                    if p > 0 and p not in pids_to_slps:
-                        pids_to_slps.append(p)
-                    if activate_func(app, sel_activate, ctypes.c_ulong(3)):
-                        activated = True
-        # SkyLight _SLPSSetFrontProcessWithOptions bypasses macOS 14+ cooperative focus blocks in-memory (< 1ms)
-        sl_ok = False
-        try:
-            if _MAC_SL_CACHE is None:
-                hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-                sl = ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")
-                class _PSN(ctypes.Structure):
-                    _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
-                hi.GetProcessForPID.argtypes = [ctypes.c_int, ctypes.POINTER(_PSN)]
-                hi.GetProcessForPID.restype = ctypes.c_int32
-                sl._SLPSSetFrontProcessWithOptions.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32, ctypes.c_uint32]
-                sl._SLPSSetFrontProcessWithOptions.restype = ctypes.c_int32
-                _MAC_SL_CACHE = (hi, sl, _PSN)
-            hi, sl, _PSN = _MAC_SL_CACHE
-            for p in pids_to_slps:
-                psn = _PSN(0, 0)
-                if hi.GetProcessForPID(int(p), ctypes.byref(psn)) == 0:
-                    if sl._SLPSSetFrontProcessWithOptions(ctypes.byref(psn), 0, 0x200) == 0:
-                        sl_ok = True
-                        activated = True
-        except Exception:
-            pass
+            hi.GetProcessForPID.argtypes = [ctypes.c_int, ctypes.POINTER(_PSN)]
+            hi.GetProcessForPID.restype = ctypes.c_int32
+            sl._SLPSSetFrontProcessWithOptions.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32, ctypes.c_uint32]
+            sl._SLPSSetFrontProcessWithOptions.restype = ctypes.c_int32
+            _MAC_SL_CACHE = (hi, sl, _PSN)
+        hi, sl, _PSN = _MAC_SL_CACHE
+        for p in pids_to_slps:
+            psn = _PSN(0, 0)
+            if hi.GetProcessForPID(int(p), ctypes.byref(psn)) == 0:
+                if sl._SLPSSetFrontProcessWithOptions(ctypes.byref(psn), 0, 0x200) == 0:
+                    activated = True
         if activated:
             return _mac_frontmost_bundle_id().lower() == "in.universalai.examproctor"
         return activated
     except Exception:
         return activated
-    finally:
-        if pool and send_void and sel_drain:
-            try:
-                send_void(pool, sel_drain)
-            except Exception:
-                pass
 
 
 def _call_mac_instant_activate(target_pid: Optional[int] = None) -> bool:
@@ -1717,93 +1676,68 @@ def _mac_frontmost_bundle_id() -> str:
                     cf.CFRelease(d)
     except Exception:
         pass
-    # Fallback to AppKit only if HIServices is unavailable
-    pool = None
-    send_void = None
-    sel_drain = None
-    try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        c_str_func = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        sel_alloc = objc.sel_registerName(b"alloc")
-        sel_init = objc.sel_registerName(b"init")
-        sel_drain = objc.sel_registerName(b"drain")
-        if cls_pool:
-            pool_raw = send_0(cls_pool, sel_alloc)
-            if pool_raw:
-                pool = send_0(pool_raw, sel_init)
-
-        cls_nsworkspace = objc.objc_getClass(b"NSWorkspace")
-        if not cls_nsworkspace:
-            return ""
-        sel_shared = objc.sel_registerName(b"sharedWorkspace")
-        sel_frontmost = objc.sel_registerName(b"frontmostApplication")
-        sel_bundle_id = objc.sel_registerName(b"bundleIdentifier")
-        sel_utf8 = objc.sel_registerName(b"UTF8String")
-
-        ws = send_0(cls_nsworkspace, sel_shared)
-        if not ws:
-            return ""
-        app = send_0(ws, sel_frontmost)
-        if not app:
-            return ""
-        bid = send_0(app, sel_bundle_id)
-        if not bid:
-            return ""
-
-        val = c_str_func(bid, sel_utf8)
-        if val:
-            return val.decode("utf-8", "ignore")
-    except Exception:
-        pass
-    finally:
-        if pool and send_void and sel_drain:
-            try:
-                send_void(pool, sel_drain)
-            except Exception:
-                pass
     return ""
 
 
 def _mac_frontmost_app_details(bid_hint: str = "") -> Tuple[str, str]:
-    """Return (friendly app name, top window title) for the current frontmost macOS app via CoreGraphics/AppKit."""
+    """Return (friendly app name, top window title) for the current frontmost macOS app via thread-safe HIServices/CoreGraphics."""
     if not IS_MAC:
         return "", ""
     app_name = ""
     win_title = ""
     front_pid = 0
     try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_int = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        c_str_func = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        pool = None
-        if cls_pool:
-            pr = send_0(cls_pool, objc.sel_registerName(b"alloc"))
-            if pr:
-                pool = send_0(pr, objc.sel_registerName(b"init"))
-        try:
-            cls_ws = objc.objc_getClass(b"NSWorkspace")
-            ws = send_0(cls_ws, objc.sel_registerName(b"sharedWorkspace")) if cls_ws else None
-            fa = send_0(ws, objc.sel_registerName(b"frontmostApplication")) if ws else None
-            if fa:
+        hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+
+        class _PSN(ctypes.Structure):
+            _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
+
+        hi.GetFrontProcess.argtypes = [ctypes.POINTER(_PSN)]
+        hi.GetFrontProcess.restype = ctypes.c_int32
+        hi.GetProcessPID.argtypes = [ctypes.POINTER(_PSN), ctypes.POINTER(ctypes.c_int)]
+        hi.GetProcessPID.restype = ctypes.c_int32
+        hi.ProcessInformationCopyDictionary.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32]
+        hi.ProcessInformationCopyDictionary.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.argtypes = []
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
+
+        psn = _PSN(0, 0)
+        if hi.GetFrontProcess(ctypes.byref(psn)) == 0:
+            pid_c = ctypes.c_int(0)
+            if hi.GetProcessPID(ctypes.byref(psn), ctypes.byref(pid_c)) == 0:
+                front_pid = int(pid_c.value)
+            d = hi.ProcessInformationCopyDictionary(ctypes.byref(psn), 0xFFFFFFFF)
+            if d:
                 try:
-                    front_pid = int(send_int(fa, objc.sel_registerName(b"processIdentifier")) or 0)
-                except Exception:
-                    front_pid = 0
-                lname = send_0(fa, objc.sel_registerName(b"localizedName"))
-                if lname:
-                    raw_b = c_str_func(lname, objc.sel_registerName(b"UTF8String"))
-                    if raw_b:
-                        app_name = raw_b.decode("utf-8", "ignore").strip()
-        finally:
-            if pool:
-                send_void(pool, objc.sel_registerName(b"drain"))
+                    str_tid = cf.CFStringGetTypeID()
+                    for k_bytes in (b"CFBundleName", b"LSDisplayName", b"CFBundleExecutable"):
+                        k_ptr = cf.CFStringCreateWithCString(None, k_bytes, 0x08000100)
+                        if not k_ptr:
+                            continue
+                        try:
+                            v = cf.CFDictionaryGetValue(d, k_ptr)
+                            if v and cf.CFGetTypeID(v) == str_tid:
+                                buf = ctypes.create_string_buffer(256)
+                                if cf.CFStringGetCString(v, buf, 256, 0x08000100):
+                                    nm = buf.value.decode("utf-8", "ignore").strip()
+                                    if nm:
+                                        app_name = nm
+                                        break
+                        finally:
+                            cf.CFRelease(k_ptr)
+                finally:
+                    cf.CFRelease(d)
     except Exception:
         pass
 
@@ -2075,109 +2009,108 @@ _MAC_ALLOWED_REGULAR_BUNDLES = frozenset(
 
 
 def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
-    """Return [(pid, bundle_id, localized_name)] for GUI apps (NSApplicationActivationPolicyRegular == 0)."""
+    """Return [(pid, bundle_id, localized_name)] for visible macOS GUI apps via thread-safe HIServices (no off-main-thread AppKit)."""
     if not IS_MAC or os.environ.get("PYTEST_CURRENT_TEST"):
         return []
     out: List[Tuple[int, str, str]] = []
-    pool = None
-    send_void = None
-    sel_drain = None
     try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(msg_addr)
-        send_int = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        c_str_func = ctypes.CFUNCTYPE(ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+        hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        sel_alloc = objc.sel_registerName(b"alloc")
-        sel_init = objc.sel_registerName(b"init")
-        sel_drain = objc.sel_registerName(b"drain")
-        if cls_pool:
-            pool_raw = send_0(cls_pool, sel_alloc)
-            if pool_raw:
-                pool = send_0(pool_raw, sel_init)
+        class _PSN(ctypes.Structure):
+            _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
 
-        cls_ws = objc.objc_getClass(b"NSWorkspace")
-        if not cls_ws:
-            return out
-        ws = send_0(cls_ws, objc.sel_registerName(b"sharedWorkspace"))
-        if not ws:
-            return out
-        apps = send_0(ws, objc.sel_registerName(b"runningApplications"))
-        if not apps:
-            return out
+        hi.GetNextProcess.argtypes = [ctypes.POINTER(_PSN)]
+        hi.GetNextProcess.restype = ctypes.c_int32
+        hi.GetProcessPID.argtypes = [ctypes.POINTER(_PSN), ctypes.POINTER(ctypes.c_int)]
+        hi.GetProcessPID.restype = ctypes.c_int32
+        hi.ProcessInformationCopyDictionary.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32]
+        hi.ProcessInformationCopyDictionary.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.argtypes = []
+        cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+        cf.CFBooleanGetTypeID.argtypes = []
+        cf.CFBooleanGetValue.restype = ctypes.c_bool
+        cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.restype = None
 
-        sel_count = objc.sel_registerName(b"count")
-        sel_obj = objc.sel_registerName(b"objectAtIndex:")
-        sel_pid = objc.sel_registerName(b"processIdentifier")
-        sel_policy = objc.sel_registerName(b"activationPolicy")
-        sel_bid = objc.sel_registerName(b"bundleIdentifier")
-        sel_name = objc.sel_registerName(b"localizedName")
-        sel_utf8 = objc.sel_registerName(b"UTF8String")
+        k_bid = cf.CFStringCreateWithCString(None, b"CFBundleIdentifier", 0x08000100)
+        k_name = cf.CFStringCreateWithCString(None, b"CFBundleName", 0x08000100)
+        k_disp = cf.CFStringCreateWithCString(None, b"LSDisplayName", 0x08000100)
+        k_bg = cf.CFStringCreateWithCString(None, b"LSBackgroundOnly", 0x08000100)
+        k_ui = cf.CFStringCreateWithCString(None, b"LSUIElement", 0x08000100)
+        str_tid = cf.CFStringGetTypeID()
+        bool_tid = cf.CFBooleanGetTypeID()
+        buf = ctypes.create_string_buffer(256)
 
-        count = int(send_ulong(apps, sel_count))
-        for i in range(min(count, 250)):
-            app = send_idx(apps, sel_obj, ctypes.c_ulong(i))
-            if not app:
-                continue
-            if int(send_long(app, sel_policy)) != 0:  # 0 = NSApplicationActivationPolicyRegular
-                continue
-            pid = int(send_int(app, sel_pid))
-            bid_ptr = send_0(app, sel_bid)
-            name_ptr = send_0(app, sel_name)
-            bid = (c_str_func(bid_ptr, sel_utf8) or b"").decode("utf-8", "ignore") if bid_ptr else ""
-            lname = (c_str_func(name_ptr, sel_utf8) or b"").decode("utf-8", "ignore") if name_ptr else ""
-            out.append((pid, bid, lname))
+        def _get_str(d_ptr: ctypes.c_void_p, k_ptr: ctypes.c_void_p) -> str:
+            if not k_ptr:
+                return ""
+            v = cf.CFDictionaryGetValue(d_ptr, k_ptr)
+            if v and cf.CFGetTypeID(v) == str_tid:
+                if cf.CFStringGetCString(v, buf, 256, 0x08000100):
+                    return buf.value.decode("utf-8", "ignore").strip()
+            return ""
+
+        def _is_true(d_ptr: ctypes.c_void_p, k_ptr: ctypes.c_void_p) -> bool:
+            if not k_ptr:
+                return False
+            v = cf.CFDictionaryGetValue(d_ptr, k_ptr)
+            if v and cf.CFGetTypeID(v) == bool_tid:
+                return bool(cf.CFBooleanGetValue(v))
+            return False
+
+        try:
+            psn = _PSN(0, 0)
+            for _ in range(512):
+                if hi.GetNextProcess(ctypes.byref(psn)) != 0:
+                    break
+                pid_c = ctypes.c_int(0)
+                if hi.GetProcessPID(ctypes.byref(psn), ctypes.byref(pid_c)) != 0 or pid_c.value <= 1:
+                    continue
+                d = hi.ProcessInformationCopyDictionary(ctypes.byref(psn), 0xFFFFFFFF)
+                if not d:
+                    continue
+                try:
+                    if _is_true(d, k_bg) or _is_true(d, k_ui):
+                        continue
+                    bid = _get_str(d, k_bid)
+                    lname = _get_str(d, k_disp) or _get_str(d, k_name)
+                    if bid or lname:
+                        out.append((int(pid_c.value), bid, lname))
+                finally:
+                    cf.CFRelease(d)
+        finally:
+            for k_ptr in (k_bid, k_name, k_disp, k_bg, k_ui):
+                if k_ptr:
+                    try:
+                        cf.CFRelease(k_ptr)
+                    except Exception:
+                        pass
     except Exception:
         pass
-    finally:
-        if pool and send_void and sel_drain:
-            try:
-                send_void(pool, sel_drain)
-            except Exception:
-                pass
     return out
 
 
 def _mac_chrome_window_visible() -> Optional[bool]:
-    """None if Chrome isn't running, False if running yet hidden/minimized, True if on-screen window visible."""
+    """None if ExamProctor isn't running, False if running yet hidden/minimized, True if on-screen window visible (pure C CoreGraphics)."""
     if not IS_MAC:
         return None
-    pool = None
-    send_void = None
-    sel_drain = None
     cf_ref = None
     try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_cstr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(msg_addr)
-        send_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_bool = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        sel_drain = objc.sel_registerName(b"drain")
-        if cls_pool:
-            pool_raw = send_0(cls_pool, objc.sel_registerName(b"alloc"))
-            if pool_raw:
-                pool = send_0(pool_raw, objc.sel_registerName(b"init"))
-
-        cls_ra = objc.objc_getClass(b"NSRunningApplication")
-        cls_ns = objc.objc_getClass(b"NSString")
-        if not cls_ra or not cls_ns:
+        pids = _mac_chrome_pids()
+        if not pids:
             return None
-        bstr = send_cstr(cls_ns, objc.sel_registerName(b"stringWithUTF8String:"), b"in.universalai.examproctor")
-        apps = send_ptr(cls_ra, objc.sel_registerName(b"runningApplicationsWithBundleIdentifier:"), bstr)
-        app = send_0(apps, objc.sel_registerName(b"firstObject")) if apps else None
-        if not app:
-            return None
-        if bool(send_bool(app, objc.sel_registerName(b"isHidden"))):
-            return False
-
+        pid_set = set(pids)
         cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
@@ -2208,6 +2141,7 @@ def _mac_chrome_window_visible() -> Optional[bool]:
         cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(_CGRect)]
 
         k_owner = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerName")
+        k_owner_pid = ctypes.c_void_p.in_dll(cg, "kCGWindowOwnerPID")
         k_name = ctypes.c_void_p.in_dll(cg, "kCGWindowName")
         k_layer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
         k_bounds = ctypes.c_void_p.in_dll(cg, "kCGWindowBounds")
@@ -2220,14 +2154,19 @@ def _mac_chrome_window_visible() -> Optional[bool]:
             d = cf.CFArrayGetValueAtIndex(cf_ref, i)
             if not d:
                 continue
-            optr = cf.CFDictionaryGetValue(d, k_owner)
-            if not optr or not cf.CFStringGetCString(optr, buf, 256, 0x08000100):
-                continue
-            if buf.value.decode("utf-8", "ignore") not in ("ExamProctor", "Python"):
-                continue
+            pptr = cf.CFDictionaryGetValue(d, k_owner_pid)
+            win_pid = ctypes.c_int(0)
+            matched_pid = bool(pptr and cf.CFNumberGetValue(pptr, 3, ctypes.byref(win_pid)) and win_pid.value in pid_set)
+            if not matched_pid:
+                optr = cf.CFDictionaryGetValue(d, k_owner)
+                if not optr or not cf.CFStringGetCString(optr, buf, 256, 0x08000100):
+                    continue
+                if buf.value.decode("utf-8", "ignore") not in ("ExamProctor", "Python"):
+                    continue
             nptr = cf.CFDictionaryGetValue(d, k_name)
             if nptr and cf.CFStringGetCString(nptr, buf, 256, 0x08000100):
-                if "examproctor secondary display lock" in buf.value.decode("utf-8", "ignore").lower():
+                wname = buf.value.decode("utf-8", "ignore").lower()
+                if "examproctor secondary display lock" in wname or "examproctor primary backdrop" in wname:
                     continue
             lptr = cf.CFDictionaryGetValue(d, k_layer)
             layer_val = ctypes.c_int(0)
@@ -2251,15 +2190,10 @@ def _mac_chrome_window_visible() -> Optional[bool]:
                 cf.CFRelease(cf_ref)
             except Exception:
                 pass
-        if pool and send_void and sel_drain:
-            try:
-                send_void(pool, sel_drain)
-            except Exception:
-                pass
 
 
 def _mac_chrome_window_count() -> int:
-    """Count visible layer-0 Chrome windows >200x200 using CoreGraphics (requires neither Automation nor Screen Recording TCC)."""
+    """Count visible layer-0 ExamProctor windows >200x200 using CoreGraphics (requires neither Automation nor Screen Recording TCC)."""
     if not IS_MAC:
         return 0
     cf_ref = None
@@ -2314,7 +2248,7 @@ def _mac_chrome_window_count() -> int:
             nptr = cf.CFDictionaryGetValue(d, k_name)
             if nptr and cf.CFStringGetCString(nptr, buf, 256, 0x08000100):
                 wname = buf.value.decode("utf-8", "ignore").lower()
-                if "examproctor secondary display lock" in wname:
+                if "examproctor secondary display lock" in wname or "examproctor primary backdrop" in wname:
                     continue
             lptr = cf.CFDictionaryGetValue(d, k_layer)
             layer_val = ctypes.c_int(0)
@@ -2341,48 +2275,22 @@ def _mac_chrome_window_count() -> int:
 
 
 def _mac_chrome_pids() -> List[int]:
-    """Return active ExamProctor process IDs via NSRunningApplication (~0.2ms, in-memory)."""
+    """Return active ExamProctor GUI process IDs via thread-safe HIServices (no off-main-thread AppKit)."""
     pids: List[int] = []
     if not IS_MAC:
         return pids
-    pool = None
-    send_void = None
-    sel_drain = None
     try:
-        objc, msg_addr = _mac_objc_runtime()
-        send_0 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_cstr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(msg_addr)
-        send_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_idx = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(msg_addr)
-        send_pid = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
-        cls_pool = objc.objc_getClass(b"NSAutoreleasePool")
-        sel_drain = objc.sel_registerName(b"drain")
-        if cls_pool:
-            praw = send_0(cls_pool, objc.sel_registerName(b"alloc"))
-            if praw:
-                pool = send_0(praw, objc.sel_registerName(b"init"))
-        cls_ra = objc.objc_getClass(b"NSRunningApplication")
-        cls_ns = objc.objc_getClass(b"NSString")
-        if cls_ra and cls_ns:
-            bstr = send_cstr(cls_ns, objc.sel_registerName(b"stringWithUTF8String:"), b"in.universalai.examproctor")
-            apps = send_ptr(cls_ra, objc.sel_registerName(b"runningApplicationsWithBundleIdentifier:"), bstr) if bstr else None
-            cnt = int(send_ul(apps, objc.sel_registerName(b"count"))) if apps else 0
-            for idx in range(min(cnt, 8)):
-                app = send_idx(apps, objc.sel_registerName(b"objectAtIndex:"), ctypes.c_ulong(idx))
-                if app:
-                    p = int(send_pid(app, objc.sel_registerName(b"processIdentifier")))
-                    if p > 0 and p not in pids:
-                        pids.append(p)
+        for pid, bid, lname in _mac_running_regular_apps():
+            low_bid = (bid or "").strip().lower()
+            low_nm = (lname or "").strip().lower()
+            if low_bid == "in.universalai.examproctor" or low_nm == "examproctor":
+                if pid > 1 and pid not in pids:
+                    pids.append(pid)
     except Exception:
         pass
-    finally:
-        if pool and send_void and sel_drain:
-            try:
-                send_void(pool, sel_drain)
-            except Exception:
-                pass
+    me = os.getpid()
+    if me > 1 and me not in pids:
+        pids.append(me)
     return pids
 
 
@@ -4132,13 +4040,24 @@ def _make_watchdog_class():
             return None
 
         def _live_info(self) -> Dict[str, Any]:
-            out: Dict[str, Any] = {"foreground": self._fg_name, "vm": self._vm,
-                                   "monitors": count_displays(), "keyboard_lock": self._kbd_ok,
-                                   "foreground_enforcement": bool(self._fg_supported),
-                                   "sanitized": getattr(self, "_is_sanitized", True)}
-            remote = detect_remote_session() or getattr(self, "_remote_active_reason", "")
-            if remote:
-                out["remote_session"] = remote
+            out: Dict[str, Any] = {
+                "foreground": getattr(self, "_fg_name", ""),
+                "vm": getattr(self, "_vm", ""),
+                "monitors": 1,
+                "keyboard_lock": getattr(self, "_kbd_ok", False),
+                "foreground_enforcement": bool(getattr(self, "_fg_supported", False)),
+                "sanitized": getattr(self, "_is_sanitized", True),
+            }
+            try:
+                out["monitors"] = count_displays()
+            except Exception:
+                pass
+            try:
+                remote = detect_remote_session() or getattr(self, "_remote_active_reason", "")
+                if remote:
+                    out["remote_session"] = remote
+            except Exception:
+                pass
             return out
 
         # ---- keyboard ------------------------------------------------------------------
@@ -4316,8 +4235,29 @@ def _make_watchdog_class():
             keep = protected_pids(procs)
             kiosk_roots: Set[int] = set()
             candidates = []
+            # Discover active ExamProctor shell roots first so their children are also protected
             for pid, ppid, name, path in procs:
-                if pid in keep:
+                low_name = name.lower()
+                base_path = os.path.basename(path).lower() if path else low_name
+                bundle = app_bundle_name(path)
+                if any(cand in ("examproctor", "examproctor.app") for cand in (low_name, base_path, bundle)):
+                    cmd = get_process_cmdline(pid).lower()
+                    if "--type=" not in cmd and is_kiosk_chrome_process(pid, self._server_host):
+                        kiosk_roots.add(pid)
+                        self._kiosk_chrome_pid = pid
+            # Collect full descendant tree of kiosk roots as well
+            children_map: Dict[int, List[int]] = {}
+            for pid, ppid, _name, _path in procs:
+                children_map.setdefault(ppid, []).append(pid)
+            queue = list(kiosk_roots)
+            while queue:
+                cur = queue.pop()
+                for child in children_map.get(cur, ()):
+                    if child not in keep:
+                        keep.add(child)
+                        queue.append(child)
+            for pid, ppid, name, path in procs:
+                if pid in keep or pid in kiosk_roots:
                     continue
                 low_name = name.lower()
                 base_path = os.path.basename(path).lower() if path else low_name
@@ -4328,11 +4268,7 @@ def _make_watchdog_class():
                     cmd = get_process_cmdline(pid).lower()
                     if "--type=" in cmd:
                         continue
-                    if is_kiosk_chrome_process(pid, self._server_host):
-                        kiosk_roots.add(pid)
-                        self._kiosk_chrome_pid = pid
-                    else:
-                        candidates.append((pid, ppid, name))
+                    candidates.append((pid, ppid, name))
             for pid, ppid, name in candidates:
                 if ppid in kiosk_roots:
                     continue
@@ -4710,29 +4646,35 @@ def _make_watchdog_class():
                             ax_ok = bool(as_lib.AXIsProcessTrusted())
                             if ax_ok:
                                 self._mac_ax_seen = True
+                                self._mac_ax_revoked_strikes = 0
                             elif getattr(self, "_mac_ax_seen", False) and not getattr(self, "_reported_ax_revoked", False):
-                                self._reported_ax_revoked = True
-                                self.report(
-                                    "ACCESSIBILITY_REVOKED",
-                                    "macOS Accessibility permission was revoked during the exam; workstation locked in-app.",
-                                    throttle_s=60,
-                                    platform="macos",
-                                    force_lock=True,
-                                    lock_reason="macOS Accessibility permission revoked during exam",
-                                )
+                                self._mac_ax_revoked_strikes = getattr(self, "_mac_ax_revoked_strikes", 0) + 1
+                                if self._mac_ax_revoked_strikes >= 3:
+                                    self._reported_ax_revoked = True
+                                    self.report(
+                                        "ACCESSIBILITY_REVOKED",
+                                        "macOS Accessibility permission was revoked during the exam; workstation locked in-app.",
+                                        throttle_s=60,
+                                        platform="macos",
+                                        force_lock=True,
+                                        lock_reason="macOS Accessibility permission revoked during exam",
+                                    )
                             im_ok = MacEventTap.input_monitoring_trusted()
                             if im_ok:
                                 self._mac_im_seen = True
+                                self._mac_im_revoked_strikes = 0
                             elif getattr(self, "_mac_im_seen", False) and not getattr(self, "_reported_im_revoked", False):
-                                self._reported_im_revoked = True
-                                self.report(
-                                    "INPUT_MONITORING_REVOKED",
-                                    "macOS Input Monitoring permission was revoked during the exam; workstation locked in-app.",
-                                    throttle_s=60,
-                                    platform="macos",
-                                    force_lock=True,
-                                    lock_reason="macOS Input Monitoring permission revoked during exam",
-                                )
+                                self._mac_im_revoked_strikes = getattr(self, "_mac_im_revoked_strikes", 0) + 1
+                                if self._mac_im_revoked_strikes >= 3:
+                                    self._reported_im_revoked = True
+                                    self.report(
+                                        "INPUT_MONITORING_REVOKED",
+                                        "macOS Input Monitoring permission was revoked during the exam; workstation locked in-app.",
+                                        throttle_s=60,
+                                        platform="macos",
+                                        force_lock=True,
+                                        lock_reason="macOS Input Monitoring permission revoked during exam",
+                                    )
                             elif active_ticks >= 16 and not getattr(self, "_reported_im_missing", False):
                                 self._reported_im_missing = True
                                 self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission missing (kCGSessionEventTap fallback active).", throttle_s=300)
@@ -5265,6 +5207,19 @@ def _make_watchdog_class():
                 if self._posix_stopped:
                     return
                 self._posix_stopped = True
+                # Disarm enforcement & close Carbon/CG event taps BEFORE joining worker loops
+                self.enforcing = False
+                self.running = False
+                if self._guard:
+                    try:
+                        self._guard.close()
+                    except Exception:
+                        pass
+                if getattr(self, "_tap", None):
+                    try:
+                        self._tap.close()
+                    except Exception:
+                        pass
                 # Stop parent watchdog loops BEFORE restoring audio & Dock so background loops cannot re-apply locks
                 super().stop()
                 proc_to_stop: Optional[subprocess.Popen] = None
@@ -5286,10 +5241,6 @@ def _make_watchdog_class():
                             proc_to_stop.kill()
                         except Exception:
                             pass
-                if self._guard:
-                    self._guard.close()
-                if getattr(self, "_tap", None):
-                    self._tap.close()
                 self._dock_restore()
                 if self._pos_vol is not None:
                     try:

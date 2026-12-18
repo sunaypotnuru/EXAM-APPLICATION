@@ -598,6 +598,14 @@ def _resolve_student(
                 "GRADED",
             ):
                 return StudentCtx(slot, cand, body["sid"])
+            if cand and (
+                bool((cand.get("agent_info") or {}).get("evacuated"))
+                or presence.is_evacuated(slot["id"], cand["roll_number"])
+            ):
+                raise HTTPException(
+                    401,
+                    "SESSION_EVACUATED: Emergency evacuation ordered by invigilator; workstation released.",
+                )
             raise HTTPException(
                 401,
                 "SESSION_REVOKED: you are logged in elsewhere or the invigilator reset your session.",

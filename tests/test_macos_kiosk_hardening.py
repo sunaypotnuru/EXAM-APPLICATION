@@ -723,4 +723,126 @@ os._exit(0)
     assert "NOTCH_BOUNDS_OK" in proc.stdout
 
 
+def test_macos_worker_threads_never_call_appkit_and_protect_children():
+    """Verify macOS helper functions avoid off-main-thread NSWorkspace/NSRunningApplication and protect child PIDs."""
+    src_px = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    for fn_name in (
+        "_mac_instant_activate",
+        "_mac_frontmost_app_details",
+        "_mac_running_regular_apps",
+        "_mac_chrome_window_visible",
+        "_mac_chrome_pids",
+    ):
+        fn_src = src_px.split(f"def {fn_name}(")[1].split("\n    def ")[0]
+        assert "NSWorkspace" not in fn_src, f"{fn_name} must not call AppKit NSWorkspace on worker threads"
+        assert "NSRunningApplication" not in fn_src, f"{fn_name} must not call AppKit NSRunningApplication on worker threads"
+
+    my_pid = os.getpid()
+    procs = [
+        (1, 0, "launchd", "/sbin/launchd"),
+        (my_pid, 1, "ExamProctor", "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor"),
+        (my_pid + 100, my_pid, "QtWebEngineProcess", "/Applications/ExamProctor.app/Contents/Helpers/QtWebEngineProcess"),
+        (my_pid + 101, my_pid + 100, "python3", "/usr/bin/python3"),
+        (my_pid + 200, 1, "Safari", "/Applications/Safari.app/Contents/MacOS/Safari"),
+    ]
+    keep = px.protected_pids(procs)
+    assert my_pid in keep
+    assert (my_pid + 100) in keep
+    assert (my_pid + 101) in keep
+    assert (my_pid + 200) not in keep
+
+
+def test_macos_live_info_and_main_thread_excepthook_and_tcc_hysteresis():
+    """Verify _live_info survives display/remote errors and TCC revoke uses 3-strike hysteresis."""
+    src_pa = (ROOT / "client_agent" / "proctor_agent.py").read_text(encoding="utf-8")
+    src_px = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    assert "threading.current_thread() is threading.main_thread()" in src_pa
+    assert "self._mac_ax_revoked_strikes" in src_px
+    assert "self._mac_im_revoked_strikes" in src_px
+
+    # Verify _live_info does not raise even if count_displays / detect_remote_session raise
+    posix_wd_cls = px._make_watchdog_class()
+    fake_wd = posix_wd_cls.__new__(posix_wd_cls)
+    fake_wd._fg_name = "ExamProctor"
+    fake_wd._vm = ""
+    fake_wd._kbd_ok = True
+    fake_wd._fg_supported = True
+    with mock.patch.object(px, "count_displays", side_effect=RuntimeError("cg failure")), \
+         mock.patch.object(px, "detect_remote_session", side_effect=RuntimeError("io failure")):
+        info = fake_wd._live_info()
+    assert info["foreground"] == "ExamProctor"
+    assert info["monitors"] == 1
+
+
+def test_macos_evacuate_release_backend_agent_and_webshell(client, fac):
+    """Verify evacuation emits release before slow teardown, resolves 401 as SESSION_EVACUATED, and restores web_shell."""
+    src_pa = (ROOT / "client_agent" / "proctor_agent.py").read_text(encoding="utf-8")
+    evac_block = src_pa.split("if is_finished:")[1].split("if self._command_poll_counter")[0]
+    assert evac_block.index('self._terminate_kiosk_browser("evacuate")') < evac_block.index("self.stop()")
+
+    src_ws = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    exit_block = src_ws.split("def _apply_exit_result")[1].split("def _draw_chrome_icon")[0]
+    assert 'reason != "evacuate"' not in exit_block
+
+    src_pd = (ROOT / "client_agent" / "posix_daemon.py").read_text(encoding="utf-8")
+    assert "os.path.realpath(exe_path)" in src_pd
+    assert "timeout_sec: float = 25.0" in src_pd
+
+    # Backend: evacuated student whose active_session_id was cleared receives SESSION_EVACUATED instead of generic SESSION_REVOKED
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "MACREL01",
+            "exam_title": "macOS Release Verification",
+            "subject_code": "CS401",
+            "subject_name": "Systems Lab",
+            "faculty_in_charge": "Dr. Release",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "require_agent": False,
+            "entry_password": "enter-macrel",
+            "viva_password": "viva-macrel",
+            "finish_password": "finish-macrel",
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot_id = r_slot.json()["slot"]["id"]
+    roll = "MAC2026001"
+    assert client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Mac Test Student", "year": "2nd Year", "password": "pw-mac"},
+    ).status_code == 200
+    assert client.post(
+        f"/api/faculty/slots/{slot_id}/candidates",
+        headers=fac,
+        json={"roll_number": roll, "full_name": "Mac Test Student"},
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+    ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36 ExamProctor/2.0"
+    r_login = client.post(
+        "/api/student/login",
+        json={"roll_number": roll, "password": "pw-mac", "exam_lab_id": "MACREL01", "entry_password": "enter-macrel"},
+        headers={"User-Agent": ua},
+    )
+    assert r_login.status_code == 200, r_login.text
+    stu_token = r_login.json()["token"]
+    assert client.post(
+        "/api/student/start",
+        headers={"Authorization": f"Bearer {stu_token}", "User-Agent": ua},
+        json={"vm_hint": ""},
+    ).status_code == 200
+    r_evac = client.post(
+        f"/api/faculty/slots/{slot_id}/candidates/{roll}/evacuate",
+        headers=fac,
+        json={"reason": "Laptop replacement"},
+    )
+    assert r_evac.status_code == 200, r_evac.text
+    r_state = client.get("/api/student/state", headers={"Authorization": f"Bearer {stu_token}"})
+    assert r_state.status_code == 401
+    assert "SESSION_EVACUATED" in r_state.text
+
+
+
 

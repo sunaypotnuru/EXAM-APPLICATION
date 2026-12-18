@@ -358,7 +358,7 @@ export default function StudentApp() {
     );
     if (isSubmitted || isFinishedRevoked) {
       let cancelled = false;
-      const minDelay = new Promise((resolve) => setTimeout(resolve, isEvacRevoked ? 3000 : 6000));
+      const minDelay = new Promise((resolve) => setTimeout(resolve, isEvacRevoked ? 500 : 6000));
       const speechDone = voiceAnnouncer.waitForSpeechCompletion(7500);
       Promise.all([minDelay, speechDone]).then(() => {
         if (!cancelled) {
@@ -468,7 +468,11 @@ export default function StudentApp() {
     const onUnauthorized = (e) => {
       const detail = String(e.detail || '');
       const lower = detail.toLowerCase();
-      if (detail.includes('SESSION_REVOKED')) {
+      if (detail.includes('SESSION_EVACUATED') || lower.includes('evacuat')) {
+        try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch {}
+        setRevoked('Emergency evacuation ordered by invigilator. Workstation restrictions have been released; your code is safely saved on the server.');
+        tokens.setStudent(null);
+      } else if (detail.includes('SESSION_REVOKED')) {
         setRevoked('This session was closed because you signed in elsewhere or the invigilator reset it.');
         tokens.setStudent(null);
       } else if (!lower.includes('password') && !lower.includes('unlock') && stateRef.current) {
@@ -832,9 +836,9 @@ export default function StudentApp() {
     return () => clearInterval(interval);
   }, [connected, state?.roll_number, revoked]);
 
-  // Resilient lock reconciliation: if locked, poll state every 5s so dropped WS events never leave student trapped
+  // Resilient lock & evacuation reconciliation: poll state every 5s when locked or waiting on agent so dropped WS events never leave student trapped
   useEffect(() => {
-    if (!state?.is_locked || !state?.roll_number) return undefined;
+    if ((!state?.is_locked && agentOnline) || !state?.roll_number || revoked) return undefined;
     const interval = setInterval(() => {
       studentApi.state().then((res) => {
         const fresh = res?.state || res;
@@ -849,7 +853,7 @@ export default function StudentApp() {
       }).catch(() => {});
     }, 5000);
     return () => clearInterval(interval);
-  }, [state?.is_locked, state?.roll_number]);
+  }, [state?.is_locked, agentOnline, state?.roll_number, revoked]);
 
   const logout = () => {
     try { window.dispatchEvent(new CustomEvent('uai:clean-exit')); } catch {}
@@ -1025,12 +1029,20 @@ export default function StudentApp() {
               ? '✓ All exam progress was safely sealed. Workstation is returning to normal.'
               : 'Workstation will now be restored to standard operating mode.'}
           </div>
-          {(!inNativeShell || (!isFinished && !isEvac)) && (
+          {(!inNativeShell || !isFinished) && (
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', marginTop: 18 }}>
+              {inNativeShell && isEvac && (
+                <button
+                  className="stu-btn stu-btn-primary"
+                  onClick={() => attemptWindowClose('evacuate')}
+                >
+                  Return to Portal
+                </button>
+              )}
               {!inNativeShell && (
                 <button
                   className="stu-btn stu-btn-ghost"
-                  onClick={() => attemptWindowClose('submitted')}
+                  onClick={() => attemptWindowClose(isEvac ? 'evacuate' : 'submitted')}
                 >
                   Close Window
                 </button>
