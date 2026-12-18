@@ -190,6 +190,13 @@ jobs:
             sleep 3
           done
 
+      - name: Free Runner Disk Space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          docker system prune -af || true
+          df -h
+
       - name: Setup Python 3.12
         uses: actions/setup-python@v7
         with:
@@ -203,8 +210,12 @@ jobs:
 
       - name: Install backend requirements
         run: |
-          pip install -r backend/requirements.txt
-          pip install pytest-xdist pytest-cov httpx pyyaml
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            pip install --no-cache-dir -r backend/requirements.txt
+          else
+            pip install -r backend/requirements.txt
+          fi
+          pip install --no-cache-dir pytest-xdist pytest-cov httpx pyyaml
 
       - name: Install platform-specific desktop test tooling (Windows)
         if: runner.os == 'Windows'
