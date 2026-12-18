@@ -487,9 +487,9 @@ def test_macos_space_guard_defers_kiosk_until_fullscreen_exits(tmp_path):
     space_guard_fn = ws_src.split("def _finish_macos_kiosk_lock_after_space_exit")[1].split("def _refresh_webengine_surface_and_focus")[0]
     assert "if sys.platform != \"darwin\" or not self._kiosk_locked:" in space_guard_fn
     assert "self._pending_mac_space_kiosk = False" in space_guard_fn
-    assert "if self._is_macos_in_fullscreen_space() and attempt < 35:" in space_guard_fn
+    assert "if self._is_macos_in_fullscreen_space() and attempt < 60:" in space_guard_fn
     assert "QTimer.singleShot(80," in space_guard_fn
-    assert "self._apply_window_mode()" in space_guard_fn
+    assert "self._apply_window_mode(skip_mac_space_toggle=True)" in space_guard_fn
 
     change_fn = ws_src.split("def changeEvent")[1].split("def nativeEvent")[0]
     assert 'getattr(self, "_pending_mac_space_kiosk", False)' in change_fn

@@ -1592,7 +1592,8 @@ def test_macos_sequential_speech_queue_notch_topbar_and_restore_bundle(tmp_path)
     # 2. Notched display trigger_h / clamp_y & Chrome --app --start-fullscreen detection
     act, nx, ny = px.mac_top_bar_pointer_action(5, 300.0, 20.0, 0.0, 0.0, browser_fg=True, trigger_h=36.0, clamp_y=39.0)
     assert act == "clamp" and ny == 39.0 and nx == 300.0
-    assert px.mac_top_bar_pointer_action(1, 30.0, 60.0, 0.0, 0.0, browser_fg=True, trigger_h=36.0, clamp_y=39.0)[0] == "block_click"
+    assert px.mac_top_bar_pointer_action(1, 30.0, 30.0, 0.0, 0.0, browser_fg=True, trigger_h=36.0, clamp_y=39.0)[0] == "block_click"
+    assert px.mac_top_bar_pointer_action(1, 30.0, 60.0, 0.0, 0.0, browser_fg=True, trigger_h=36.0, clamp_y=39.0)[0] == "allow"
     assert px.mac_top_bar_pointer_action(1, 800.0, 50.0, 0.0, 0.0, browser_fg=True, trigger_h=36.0, clamp_y=39.0)[0] == "allow"
 
     with mock.patch.object(px, "get_process_cmdline", return_value="/Applications/ExamProctor.app/Contents/MacOS/ExamProctor examproctor://launch?ticket=tok http://localhost:8080/"):
