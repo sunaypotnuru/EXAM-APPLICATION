@@ -1643,6 +1643,7 @@ def _mac_force_activate(target_pid: Optional[int] = None) -> None:
 
 
 _MAC_FRONT_CACHE: Optional[Tuple[Any, Any, Any, Any]] = None
+_MAC_FRONT_CACHE_LOCK = threading.Lock()
 
 
 def _mac_frontmost_bundle_id() -> str:
@@ -1652,23 +1653,26 @@ def _mac_frontmost_bundle_id() -> str:
     global _MAC_FRONT_CACHE
     try:
         if _MAC_FRONT_CACHE is None:
-            hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
-            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-            class _PSN(ctypes.Structure):
-                _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
-            hi.GetFrontProcess.argtypes = [ctypes.POINTER(_PSN)]
-            hi.GetFrontProcess.restype = ctypes.c_int32
-            hi.ProcessInformationCopyDictionary.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32]
-            hi.ProcessInformationCopyDictionary.restype = ctypes.c_void_p
-            cf.CFDictionaryGetValue.restype = ctypes.c_void_p
-            cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-            cf.CFStringGetCString.restype = ctypes.c_bool
-            cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
-            cf.CFStringCreateWithCString.restype = ctypes.c_void_p
-            cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
-            cf.CFRelease.argtypes = [ctypes.c_void_p]
-            k_bid = cf.CFStringCreateWithCString(None, b"CFBundleIdentifier", 0x08000100)
-            _MAC_FRONT_CACHE = (hi, cf, _PSN, k_bid)
+            with _MAC_FRONT_CACHE_LOCK:
+                if _MAC_FRONT_CACHE is None:
+                    hi = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+                    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+                    class _PSN(ctypes.Structure):
+                        _fields_ = [("highLongOfPSN", ctypes.c_uint32), ("lowLongOfPSN", ctypes.c_uint32)]
+                    hi.GetFrontProcess.argtypes = [ctypes.POINTER(_PSN)]
+                    hi.GetFrontProcess.restype = ctypes.c_int32
+                    hi.ProcessInformationCopyDictionary.argtypes = [ctypes.POINTER(_PSN), ctypes.c_uint32]
+                    hi.ProcessInformationCopyDictionary.restype = ctypes.c_void_p
+                    cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+                    cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                    cf.CFStringGetCString.restype = ctypes.c_bool
+                    cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+                    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+                    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+                    cf.CFRelease.argtypes = [ctypes.c_void_p]
+                    cf.CFRelease.restype = None
+                    k_bid = cf.CFStringCreateWithCString(None, b"CFBundleIdentifier", 0x08000100)
+                    _MAC_FRONT_CACHE = (hi, cf, _PSN, k_bid)
         hi, cf, _PSN, k_bid = _MAC_FRONT_CACHE
         psn = _PSN(0, 0)
         if hi.GetFrontProcess(ctypes.byref(psn)) == 0:
@@ -2394,7 +2398,8 @@ def _mac_ax_cleanup_chrome_windows(kiosk_pid: Optional[int], server_host: str = 
                                 if sub and sub not in ("AXStandardWindow", "AXDialog"):
                                     continue
                                 t_str = _ax_str(wref, k_title, buf)
-                                if "examproctor secondary display lock" in t_str.lower():
+                                low_tstr = t_str.lower()
+                                if "examproctor secondary display lock" in low_tstr or "examproctor primary backdrop" in low_tstr:
                                     continue
                                 std_wins.append((wref, t_str, _ax_str(wref, k_doc, buf)))
                             if len(std_wins) > 1:
@@ -2905,10 +2910,7 @@ class MacEventTap:
                         k_def = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
                         cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
                         cf.CFRunLoopRunInMode.restype = ctypes.c_int32
-                        for _ in range(10):
-                            cf.CFRunLoopRunInMode(k_def, 0.2, False)
-                            if MacEventTap.bluetooth_authorization_status() != "undetermined":
-                                break
+                        cf.CFRunLoopRunInMode(k_def, 0.05, False)
                     except Exception:
                         pass
         except Exception:
@@ -3107,8 +3109,9 @@ class MacEventTap:
                     swallow_next_mouse_up[1] = False
                     swallow_next_mouse_up[3] = False
                     fn_flag_state["down"] = False
-                    if self.ok and self._tap and running():
-                        cg.CGEventTapEnable(self._tap, True)
+                    tap_cur = getattr(self, "_tap", None)
+                    if self.ok and tap_cur and running():
+                        cg.CGEventTapEnable(tap_cur, True)
                     return event
                 if not self.is_enforcing():
                     swallowed_keycodes.clear()
@@ -3271,8 +3274,6 @@ class MacEventTap:
                 pass
             return event
 
-        self._worker = threading.Thread(target=_drain_blocks, daemon=True, name="mac-tap-reporter")
-        self._worker.start()
         self._cb = callback_t(tap_cb)
         base_mask = (
             (1 << self.EVENT_KEY_DOWN)
@@ -3338,6 +3339,8 @@ class MacEventTap:
             self._loop = loop
         cf.CFRunLoopAddSource(loop, source, modes)
         cg.CGEventTapEnable(self._tap, True)
+        self._worker = threading.Thread(target=_drain_blocks, daemon=True, name="mac-tap-reporter")
+        self._worker.start()
         self.ok = True
         if on_ready:
             on_ready()
@@ -3683,9 +3686,10 @@ def _make_watchdog_class():
                             self._mac_bt_orig = bd["controller_power"]
                         self._mac_bt_had_hid = bool(bd.get("had_bt_hid", False))
                     else:
-                        bt_info = _mac_audit_bluetooth_and_audio()
-                        self._mac_bt_orig = bt_info.get("bt_power")
-                        self._mac_bt_had_hid = bool(bt_info.get("has_bt_hid", False))
+                        # Defer slow system_profiler BT HID audit off Qt UI thread into start()/dock_th;
+                        # read fast IOKit power state only so initial snapshot completes in <1ms.
+                        self._mac_bt_orig = _mac_bluetooth_power_get()
+                        self._mac_bt_had_hid = False
                 except Exception:
                     pass
             if (IS_MAC or IS_LINUX) and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
@@ -4092,8 +4096,7 @@ def _make_watchdog_class():
                     if not MacEventTap.input_monitoring_trusted() and not opened_listen_settings:
                         opened_listen_settings = True
                         self._reported_im_missing = True
-                        self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission not yet granted; prompting in System Settings.", throttle_s=300)
-                        _run(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"])
+                        self.report("INPUT_MONITORING_MISSING", "macOS Input Monitoring permission not yet granted (using kCGSessionEventTap fallback).", throttle_s=300)
                 if IS_MAC:
                     backend = self._tap = MacEventTap(
                         self._on_block,
@@ -4904,6 +4907,16 @@ def _make_watchdog_class():
             if not getattr(self, "running", True) or getattr(self, "_posix_stopped", False):
                 return
             if IS_MAC:
+                if not os.environ.get("PYTEST_CURRENT_TEST"):
+                    sdir_bt = self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam")
+                    if not os.path.isfile(os.path.join(sdir_bt, "bt_state.json")):
+                        try:
+                            bt_info = _mac_audit_bluetooth_and_audio()
+                            if bt_info.get("bt_power") is not None:
+                                self._mac_bt_orig = bt_info.get("bt_power")
+                            self._mac_bt_had_hid = bool(bt_info.get("has_bt_hid", False))
+                        except Exception:
+                            pass
                 # Step 1: Read all original macOS preferences BEFORE writing anything.
                 for k in self._DOCK_KEYS:
                     rc, val = _run(["defaults", "read", "com.apple.dock", k], as_user=True)
@@ -5659,6 +5672,10 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                         bt_restored = (rc_bt == 0 or rc_bu == 0)
                     else:
                         bt_restored = bool(_mac_bluetooth_power_set(1))
+                    if bt_restored:
+                        pwr_chk = _mac_bluetooth_power_get()
+                        if pwr_chk is not None and pwr_chk != 1 and rc_bu != 0 if _euid() == 0 else False:
+                            bt_restored = False
                 if bt_restored:
                     os.unlink(bt_file)
                 else:
@@ -5680,7 +5697,7 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
             except OSError:
                 pass
             return True
-        ok = _apply_posix_dock_restore(saved)
+        ok = _apply_posix_dock_restore(saved) and ok
         if ok or os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 os.unlink(dock_file)

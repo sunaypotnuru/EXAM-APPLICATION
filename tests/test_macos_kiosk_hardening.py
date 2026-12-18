@@ -884,6 +884,98 @@ def test_macos_warmup_grace_strike_does_not_deadlock_and_spotlight_preserved(tmp
     assert "killall WindowManager" not in reload_fn
 
 
+def test_macos_subagent_audit_fixes_regression(tmp_path, client, fac):
+    """Regression coverage for all macOS subagent audit findings (permissions plugin, evacuate+pause, offline failsafe HTML, notify_os_shutdown, TeeStream, restore_ok)."""
+    import logging_setup
+    import proctor_agent as pa
+
+    # 1. Qt permissions plugin bundled in macOS Student build script + postinstall daemon poll
+    sh_src = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
+    assert "--include-qt-plugins=sensible,multimedia,permissions" in sh_src
+    assert "*permission*" in sh_src
+    post_src = (ROOT / "installer" / "macos" / "scripts" / "postinstall").read_text(encoding="utf-8")
+    assert "launchctl print system/com.examproctor.daemon" in post_src
+
+    # 2. poll_status_now has no nested notify_os_shutdown; notify_os_shutdown works without unsupported retries=1
+    pa_src = (ROOT / "client_agent" / "proctor_agent.py").read_text(encoding="utf-8")
+    assert pa_src.count("def notify_os_shutdown(") == 1
+    assert "daemon_ipc" not in pa_src
+    wd_base = pa.Watchdog("http://127.0.0.1:8473", "s1", "R1", "k1", str(tmp_path))
+    wd_base._exam_status = "ACTIVE"
+    wd_base._exam_started = True
+    with mock.patch.object(pa, "post_json", return_value={"ok": True}) as mpost:
+        assert wd_base.notify_os_shutdown("restart") is True
+        assert mpost.call_count == 1
+        assert "retries" not in mpost.call_args.kwargs
+
+    # 3. _mac_ax_cleanup_chrome_windows skips backdrop & MacEventTap.run does not leak thread on tap failure
+    px_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    ax_fn = px_src.split("def _mac_ax_cleanup_chrome_windows")[1].split("def _mac_bluetooth_power_get")[0]
+    assert "examproctor primary backdrop" in ax_fn
+    assert "_MAC_FRONT_CACHE_LOCK" in px_src
+    assert "ok = _apply_posix_dock_restore(saved) and ok" in px_src
+    tap_run = px_src.split("    def run(self, running, on_ready=None)")[1].split("    def close(")[0]
+    assert tap_run.index("self._tap = cg.CGEventTapCreate") < tap_run.index("mac-tap-reporter")
+
+    # 4. _apply_exit_result enables offline HTML load, notch backdrop uses Window flag & setSharingType
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    exit_fn = ws_src.split("def _apply_exit_result")[1].split("def _draw_chrome_icon")[0]
+    assert "self._owner._expecting_offline_html_load = True" in exit_fn
+    notch_fn = ws_src.split("def _force_mac_widget_top_left")[1].split("def _sync_mac_notch_margin")[0]
+    assert 'b"setSharingType:"' in notch_fn
+    assert "Qt.WindowType.Tool" not in notch_fn
+
+    # 5. _TeeStream.write flushes logger outside _lock
+    ts_fn = (ROOT / "client_agent" / "logging_setup.py").read_text(encoding="utf-8")
+    assert "_tls" in ts_fn
+    assert hasattr(logging_setup._TeeStream, "write")
+
+    # 6. Evacuating a Viva-Paused candidate clears pause/lock in DB & heartbeat & allows _can_exit_exam
+    app_src = (ROOT / "client_agent" / "app_main.py").read_text(encoding="utf-8")
+    can_exit = app_src.split("def _can_exit_exam")[1].split("def _exit_exam")[0]
+    assert can_exit.index('"EVACUATED"') < can_exit.index("_is_paused")
+
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "MACEVACP1",
+            "exam_title": "Evacuate While Paused Test",
+            "subject_code": "CS402",
+            "subject_name": "Networks",
+            "faculty_in_charge": "Dr. Pause",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "require_agent": False,
+            "allow_viva_pause": True,
+            "entry_password": "enter-p1",
+            "viva_password": "viva-p1",
+            "finish_password": "finish-p1",
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    sid = r_slot.json()["slot"]["id"]
+    roll = "MACPAU01"
+    client.post("/api/faculty/students", headers=fac, json={"roll_number": roll, "full_name": "Pause Stu", "year": "2nd Year", "password": "pw1"})
+    client.post(f"/api/faculty/slots/{sid}/candidates", headers=fac, json={"roll_number": roll, "full_name": "Pause Stu"})
+    client.post(f"/api/faculty/slots/{sid}/launch", headers=fac)
+    ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36 ExamProctor/2.0"
+    r_log = client.post("/api/student/login", json={"roll_number": roll, "password": "pw1", "exam_lab_id": "MACEVACP1", "entry_password": "enter-p1"}, headers={"User-Agent": ua})
+    assert r_log.status_code == 200
+    tok = r_log.json()["token"]
+    sh = {"Authorization": f"Bearer {tok}", "User-Agent": ua}
+    assert client.post("/api/student/start", headers=sh, json={"vm_hint": ""}).status_code == 200
+    assert client.post("/api/student/viva", headers=sh, json={"action": "PAUSE", "password": "viva-p1"}).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/candidates/{roll}/evacuate", headers=fac, json={"reason": "Mac relief"}).status_code == 200
+    from security import agent_key as _ak
+    hb = client.post("/api/agent/heartbeat", json={"slot_id": sid, "roll_number": roll, "agent_key": _ak(sid, roll), "info": {"platform": "macos"}, "events": []})
+    assert hb.status_code == 200, hb.text
+    assert hb.json()["command"] == "evacuate"
+    assert hb.json()["is_paused"] is False
+    assert hb.json()["is_locked"] is False
+
+
+
 
 
 

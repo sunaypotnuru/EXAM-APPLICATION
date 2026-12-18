@@ -729,20 +729,20 @@ def create_in_app_exam_controller(default_server_url: str):
         # Require server/watchdog confirmation that exam either never left briefing, timed out offline, or was submitted/completed/unlocked
         if getattr(wd, "_clean_exit", False) or getattr(wd, "_offline_restored", False):
             return True
+        st = str(getattr(wd, "_exam_status", "") or "").upper()
+        if st in ("SUBMITTED", "COMPLETED", "REGISTERED", "EVICTED", "EVACUATED", "EXPIRED"):
+            return True
         if getattr(wd, "_is_paused", False):
             return False
         if getattr(wd, "_exam_started", None) is False:
             return True
-        st = str(getattr(wd, "_exam_status", "") or "").upper()
-        if st in ("SUBMITTED", "COMPLETED", "REGISTERED", "EVICTED", "EVACUATED", "EXPIRED"):
-            return True
         if hasattr(wd, "poll_status_now"):
             try:
                 live_st, live_paused, live_finished = wd.poll_status_now()
-                if live_paused:
-                    return False
                 if live_finished or live_st in ("SUBMITTED", "COMPLETED", "REGISTERED", "EVICTED", "EVACUATED", "EXPIRED"):
                     return True
+                if live_paused:
+                    return False
             except Exception:
                 pass
         return False

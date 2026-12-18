@@ -370,9 +370,9 @@ class PosixRecoveryCoordinator:
                 "com.philandro.anydesk.service",
                 "com.rustdesk.rustdesk",
             ):
-                subprocess.run(["launchctl", "stop", svc_label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["launchctl", "stop", svc_label], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
             for app_proc in ("TeamViewer", "TeamViewer_Desktop", "AnyDesk", "RustDesk"):
-                subprocess.run(["pkill", "-x", app_proc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["pkill", "-x", app_proc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
         elif op_name == "restore_all":
             user_state = str(payload.get("user_state_dir") or "")
             c_user = str(payload.get("console_user") or "")
@@ -386,7 +386,7 @@ class PosixRecoveryCoordinator:
             if IS_MAC and ca_sha1:
                 subprocess.run(
                     ["security", "delete-certificate", "-Z", ca_sha1, "/Library/Keychains/System.keychain"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
                 )
         return ok
 

@@ -232,7 +232,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     --macos-signed-app-name="in.universalai.examproctor" \
     --macos-app-icon="$ICON_DIR/ExamProctor.icns" \
     --enable-plugin=pyside6 \
-    --include-qt-plugins=sensible,multimedia \
+    --include-qt-plugins=sensible,multimedia,permissions \
     --include-module=proctor_agent \
     --include-module=proctor_agent_posix \
     --include-module=web_shell \
@@ -347,6 +347,10 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
 
   find "$APP_STAGE" -name "QtWebEngineProcess*" | grep -q . || {
     echo "::error::QtWebEngineProcess missing inside ExamProctor.app!"
+    exit 1
+  }
+  find "$APP_STAGE" -name "*permission*" | grep -q . || {
+    echo "::error::Qt permissions plugin (libqdarwinpermissionplugin.dylib) missing inside ExamProctor.app!"
     exit 1
   }
 

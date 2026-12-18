@@ -142,6 +142,7 @@ class _TeeStream:
         self._level = level
         self._buf = ""
         self._lock = threading.Lock()
+        self._tls = threading.local()
         self.encoding = getattr(wrapped, "encoding", None) or "utf-8"
 
     def writable(self) -> bool:
@@ -159,16 +160,26 @@ class _TeeStream:
                 self._wrapped.write(text)
             except Exception:
                 pass
+        if getattr(self._tls, "in_log", False):
+            return len(text)
+        lines = []
         with self._lock:
             self._buf += text
             while "\n" in self._buf:
                 line, self._buf = self._buf.split("\n", 1)
                 stripped = line.rstrip("\r")
                 if stripped:
+                    lines.append(stripped)
+        if lines:
+            self._tls.in_log = True
+            try:
+                for stripped in lines:
                     try:
                         self._logger.log(self._level, "%s", stripped)
                     except Exception:
                         pass
+            finally:
+                self._tls.in_log = False
         return len(text)
 
     def writelines(self, lines) -> None:

@@ -331,6 +331,44 @@ export default function PreExamBriefing({ state, agentOnline, agentSanitized = t
               >
                 <Download size={14} /> Install ExamProctor
               </a>
+              {os === 'macos' && (
+                <>
+                  <a
+                    className="stu-btn stu-btn-ghost"
+                    href={studentApi.installerUrl('macos', 'arm64')}
+                    download
+                    onClick={async (e) => {
+                      e.preventDefault();
+                      setError('');
+                      try {
+                        const fn = await studentApi.downloadInstaller('macos', 'arm64');
+                        setLaunchNotice(`Downloading ${fn} (Apple Silicon M1–M4)…`);
+                      } catch (err) {
+                        setError(err?.message || 'Installer download failed.');
+                      }
+                    }}
+                  >
+                    <Download size={14} /> Mac Apple Silicon (.pkg)
+                  </a>
+                  <a
+                    className="stu-btn stu-btn-ghost"
+                    href={studentApi.installerUrl('macos', 'x86_64')}
+                    download
+                    onClick={async (e) => {
+                      e.preventDefault();
+                      setError('');
+                      try {
+                        const fn = await studentApi.downloadInstaller('macos', 'x86_64');
+                        setLaunchNotice(`Downloading ${fn} (Intel Mac)…`);
+                      } catch (err) {
+                        setError(err?.message || 'Installer download failed.');
+                      }
+                    }}
+                  >
+                    <Download size={14} /> Mac Intel (.pkg)
+                  </a>
+                </>
+              )}
               <button
                 type="button"
                 className="stu-btn stu-btn-ghost"

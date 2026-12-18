@@ -2720,8 +2720,12 @@ class Watchdog:
         self.stop()
         if getattr(self, "_ui_bridge", None) is None:
             try:
-                import daemon_ipc  # type: ignore
-                daemon_ipc.send_daemon_command({"verb": "RESTORE_ALL"})
+                if IS_WINDOWS:
+                    from windows_service import send_pipe_request  # type: ignore
+                    send_pipe_request({"verb": "RESTORE_ALL"})
+                else:
+                    from posix_daemon import send_unix_request  # type: ignore
+                    send_unix_request({"verb": "RESTORE_ALL"})
             except Exception:
                 pass
             if IS_WINDOWS:
@@ -2829,37 +2833,6 @@ class Watchdog:
                 self._exam_status = "EVICTED"
                 return "EVICTED", False, True
             return str(getattr(self, "_exam_status", "") or "").upper(), bool(getattr(self, "_is_paused", False)), False
-
-    def notify_os_shutdown(self, reason: str = "os_shutdown") -> bool:
-        """Best-effort immediate notification to server so active exams auto-submit before OS restart/shutdown."""
-        with self._lock:
-            if getattr(self, "_os_shutdown_notified", False):
-                return False
-            if getattr(self, "_clean_exit", False):
-                return False
-            status_u = str(getattr(self, "_exam_status", "") or "").upper()
-            if status_u and status_u != "ACTIVE":
-                return False
-            if getattr(self, "_exam_started", None) is False:
-                return False
-            self._os_shutdown_notified = True
-        try:
-            post_json(
-                f"{self.server}/api/agent/os-shutdown",
-                {
-                    "slot_id": self.slot_id,
-                    "roll_number": self.roll,
-                    "agent_key": self.key,
-                    "reason": str(reason or "os_shutdown")[:80],
-                },
-                ca_cert=self.ca_cert,
-                state_dir=self.state_dir,
-                timeout=2,
-                retries=1,
-            )
-            return True
-        except Exception:
-            return False
         except Exception:
             return str(getattr(self, "_exam_status", "") or "").upper(), bool(getattr(self, "_is_paused", False)), False
 
@@ -2888,7 +2861,6 @@ class Watchdog:
                 ca_cert=self.ca_cert,
                 state_dir=self.state_dir,
                 timeout=2,
-                retries=1,
             )
             return True
         except Exception:

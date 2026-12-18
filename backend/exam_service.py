@@ -7630,6 +7630,10 @@ th{{background:#f1f5f9;}}
                     "active_session_id": "",
                     "client_fingerprint": "",
                     "last_ip": "",
+                    "is_paused": False,
+                    "pause_started_at": None,
+                    "is_locked": False,
+                    "lock_reason": "",
                     "agent_info": agent_info,
                 },
             )
@@ -7712,6 +7716,10 @@ th{{background:#f1f5f9;}}
                     "active_session_id": "",
                     "client_fingerprint": "",
                     "last_ip": "",
+                    "is_paused": False,
+                    "pause_started_at": None,
+                    "is_locked": False,
+                    "lock_reason": "",
                     "agent_info": agent_info,
                 },
             )

@@ -1783,6 +1783,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
 <a class="btn primary" href="{origin}/">Reconnect to Portal</a>
 <button class="btn" onclick="window.close()">Close Window</button>
 </div></div></body></html>"""
+                self._owner._expecting_offline_html_load = True
                 self._owner._view.setHtml(offline_html, QUrl(f"{origin}/"))
             else:
                 self._owner._view.load(QUrl(f"{origin}/"))
@@ -2575,7 +2576,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
                 not self._kiosk_locked
                 and not already_sw
                 and not os.environ.get("PYTEST_CURRENT_TEST")
-                and (os.name == "nt" or sys.platform.startswith("linux"))
+                and (os.name == "nt" or sys.platform.startswith("linux") or sys.platform == "darwin")
             ):
                 try:
                     import subprocess as _sp
@@ -3149,6 +3150,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 if not ns_win:
                     return
                 msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), int(level))
+                msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
                 msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
                 msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
                 msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
@@ -3157,8 +3159,10 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     objc.sel_registerName(b"setCollectionBehavior:"),
                     (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
                 )
-                # In Cocoa screen coordinates (bottom-left origin), primary top edge is y = height - top.
-                top_pt = _NSPoint(float(geom.x()), float(int(geom.height()) - int(geom.y())))
+                primary = app.primaryScreen()
+                screen_h = int(primary.geometry().height()) if primary is not None else int(geom.height())
+                # In Cocoa screen coordinates (bottom-left origin), primary top edge is y = screen_h - top.
+                top_pt = _NSPoint(float(geom.x()), float(screen_h - int(geom.y())))
                 msg_set_pt(ns_win, objc.sel_registerName(b"setFrameTopLeftPoint:"), top_pt)
             except Exception:
                 pass
@@ -3189,7 +3193,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 backdrop.setWindowFlags(
                     Qt.WindowType.FramelessWindowHint
                     | Qt.WindowType.WindowStaysOnTopHint
-                    | Qt.WindowType.Tool
+                    | Qt.WindowType.Window
                 )
                 backdrop.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
                 backdrop.setFocusPolicy(Qt.FocusPolicy.NoFocus)

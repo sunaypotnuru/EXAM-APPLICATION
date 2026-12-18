@@ -13,10 +13,19 @@ PLIST="/Library/LaunchDaemons/com.examproctor.daemon.plist"
 if [ -f "$PLIST" ]; then
   chown root:wheel "$PLIST"
   chmod 644 "$PLIST"
-  launchctl bootout system "$PLIST" 2>/dev/null || true
+  launchctl bootout system/com.examproctor.daemon 2>/dev/null || launchctl bootout system "$PLIST" 2>/dev/null || true
+  for _wait in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print system/com.examproctor.daemon >/dev/null 2>&1 || break
+    sleep 0.2
+  done
   launchctl enable system/com.examproctor.daemon 2>/dev/null || true
-  launchctl bootstrap system "$PLIST" 2>/dev/null || \
-    launchctl load -w "$PLIST" 2>/dev/null || true
+  if ! launchctl bootstrap system "$PLIST" 2>/dev/null; then
+    launchctl kickstart -k system/com.examproctor.daemon 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
+  fi
+  launchctl print system/com.examproctor.daemon >/dev/null 2>&1 || {
+    echo "ExamProctor: warning - LaunchDaemon com.examproctor.daemon failed to bootstrap" >&2
+    exit 1
+  }
 fi
 
 # Register custom examproctor:// URL handler and .examproctor document type with LaunchServices
