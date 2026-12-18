@@ -865,8 +865,28 @@ def create_in_app_exam_controller(default_server_url: str):
             active["watchdog"] = wd
             active["locked"] = True
 
+        def _run_watchdog_supervised() -> None:
+            _LOG.info("Starting security watchdog (pid=%d, slot=%s, roll=%s)", os.getpid(), slot_id, roll)
+            try:
+                wd.start()
+                _LOG.info(
+                    "Security watchdog exited cleanly=%s (sig=%s, offline_restored=%s)",
+                    bool(getattr(wd, "_clean_exit", False)),
+                    getattr(wd, "_sig_exit", None),
+                    bool(getattr(wd, "_offline_restored", False)),
+                )
+            except BaseException as exc:
+                _LOG.error("Security watchdog crashed unexpectedly: %s", exc, exc_info=True)
+                try:
+                    if hasattr(wd, "report"):
+                        wd.report("AGENT_STOPPED_UNEXPECTEDLY", f"Watchdog exception: {exc}", throttle_s=0)
+                    if hasattr(wd, "_flush_final"):
+                        wd._flush_final()
+                except Exception:
+                    pass
+
         threading.Thread(
-            target=wd.start,
+            target=_run_watchdog_supervised,
             name="examproctor-hook-supervisor",
             daemon=True,
         ).start()

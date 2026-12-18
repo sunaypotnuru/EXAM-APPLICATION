@@ -43,6 +43,7 @@ import base64
 import getpass
 import importlib.util
 import json
+import logging
 import os
 import queue
 import platform
@@ -65,6 +66,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 AGENT_VERSION = "1.0.0"
 IS_WINDOWS = sys.platform == "win32"
+_PA_LOG = logging.getLogger("examproctor.agent")
 
 try:
     import psutil
@@ -2610,7 +2612,7 @@ class Watchdog:
         self._restricted_key_hits: deque = deque(maxlen=32)
         self._last_fn_hit_ts: float = 0.0
         self._last_restricted_hit_ts: float = 0.0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._base_stop_lock = threading.RLock()
         self._wake_event = threading.Event()
         self._hook_q: "queue.SimpleQueue" = queue.SimpleQueue()
@@ -2931,6 +2933,7 @@ class Watchdog:
                 if "enable_camera_proctoring" in resp:
                     self._camera_proctoring_enabled = bool(resp.get("enable_camera_proctoring", True))
                 if not was_exam_active and now_exam_active:
+                    _PA_LOG.info("[HEARTBEAT] Exam transitioned to ACTIVE (slot=%s, roll=%s, locked=%s)", self.slot_id, self.roll, resp.get("is_locked"))
                     if IS_WINDOWS and not (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("UAI_MOCK_ENV")):
                         threading.Thread(target=self._audit_audio_and_bluetooth, daemon=True).start()
                     with self._lock:
@@ -3075,6 +3078,7 @@ class Watchdog:
                         self._execute_offline_restore_failsafe(elapsed, f"HTTP {exc.code}")
                         return
             except Exception as exc:
+                _PA_LOG.warning("[HEARTBEAT] Transient heartbeat error (failures=%d): %s", failures + 1, exc)
                 with self._lock:
                     for ev in reversed(batch):
                         self.events.appendleft(ev)
@@ -5729,6 +5733,10 @@ class Watchdog:
         except KeyboardInterrupt:
             self._sig_exit = signal.SIGINT
         finally:
+            _PA_LOG.info(
+                "[AGENT] Watchdog main wait exited (running=%s, sig_exit=%s, clean_exit=%s)",
+                self.running, self._sig_exit, getattr(self, "_clean_exit", False),
+            )
             try:
                 sys.excepthook = orig_excepthook
             except Exception:

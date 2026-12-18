@@ -844,5 +844,46 @@ def test_macos_evacuate_release_backend_agent_and_webshell(client, fac):
     assert "SESSION_EVACUATED" in r_state.text
 
 
+def test_macos_warmup_grace_strike_does_not_deadlock_and_spotlight_preserved(tmp_path):
+    """Verify _record_mac_switch_strike in warmup grace never deadlocks self._lock, kill_tree spares protected PIDs, and Spotlight keys 64/65 aren't mutated."""
+    import threading
+    import time as _time
+    import proctor_agent as pa
+
+    # 1. Watchdog._lock must be re-entrant (RLock) and warmup grace must call report() without deadlocking even under plain Lock
+    posix_wd_cls = px._make_watchdog_class()
+    wd = posix_wd_cls("http://127.0.0.1:8473", "slot-1", "ROLL1", "key1", str(tmp_path))
+    assert type(wd._lock) is type(threading.RLock())
+    wd._lock = threading.Lock()  # strict non-reentrant test proves report() runs outside with self._lock
+    wd._exam_started = True
+    wd._is_paused = False
+    wd._exam_start_grace_s = 240.0
+    wd._exam_started_mono = _time.monotonic()
+    with mock.patch.object(px, "IS_MAC", True):
+        wd._record_mac_switch_strike(
+            "app_switch",
+            "'Finder' came to the foreground",
+            process="com.apple.finder",
+            app_name="Finder",
+        )
+    assert any(ev.get("event_type") == "FOREGROUND_APP_CHANGED" for ev in wd.events)
+
+    # 2. kill_tree refuses to terminate self/ancestor PIDs
+    my_pid = os.getpid()
+    procs = [(1, 0, "launchd", "/sbin/launchd"), (my_pid, 1, "ExamProctor", "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor")]
+    with mock.patch.object(px.os, "kill") as mkill:
+        assert px.kill_tree(my_pid, procs) is False
+        mkill.assert_not_called()
+
+    # 3. Spotlight symbolic hotkey IDs 64/65 are not mutated on disk; _mac_reload_trackpad_and_dock restarts Spotlight cleanly
+    assert "64" not in posix_wd_cls._MAC_SPACES_SYMBOLIC_HOTKEY_IDS
+    assert "65" not in posix_wd_cls._MAC_SPACES_SYMBOLIC_HOTKEY_IDS
+    src_px = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    reload_fn = src_px.split("def _mac_reload_trackpad_and_dock")[1].split("def _apply_posix_dock_restore")[0]
+    assert '["killall", "Spotlight"]' in reload_fn
+    assert "killall WindowManager" not in reload_fn
+
+
+
 
 

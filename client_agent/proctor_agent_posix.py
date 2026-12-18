@@ -34,6 +34,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import json
+import logging
 import os
 import platform
 import plistlib
@@ -53,6 +54,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = sys.platform.startswith("linux")
 POSIX_AGENT_VERSION = "1.0.0"
+_PX_LOG = logging.getLogger("examproctor.posix_agent")
 
 try:  # optional accelerator
     import psutil
@@ -952,19 +954,25 @@ _SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 def kill_tree(root_pid: int, procs: List[Tuple[int, int, str, str]]) -> bool:
+    keep = protected_pids(procs)
+    if root_pid in keep or root_pid <= 1:
+        _PX_LOG.warning("[KILL_TREE] Refusing to terminate protected PID %s", root_pid)
+        return False
     children: Dict[int, List[int]] = {}
     for pid, ppid, _n, _p in procs:
         children.setdefault(ppid, []).append(pid)
     order, stack = [], [root_pid]
     while stack:
         cur = stack.pop()
-        if cur in order:
+        if cur in order or cur in keep or cur <= 1:
             continue
         order.append(cur)
         stack.extend(children.get(cur, []))
     any_killed = False
     root_gone = False
     for pid in reversed(order):
+        if pid in keep or pid <= 1:
+            continue
         try:
             os.kill(pid, _SIGKILL)
             any_killed = True
@@ -975,6 +983,8 @@ def kill_tree(root_pid: int, procs: List[Tuple[int, int, str, str]]) -> bool:
             pass
     if IS_MAC:
         for pid in reversed(order):
+            if pid in keep or pid <= 1:
+                continue
             try:
                 _run(["pkill", "-9", "-P", str(pid)], timeout=1)
             except Exception:
@@ -3707,6 +3717,7 @@ def _make_watchdog_class():
             """Mac-only 3-warning tab/window switch escalation -> 4th-attempt system lock + speech."""
             if not IS_MAC or not self._is_exam_active():
                 return
+            in_warmup_grace = False
             with self._lock:
                 if self._mac_switch_locked:
                     return
@@ -3714,26 +3725,30 @@ def _make_watchdog_class():
                     self._exam_started_mono = time.monotonic()
                 now = time.monotonic()
                 if self._exam_start_grace_s > 0.0 and (now - self._exam_started_mono) < self._exam_start_grace_s:
-                    resolved_app = (app_name or process or "").strip()[:120]
-                    resolved_title = (window_title or "").strip()[:180]
-                    self.report(
-                        event_type,
-                        detail,
-                        throttle_s=2.0,
-                        process=process,
-                        app_name=resolved_app,
-                        window_title=resolved_title,
-                        platform="macos",
-                        warmup_grace=True,
-                        force_lock=False,
-                    )
+                    in_warmup_grace = True
+                elif now - self._mac_switch_last_ts < 1.2:
                     return
-                if now - self._mac_switch_last_ts < 1.2:
-                    return
-                self._mac_switch_last_ts = now
-                self._last_focus_warn_ts = now
-                self._mac_switch_strikes += 1
-                strikes = self._mac_switch_strikes
+                else:
+                    self._mac_switch_last_ts = now
+                    self._last_focus_warn_ts = now
+                    self._mac_switch_strikes += 1
+                    strikes = self._mac_switch_strikes
+
+            if in_warmup_grace:
+                resolved_app = (app_name or process or "").strip()[:120]
+                resolved_title = (window_title or "").strip()[:180]
+                self.report(
+                    event_type,
+                    detail,
+                    throttle_s=2.0,
+                    process=process,
+                    app_name=resolved_app,
+                    window_title=resolved_title,
+                    platform="macos",
+                    warmup_grace=True,
+                    force_lock=False,
+                )
+                return
 
             resolved_app = (app_name or process or "").strip()[:120]
             resolved_title = (window_title or "").strip()[:180]
@@ -4257,21 +4272,22 @@ def _make_watchdog_class():
                         keep.add(child)
                         queue.append(child)
             for pid, ppid, name, path in procs:
-                if pid in keep or pid in kiosk_roots:
+                if pid in keep or pid in kiosk_roots or ppid in kiosk_roots:
                     continue
                 low_name = name.lower()
                 base_path = os.path.basename(path).lower() if path else low_name
-                if base_path == "chrome_crashpad_handler" or base_path == "examproctor-daemon" or base_path.startswith("qtwebengineprocess"):
+                if base_path == "chrome_crashpad_handler" or base_path == "examproctor-daemon" or base_path.startswith(("qtwebengineprocess", "python")):
                     continue
                 bundle = app_bundle_name(path)
                 if any(cand in ("examproctor", "examproctor.app") for cand in (low_name, base_path, bundle)):
                     cmd = get_process_cmdline(pid).lower()
                     if "--type=" in cmd:
                         continue
-                    candidates.append((pid, ppid, name))
-            for pid, ppid, name in candidates:
-                if ppid in kiosk_roots:
+                    candidates.append((pid, ppid, name, cmd))
+            for pid, ppid, name, cmd in candidates:
+                if ppid in kiosk_roots or pid in keep:
                     continue
+                _PX_LOG.warning("[DISAMBIGUATE] Closing secondary shell PID=%d ppid=%d name=%s cmd=%s", pid, ppid, name, cmd[:180])
                 success = kill_tree(pid, procs)
                 if success:
                     self.report("BLACKLISTED_PROCESS_KILLED", f"Closed unauthorized secondary shell instance (PID {pid})", throttle_s=5, process=name)
@@ -4498,8 +4514,8 @@ def _make_watchdog_class():
                             if wid.strip() and wid.strip() != cwid:
                                 _run(["xdotool", "windowactivate", "--sync", cwid], as_user=True, timeout=0.2)
                                 _run(["xdotool", "windowraise", cwid], as_user=True, timeout=0.2)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _PX_LOG.warning("[FAST_FG] Loop iteration error: %s", exc, exc_info=True)
                 time.sleep(0.03)
 
         def _stop_remote_services_posix(self, labels: set) -> None:
@@ -4717,6 +4733,7 @@ def _make_watchdog_class():
                         self._cancel_speech("usb")
                     self._pos_drives = drives
                 except Exception as exc:  # never let the loop die
+                    _PX_LOG.warning("[WATCHDOG] Loop error: %s", exc, exc_info=True)
                     print(f"[WATCHDOG] {exc}")
                 time.sleep(0.5)  # Faster refocus: check every 0.5 seconds instead of 1.5
 
@@ -4837,10 +4854,13 @@ def _make_watchdog_class():
             "EnableTiledWindowMargins",
             "EnableTilingOptionAccelerator",
         )
+        # Spotlight Search ("64"/"65") is intentionally omitted from symbolic hotkeys mutation because
+        # MacEventTap blocks Cmd+Space / Ctrl+Space / Opt+Space / HW_SPOTLIGHT dynamically during the
+        # exam without persistently disabling macOS Spotlight prefs (which otherwise require logout/reboot).
         _MAC_SPACES_SYMBOLIC_HOTKEY_IDS = (
             "28", "29", "30", "31",                      # macOS Screenshot hotkeys
             "32", "33", "34", "35", "36", "37",          # Mission Control / App Expose / Show Desktop
-            "60", "61", "64", "65",                      # Input source switch / Spotlight Search / Finder Search
+            "60", "61",                                  # Input source switch
             "79", "80", "81", "82",                      # Switch Left/Right Space
             "118", "119", "120", "121", "122", "123", "124", "125", "126", "127",  # Switch to Desktop 1..10
             "160", "164", "184", "190",                  # Launchpad / Globe key / Screenshot UI / Quick Note
@@ -5319,7 +5339,7 @@ def _mac_post_distributed_prefs_notifications() -> None:
 
 
 def _mac_reload_trackpad_and_dock() -> None:
-    """Flush cfprefsd -> Dock -> activateSettings -u -> distributed Trackpad notifications without restarting WindowManager."""
+    """Flush cfprefsd -> Dock -> Spotlight -> activateSettings -u -> distributed Trackpad notifications without restarting WindowManager."""
     if not IS_MAC:
         return
     if not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -5328,6 +5348,8 @@ def _mac_reload_trackpad_and_dock() -> None:
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         time.sleep(0.25)
     _run(["killall", "Dock"], as_user=True)
+    # Relaunch Spotlight daemon (launchd auto-respawns it) so restored hotkeys/prefs take effect without a reboot
+    _run(["killall", "Spotlight"], as_user=True)
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         time.sleep(0.25)
     act_settings = "/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings"
