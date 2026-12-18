@@ -210,11 +210,7 @@ jobs:
 
       - name: Install backend requirements
         run: |
-          if [ "${RUNNER_OS}" = "Linux" ]; then
-            pip install --no-cache-dir -r backend/requirements.txt
-          else
-            pip install -r backend/requirements.txt
-          fi
+          pip install --no-cache-dir -r backend/requirements.txt
           pip install --no-cache-dir pytest-xdist pytest-cov httpx pyyaml
 
       - name: Install platform-specific desktop test tooling (Windows)
