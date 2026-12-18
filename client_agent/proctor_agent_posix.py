@@ -2884,6 +2884,141 @@ class MacEventTap:
         return "granted"
 
     @staticmethod
+    def _av_media_type(avf: Any, objc: Any, cf: Any, kind: str) -> Any:
+        """Resolve AVMediaTypeVideo / AVMediaTypeAudio pointer for AVFoundation calls."""
+        sym = "AVMediaTypeVideo" if kind == "camera" else "AVMediaTypeAudio"
+        try:
+            ptr = ctypes.c_void_p.in_dll(avf, sym).value
+            if ptr:
+                return ctypes.c_void_p(ptr), False
+        except Exception:
+            pass
+        # kCFStringEncodingUTF8 = 0x08000100
+        fourcc = b"vide" if kind == "camera" else b"soun"
+        fn = cf.CFStringCreateWithCString
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        fn.restype = ctypes.c_void_p
+        return fn(None, fourcc, 0x08000100), True
+
+    @staticmethod
+    def media_authorization_status(kind: str) -> str:
+        """Return native macOS AVFoundation TCC status ('granted', 'denied', or 'undetermined')."""
+        if not IS_MAC:
+            return "granted"
+        cf_ptr = None
+        owns_cf = False
+        cf = None
+        try:
+            avf = ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            objc, msg_addr = _mac_objc_runtime()
+            cls_av = objc.objc_getClass(b"AVCaptureDevice")
+            if not cls_av:
+                return "undetermined"
+            media_ptr, owns_cf = MacEventTap._av_media_type(avf, objc, cf, kind)
+            cf_ptr = media_ptr
+            if not media_ptr:
+                return "undetermined"
+            sel_auth = objc.sel_registerName(b"authorizationStatusForMediaType:")
+            send_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            auth_val = int(send_long(cls_av, sel_auth, media_ptr))
+            # AVAuthorizationStatus: 0=NotDetermined, 1=Restricted, 2=Denied, 3=Authorized
+            if auth_val == 3:
+                return "granted"
+            if auth_val in (1, 2):
+                return "denied"
+            return "undetermined"
+        except Exception:
+            return "undetermined"
+        finally:
+            if owns_cf and cf is not None and cf_ptr:
+                try:
+                    cf.CFRelease.argtypes = [ctypes.c_void_p]
+                    cf.CFRelease.restype = None
+                    cf.CFRelease(cf_ptr)
+                except Exception:
+                    pass
+
+    @staticmethod
+    def request_media_access(kind: str) -> str:
+        """Trigger native macOS AVFoundation camera/microphone prompt and return updated status."""
+        if not IS_MAC:
+            return "granted"
+        cur = MacEventTap.media_authorization_status(kind)
+        if cur != "undetermined":
+            return cur
+        cf_ptr = None
+        owns_cf = False
+        cf = None
+        try:
+            avf = ctypes.CDLL("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            objc, msg_addr = _mac_objc_runtime()
+            cls_av = objc.objc_getClass(b"AVCaptureDevice")
+            if not cls_av:
+                return cur
+            media_ptr, owns_cf = MacEventTap._av_media_type(avf, objc, cf, kind)
+            cf_ptr = media_ptr
+            if not media_ptr:
+                return cur
+
+            class _BlockDesc(ctypes.Structure):
+                _fields_ = [("reserved", ctypes.c_ulong), ("size", ctypes.c_ulong)]
+
+            class _BlockLit(ctypes.Structure):
+                _fields_ = [
+                    ("isa", ctypes.c_void_p),
+                    ("flags", ctypes.c_int),
+                    ("reserved", ctypes.c_int),
+                    ("invoke", ctypes.c_void_p),
+                    ("descriptor", ctypes.POINTER(_BlockDesc)),
+                ]
+
+            done_ev = threading.Event()
+            cb_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool)
+
+            @cb_type
+            def _on_done(_block: Any, _granted: bool) -> None:
+                done_ev.set()
+
+            global_isa = ctypes.c_void_p.in_dll(ctypes.CDLL("/usr/lib/libSystem.B.dylib"), "_NSConcreteGlobalBlock")
+            desc = _BlockDesc(0, ctypes.sizeof(_BlockLit))
+            block = _BlockLit(
+                ctypes.addressof(global_isa),
+                1 << 28,  # BLOCK_IS_GLOBAL
+                0,
+                ctypes.cast(_on_done, ctypes.c_void_p).value,
+                ctypes.pointer(desc),
+            )
+            sel_req = objc.sel_registerName(b"requestAccessForMediaType:completionHandler:")
+            send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
+            send_void(cls_av, sel_req, media_ptr, ctypes.byref(block))
+            cf_run = getattr(cf, "CFRunLoopRunInMode", None)
+            if cf_run is not None:
+                try:
+                    k_default = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode").value
+                    cf_run.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
+                    cf_run.restype = ctypes.c_int32
+                    deadline = time.monotonic() + 8.0
+                    while not done_ev.is_set() and time.monotonic() < deadline:
+                        cf_run(k_default, 0.05, False)
+                except Exception:
+                    done_ev.wait(timeout=3.0)
+            else:
+                done_ev.wait(timeout=3.0)
+        except Exception:
+            pass
+        finally:
+            if owns_cf and cf is not None and cf_ptr:
+                try:
+                    cf.CFRelease.argtypes = [ctypes.c_void_p]
+                    cf.CFRelease.restype = None
+                    cf.CFRelease(cf_ptr)
+                except Exception:
+                    pass
+        return MacEventTap.media_authorization_status(kind)
+
+    @staticmethod
     def request_bluetooth_access() -> str:
         """Trigger the native macOS CoreBluetooth TCC permission prompt cleanly."""
         if not IS_MAC:

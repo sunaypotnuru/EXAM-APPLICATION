@@ -232,7 +232,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     --macos-signed-app-name="in.universalai.examproctor" \
     --macos-app-icon="$ICON_DIR/ExamProctor.icns" \
     --enable-plugin=pyside6 \
-    --include-qt-plugins=sensible,multimedia,permissions \
+    --include-qt-plugins=sensible,multimedia \
     --include-module=proctor_agent \
     --include-module=proctor_agent_posix \
     --include-module=web_shell \
@@ -349,10 +349,18 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     echo "::error::QtWebEngineProcess missing inside ExamProctor.app!"
     exit 1
   }
-  find "$APP_STAGE" -name "*permission*" | grep -q . || {
-    echo "::error::Qt permissions plugin (libqdarwinpermissionplugin.dylib) missing inside ExamProctor.app!"
-    exit 1
-  }
+  # Copy Qt permissions plugin (libqdarwinpermissionplugin.dylib) if present in PySide6 wheel,
+  # because Nuitka's --include-qt-plugins does not whitelist the 'permissions' family yet.
+  QT_MULTIMEDIA_DIR="$(find "$APP_STAGE" -type d -name "multimedia" | head -n1 || true)"
+  QT_PERM_SRC="$("$PYTHON_BIN" -c "import pathlib, PySide6; p = pathlib.Path(PySide6.__file__).resolve().parent / 'Qt' / 'plugins' / 'permissions'; print(p if p.is_dir() else '')" 2>/dev/null || true)"
+  if [ -n "$QT_MULTIMEDIA_DIR" ] && [ -n "$QT_PERM_SRC" ] && [ -d "$QT_PERM_SRC" ]; then
+    QT_PLUGINS_DST="$(dirname "$QT_MULTIMEDIA_DIR")/permissions"
+    mkdir -p "$QT_PLUGINS_DST"
+    cp -Rf "$QT_PERM_SRC/"* "$QT_PLUGINS_DST/" || true
+    echo "Bundled Qt permissions plugins into $QT_PLUGINS_DST"
+  elif ! find "$APP_STAGE" -name "*permission*" | grep -q .; then
+    echo "Notice: PySide6 Qt/plugins/permissions not bundled; using native AVFoundation TCC fallback."
+  fi
 
   cp "$REPO_ROOT/installer/macos/com.examproctor.daemon.plist" "$STAGE_ROOT/Library/LaunchDaemons/com.examproctor.daemon.plist"
   PKG_SCRIPTS="$WORK_DIR/pkg_scripts_student"

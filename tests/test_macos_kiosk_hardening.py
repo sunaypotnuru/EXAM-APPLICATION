@@ -889,10 +889,16 @@ def test_macos_subagent_audit_fixes_regression(tmp_path, client, fac):
     import logging_setup
     import proctor_agent as pa
 
-    # 1. Qt permissions plugin bundled in macOS Student build script + postinstall daemon poll
+    # 1. Qt plugins & conditional permissions plugin copy in macOS Student build script + native AVFoundation fallback
     sh_src = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
-    assert "--include-qt-plugins=sensible,multimedia,permissions" in sh_src
-    assert "*permission*" in sh_src
+    assert "--include-qt-plugins=sensible,multimedia" in sh_src
+    assert "--include-qt-plugins=sensible,multimedia,permissions" not in sh_src
+    assert "Qt/plugins/permissions" in sh_src or "*permission*" in sh_src
+    posix_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    assert "authorizationStatusForMediaType:" in posix_src
+    assert "requestAccessForMediaType:completionHandler:" in posix_src
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    assert "media_authorization_status" in ws_src
     post_src = (ROOT / "installer" / "macos" / "scripts" / "postinstall").read_text(encoding="utf-8")
     assert "launchctl print system/com.examproctor.daemon" in post_src
 

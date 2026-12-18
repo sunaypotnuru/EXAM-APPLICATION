@@ -1468,6 +1468,11 @@ def launch_kiosk_shell(
                         snap["microphone"] = self._qt_perm_status_str(app.checkPermission(mic_cls()))
                     except Exception:
                         snap["microphone"] = "undetermined"
+                if _pap is not None and hasattr(_pap.MacEventTap, "media_authorization_status"):
+                    if snap.get("camera") in (None, "", "undetermined"):
+                        snap["camera"] = _pap.MacEventTap.media_authorization_status("camera")
+                    if snap.get("microphone") in (None, "", "undetermined"):
+                        snap["microphone"] = _pap.MacEventTap.media_authorization_status("microphone")
             elif os.name == "nt":
                 try:
                     import proctor_agent as _pa  # type: ignore
@@ -1538,6 +1543,21 @@ def launch_kiosk_shell(
                 rest = step_list[1:]
                 cls_name = "QCameraPermission" if cur == "camera" else "QMicrophonePermission"
                 perm_cls = getattr(_QtCore, cls_name, None)
+                if sys.platform == "darwin":
+                    try:
+                        import proctor_agent_posix as _pap  # type: ignore
+                    except Exception:
+                        _pap = None
+                    if _pap is not None and hasattr(_pap.MacEventTap, "media_authorization_status"):
+                        av_st = _pap.MacEventTap.media_authorization_status(cur)
+                        if av_st == "granted":
+                            _req_qt_media(rest)
+                            return
+                        if av_st == "denied":
+                            _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                            _req_qt_media(rest)
+                            return
+
                 if sys.platform == "darwin" and perm_cls is not None and hasattr(app, "requestPermission"):
                     done_state = {"done": False}
 
@@ -1548,6 +1568,10 @@ def launch_kiosk_shell(
                         try:
                             if status_val == _Qt.PermissionStatus.Denied:
                                 _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                            elif (status_val is None or status_val == _Qt.PermissionStatus.Undetermined) and _pap is not None and hasattr(_pap.MacEventTap, "request_media_access"):
+                                av_res = _pap.MacEventTap.request_media_access(cur)
+                                if av_res == "denied":
+                                    _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
                         except Exception:
                             pass
                         _req_qt_media(rest)
@@ -1577,6 +1601,16 @@ def launch_kiosk_shell(
                         return
                     except Exception:
                         pass
+                if sys.platform == "darwin":
+                    try:
+                        import proctor_agent_posix as _pap_fb  # type: ignore
+                        if hasattr(_pap_fb.MacEventTap, "request_media_access"):
+                            if _pap_fb.MacEventTap.request_media_access(cur) == "denied":
+                                _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                    except Exception:
+                        pass
+                    _req_qt_media(rest)
+                    return
                 elif os.name == "nt":
                     try:
                         import proctor_agent as _pa  # type: ignore
