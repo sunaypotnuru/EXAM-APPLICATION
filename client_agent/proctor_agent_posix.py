@@ -1669,6 +1669,10 @@ def _mac_frontmost_bundle_id() -> str:
                     cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
                     cf.CFStringCreateWithCString.restype = ctypes.c_void_p
                     cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+                    cf.CFGetTypeID.restype = ctypes.c_ulong
+                    cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+                    cf.CFStringGetTypeID.restype = ctypes.c_ulong
+                    cf.CFStringGetTypeID.argtypes = []
                     cf.CFRelease.argtypes = [ctypes.c_void_p]
                     cf.CFRelease.restype = None
                     k_bid = cf.CFStringCreateWithCString(None, b"CFBundleIdentifier", 0x08000100)
@@ -1680,7 +1684,7 @@ def _mac_frontmost_bundle_id() -> str:
             if d:
                 try:
                     v = cf.CFDictionaryGetValue(d, k_bid)
-                    if v:
+                    if v and cf.CFGetTypeID(v) == cf.CFStringGetTypeID():
                         buf = ctypes.create_string_buffer(256)
                         if cf.CFStringGetCString(v, buf, 256, 0x08000100):
                             bid_str = buf.value.decode("utf-8", "ignore")
@@ -2792,6 +2796,7 @@ class MacEventTap:
             if opts and cf is not None:
                 try:
                     cf.CFRelease.argtypes = [ctypes.c_void_p]
+                    cf.CFRelease.restype = None
                     cf.CFRelease(opts)
                 except Exception:
                     pass
@@ -5670,12 +5675,14 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                         if _have("blueutil"):
                             rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
                         bt_restored = (rc_bt == 0 or rc_bu == 0)
+                        if bt_restored:
+                            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                                time.sleep(0.15)
+                            pwr_chk = _mac_bluetooth_power_get()
+                            if pwr_chk is not None and pwr_chk != 1 and rc_bu != 0:
+                                bt_restored = False
                     else:
                         bt_restored = bool(_mac_bluetooth_power_set(1))
-                    if bt_restored:
-                        pwr_chk = _mac_bluetooth_power_get()
-                        if pwr_chk is not None and pwr_chk != 1 and rc_bu != 0 if _euid() == 0 else False:
-                            bt_restored = False
                 if bt_restored:
                     os.unlink(bt_file)
                 else:
@@ -5696,7 +5703,7 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                 os.unlink(dock_file)
             except OSError:
                 pass
-            return True
+            return ok
         ok = _apply_posix_dock_restore(saved) and ok
         if ok or os.environ.get("PYTEST_CURRENT_TEST"):
             try:

@@ -707,6 +707,7 @@ def _set_windows_awake_state(keep_awake: bool) -> None:
                 cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
                 cf.CFStringCreateWithCString.restype = ctypes.c_void_p
                 cf.CFRelease.argtypes = [ctypes.c_void_p]
+                cf.CFRelease.restype = None
                 iokit.IOPMAssertionCreateWithName.argtypes = [
                     ctypes.c_void_p,
                     ctypes.c_uint32,
