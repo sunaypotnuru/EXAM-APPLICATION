@@ -64,7 +64,7 @@ jobs:
         run: |
           RUN_CROSS_OS="true"
           RUN_AGENTS="true"
-          MATRIX='["ubuntu-latest","windows-latest","macos-latest"]'
+          MATRIX='["ubuntu-latest","windows-latest","macos-15-intel"]'
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.full_os_matrix }}" != "true" ]; then
             RUN_CROSS_OS="false"
             RUN_AGENTS="false"
