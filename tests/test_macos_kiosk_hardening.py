@@ -786,7 +786,7 @@ def test_macos_evacuate_release_backend_agent_and_webshell(client, fac):
 
     src_pd = (ROOT / "client_agent" / "posix_daemon.py").read_text(encoding="utf-8")
     assert "os.path.realpath(exe_path)" in src_pd
-    assert "timeout_sec: float = 25.0" in src_pd
+    assert "timeout_sec: float = 60.0" in src_pd
 
     # Backend: evacuated student whose active_session_id was cleared receives SESSION_EVACUATED instead of generic SESSION_REVOKED
     r_slot = client.post(
@@ -992,8 +992,10 @@ def test_macos_no_dock_false_strikes_no_daemon_flicker_loop_and_instant_notice(t
     assert "kCGWindowLayer" in mc_block
     assert "kCGWindowAlpha" in mc_block
     assert "desktop picture" in mc_block
-    assert "exam_layer0_seen" in mc_block
-    assert "layer < 0 or layer > 30" in mc_block
+    assert "first_exam_idx" in mc_block
+    assert "layer in (0, 3, 24, 25, 999, 1000)" in mc_block
+    assert "layer < 0 or layer > 1000" in mc_block
+    assert "d_idx < first_exam_idx" in mc_block
 
     # 1. Mission control strike debounce allows >=2.5s settle time so snapback never bursts 4 strikes
     strike_block = px_src.split("def _record_mac_switch_strike")[1].split("def _on_block")[0]
@@ -1022,9 +1024,11 @@ def test_macos_no_dock_false_strikes_no_daemon_flicker_loop_and_instant_notice(t
     coord._restore_unlocked(ckpt)
     assert not coord._ckpt_file.exists(), "Stale checkpoint must clear once retry cap is hit"
 
-    # 4. ExamProctor_Restore_macOS.sh clears user snapshots BEFORE invoking ExamProctor --restore
+    # 4. ExamProctor_Restore_macOS.sh runs ExamProctor --restore while backups exist, then clears snapshots & reloads Dock/Spotlight ONCE
     sh_src = (ROOT / "scripts" / "ExamProctor_Restore_macOS.sh").read_text(encoding="utf-8")
-    assert sh_src.index('rm -f "$STATE_DIR/dock_state.json"') < sh_src.index('"$APP_BIN" --restore')
+    assert sh_src.index('"$APP_BIN" --restore') < sh_src.index('rm -f "$STATE_DIR/dock_state.json"')
+    assert "PYTHON3_BIN=" in sh_src and "xcode-select -p" in sh_src
+    assert "TMP_RESTORE_PY=" in sh_src
     assert "killall Dock" in sh_src and "killall Spotlight" in sh_src
 
     # 5. PosixWatchdog._on_block emits instant bridge notice_signal on Cmd+Tab so student toast is immediate
@@ -1044,6 +1048,70 @@ def test_macos_no_dock_false_strikes_no_daemon_flicker_loop_and_instant_notice(t
     ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
     assert "notice_signal = Signal(str, str)" in ws_src
     assert "uai:proctor-notice" in ws_src
+
+
+def test_macos_cross_spec_reliability_hardening():
+    """Guard all macOS 12-15+/26 Intel & Apple Silicon spec hardening fixes against regression."""
+    px_src = (ROOT / "client_agent" / "proctor_agent_posix.py").read_text(encoding="utf-8")
+    ws_src = (ROOT / "client_agent" / "web_shell.py").read_text(encoding="utf-8")
+    pd_src = (ROOT / "client_agent" / "posix_daemon.py").read_text(encoding="utf-8")
+    sh_src = (ROOT / "scripts" / "ExamProctor_Restore_macOS.sh").read_text(encoding="utf-8")
+    build_sh = (ROOT / "scripts" / "build_macos_installer.sh").read_text(encoding="utf-8")
+
+    # 1. Media permission completion block pinned against >8s UAF/EXC_BAD_ACCESS
+    assert "_PINNED_MEDIA_BLOCKS" in px_src
+    assert "_PINNED_MEDIA_BLOCKS[pin_key]" in px_src
+    assert "_PINNED_MEDIA_BLOCKS.pop(pin_key, None)" in px_src
+
+    # 2. CursorUIViewService excluded from overlay strikes; system UI agents protected
+    assert '"cursoruiviewservice"' in px_src
+    assert '"com.apple.controlcenter"' in px_src
+    assert '"com.apple.notificationcenterui"' in px_src
+    assert '"com.apple.windowmanager"' in px_src
+    assert '"com.apple.spotlight"' in px_src
+    assert '"com.apple.textinputmenuagent"' in px_src
+    assert "CFNumberGetTypeID" in px_src
+
+    # 3. _check_foreground allows macOS TCC/auth prompts without FOREGROUND_OK dead branch
+    fg_block = px_src.split("def _check_foreground")[1].split("def _mac_force_activate_async")[0]
+    assert 'IS_MAC and (name in _mac_ok_fg or name in EXAM_BROWSERS)' in fg_block
+    assert '"securityagent"' in fg_block
+    assert '"localauthentication.uiagent"' in fg_block
+
+    # 4. _fast_foreground_loop exempts Dock/TextInputMenuAgent & debounces WINDOW_MINIMIZED
+    ff_block = px_src.split("def _fast_foreground_loop")[1].split("def _scan_processes")[0]
+    assert '"com.apple.dock"' in ff_block
+    assert "min_streak >= 3" in ff_block
+
+    # 5. Notched MacBook top-left click block never eats top webpage header clicks
+    assert px.mac_top_bar_pointer_action(1, 100.0, 50.0, 0.0, 0.0, browser_fg=True, trigger_h=38.0, clamp_y=42.0)[0] == "allow"
+    assert px.mac_top_bar_pointer_action(1, 100.0, 20.0, 0.0, 0.0, browser_fg=True, trigger_h=38.0, clamp_y=42.0)[0] == "block_click"
+
+    # 6. Symhotkeys export failure never wipes user's custom shortcuts
+    sym_block = px_src.split('defaults", "export", "com.apple.symbolichotkeys"')[1].split("_persist_lock_backups")[0]
+    assert '{"AppleSymbolicHotKeys": {}}' not in sym_block
+
+    # 7. Daemon defers at loginwindow (console uid=0) without exhausting retry budget & uses 60s IPC timeout
+    assert "console uid=0" in pd_src
+    assert "timeout_sec: float = 60.0" in pd_src
+    assert "conn.settimeout(60.0)" in pd_src
+
+    # 8. Restore script avoids spaces-in-HOME truncation & Xcode CLT stub traps
+    assert "sed 's/^NFSHomeDirectory:[[:space:]]*//'" in sh_src
+    assert "RESTORED_FROM_SNAPSHOT=1" in sh_src and "if run_as_user \"$PYTHON3_BIN\"" in sh_src
+
+    # 9. build_macos_installer.sh avoids find | grep -q . SIGPIPE under set -euo pipefail
+    assert "grep -q ." not in build_sh
+
+    # 10. web_shell.py macOS window flags mode, guarded AppKit setters, top_clip cap, Space-exit guard, secondary curtains
+    assert 'self._mac_win_flags_mode = "locked"' in ws_src
+    assert 'self._mac_win_flags_mode = "unlocked"' in ws_src
+    assert "0 < top_clip <= 96" in ws_src
+    assert "skip_mac_space_toggle" in ws_src
+    assert "presentationOptions" in ws_src
+    assert "sharingType" in ws_src
+    assert "_CurtainNSPoint" in ws_src
+
 
 
 

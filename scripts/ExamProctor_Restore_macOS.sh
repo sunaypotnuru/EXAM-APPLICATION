@@ -19,8 +19,22 @@ if [ -z "$CON_USER" ] || [ "$CON_USER" = "root" ] || [ "$CON_USER" = "loginwindo
     CON_USER="$(id -un)"
 fi
 CON_UID="$(id -u "$CON_USER" 2>/dev/null || id -u)"
-USER_HOME="$(dscl . -read "/Users/$CON_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+USER_HOME="$(dscl . -read "/Users/$CON_USER" NFSHomeDirectory 2>/dev/null | sed 's/^NFSHomeDirectory:[[:space:]]*//')"
 [ -z "$USER_HOME" ] && USER_HOME="$HOME"
+
+# Detect a usable Python 3 without triggering macOS Xcode CLT stub install dialogs
+PYTHON3_BIN=""
+for _pycand in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+    if [ -x "$_pycand" ] && "$_pycand" -c "import json,plistlib,ctypes" >/dev/null 2>&1; then
+        PYTHON3_BIN="$_pycand"
+        break
+    fi
+done
+if [ -z "$PYTHON3_BIN" ] && xcode-select -p >/dev/null 2>&1 && [ -x /usr/bin/python3 ]; then
+    if /usr/bin/python3 -c "import json,plistlib,ctypes" >/dev/null 2>&1; then
+        PYTHON3_BIN="/usr/bin/python3"
+    fi
+fi
 
 run_as_user() {
     if [ "$(id -u)" -eq 0 ] && [ -n "$CON_USER" ] && [ "$CON_USER" != "root" ]; then
@@ -40,9 +54,11 @@ sleep 0.3
 
 # 2. If saved pre-exam backup state exists (~/.uai_exam/dock_state.json), restore exact snapshot first
 RESTORED_FROM_SNAPSHOT=0
-if [ -f "$DOCK_JSON" ] && command -v python3 >/dev/null 2>&1; then
+if [ -f "$DOCK_JSON" ] && [ -n "$PYTHON3_BIN" ]; then
     echo "[2/6] Applying saved Dock, Trackpad, Mouse, WindowManager & SymbolicHotKeys snapshot..."
-    run_as_user python3 - "$DOCK_JSON" <<'PYEOF'
+    TMP_RESTORE_PY="$(mktemp /tmp/examproctor_restore_XXXXXX.py 2>/dev/null || echo "/tmp/examproctor_restore_$$.py")"
+    chmod 644 "$TMP_RESTORE_PY" 2>/dev/null || true
+    cat >"$TMP_RESTORE_PY" <<'PYEOF'
 import json, os, subprocess, sys, tempfile
 try:
     with open(sys.argv[1], encoding="utf-8") as fh:
@@ -138,9 +154,14 @@ try:
             else:
                 subprocess.run(["defaults", "delete", "com.apple.symbolichotkeys"], check=False)
 except Exception:
-    pass
+    sys.exit(1)
 PYEOF
-    RESTORED_FROM_SNAPSHOT=1
+    if run_as_user "$PYTHON3_BIN" "$TMP_RESTORE_PY" "$DOCK_JSON"; then
+        RESTORED_FROM_SNAPSHOT=1
+    else
+        echo "      Snapshot restore returned non-zero; applying safe macOS defaults fallback."
+    fi
+    rm -f "$TMP_RESTORE_PY" 2>/dev/null || true
 else
     echo "[2/6] Clearing locked symbolic hotkeys (Cmd+Space / Mission Control)..."
     run_as_user defaults delete com.apple.symbolichotkeys
@@ -231,8 +252,8 @@ fi
 # 5. Restore Bluetooth Power & System Audio Volume / Mute State
 echo "[5/6] Restoring Bluetooth radio power and system Audio output..."
 RESTORE_BT=1
-if [ -f "$STATE_DIR/bt_state.json" ] && command -v python3 >/dev/null 2>&1; then
-    ORIG_BT_PWR="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("controller_power",1))' "$STATE_DIR/bt_state.json" 2>/dev/null || echo 1)"
+if [ -f "$STATE_DIR/bt_state.json" ] && [ -n "$PYTHON3_BIN" ]; then
+    ORIG_BT_PWR="$("$PYTHON3_BIN" -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("controller_power",1))' "$STATE_DIR/bt_state.json" 2>/dev/null || echo 1)"
     if [ "$ORIG_BT_PWR" = "0" ]; then
         RESTORE_BT=0
     fi
@@ -247,9 +268,9 @@ if [ "$RESTORE_BT" -eq 1 ]; then
     fi
 fi
 run_as_user osascript -e 'set volume without output muted'
-if [ -f "$STATE_DIR/volume_state.json" ] && command -v python3 >/dev/null 2>&1; then
-    VOL_PCT="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(int(round(max(0,min(1,float(d.get("level",0.5))))*100)))' "$STATE_DIR/volume_state.json" 2>/dev/null)"
-    VOL_MUTED="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print("1" if d.get("muted") else "0")' "$STATE_DIR/volume_state.json" 2>/dev/null)"
+if [ -f "$STATE_DIR/volume_state.json" ] && [ -n "$PYTHON3_BIN" ]; then
+    VOL_PCT="$("$PYTHON3_BIN" -c 'import json,sys;d=json.load(open(sys.argv[1]));print(int(round(max(0,min(1,float(d.get("level",0.5))))*100)))' "$STATE_DIR/volume_state.json" 2>/dev/null)"
+    VOL_MUTED="$("$PYTHON3_BIN" -c 'import json,sys;d=json.load(open(sys.argv[1]));print("1" if d.get("muted") else "0")' "$STATE_DIR/volume_state.json" 2>/dev/null)"
     if [ -n "$VOL_PCT" ]; then
         run_as_user osascript -e "set volume output volume $VOL_PCT"
     fi
@@ -258,16 +279,12 @@ if [ -f "$STATE_DIR/volume_state.json" ] && command -v python3 >/dev/null 2>&1; 
     fi
 fi
 
-# 6. Clear local recovery snapshots first, flush Dock/Spotlight ONCE, then clear daemon checkpoint cleanly
+# 6. Invoke bundled ExamProctor --restore while backups exist, then clear recovery files & reload Dock/Spotlight ONCE
 echo "[6/6] Reloading macOS Dock, Preferences Daemon & Multitouch Services..."
-rm -f "$STATE_DIR/dock_state.json" "$STATE_DIR/bt_state.json" "$STATE_DIR/volume_state.json" "$STATE_DIR/recovery_checkpoint.json" 2>/dev/null
-if [ "$(id -u)" -eq 0 ]; then
-    rm -f "/Library/Application Support/ExamProctor/recovery_checkpoint.json" 2>/dev/null
-fi
 if [ -x "$APP_BIN" ]; then
     run_as_user "$APP_BIN" --restore >/dev/null 2>&1 &
     RESTORE_PID=$!
-    for _ in $(seq 1 24); do
+    for _ in $(seq 1 60); do
         if ! kill -0 "$RESTORE_PID" 2>/dev/null; then
             break
         fi
@@ -276,6 +293,10 @@ if [ -x "$APP_BIN" ]; then
     if kill -0 "$RESTORE_PID" 2>/dev/null; then
         kill -TERM "$RESTORE_PID" >/dev/null 2>&1
     fi
+fi
+rm -f "$STATE_DIR/dock_state.json" "$STATE_DIR/bt_state.json" "$STATE_DIR/volume_state.json" "$STATE_DIR/recovery_checkpoint.json" 2>/dev/null
+if [ "$(id -u)" -eq 0 ]; then
+    rm -f "/Library/Application Support/ExamProctor/recovery_checkpoint.json" 2>/dev/null
 fi
 run_as_user killall cfprefsd
 sleep 0.25
@@ -286,8 +307,10 @@ ACT_SETTINGS="/System/Library/PrivateFrameworks/SystemAdministration.framework/R
 if [ -x "$ACT_SETTINGS" ]; then
     run_as_user "$ACT_SETTINGS" -u
 fi
-if command -v python3 >/dev/null 2>&1; then
-    run_as_user python3 - <<'PYEOF'
+if [ -n "$PYTHON3_BIN" ]; then
+    TMP_NOTIFY_PY="$(mktemp /tmp/examproctor_notify_XXXXXX.py 2>/dev/null || echo "/tmp/examproctor_notify_$$.py")"
+    chmod 644 "$TMP_NOTIFY_PY" 2>/dev/null || true
+    cat >"$TMP_NOTIFY_PY" <<'PYEOF'
 import ctypes
 try:
     cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
@@ -313,6 +336,8 @@ try:
 except Exception:
     pass
 PYEOF
+    run_as_user "$PYTHON3_BIN" "$TMP_NOTIFY_PY" || true
+    rm -f "$TMP_NOTIFY_PY" 2>/dev/null || true
 fi
 
 echo ""

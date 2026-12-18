@@ -8,11 +8,12 @@ elif [ -x /Applications/ExamProctor.app/Contents/MacOS/examproctor-daemon ]; the
   /Applications/ExamProctor.app/Contents/MacOS/examproctor-daemon --recover-boot || true
 fi
 
-if launchctl list com.examproctor.daemon >/dev/null 2>&1; then
-  launchctl bootout system /Library/LaunchDaemons/com.examproctor.daemon.plist 2>/dev/null || \
+if launchctl print system/com.examproctor.daemon >/dev/null 2>&1 || launchctl list com.examproctor.daemon >/dev/null 2>&1; then
+  launchctl bootout system/com.examproctor.daemon 2>/dev/null || \
+    launchctl bootout system /Library/LaunchDaemons/com.examproctor.daemon.plist 2>/dev/null || \
     launchctl unload -w /Library/LaunchDaemons/com.examproctor.daemon.plist 2>/dev/null || true
   for _wait in 1 2 3 4 5 6; do
-    launchctl list com.examproctor.daemon >/dev/null 2>&1 || break
+    launchctl print system/com.examproctor.daemon >/dev/null 2>&1 || break
     sleep 0.3
   done
 fi

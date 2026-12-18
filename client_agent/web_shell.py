@@ -1277,20 +1277,31 @@ def launch_kiosk_shell(
                     curtain.show()
                     if (self._app.platformName() or "").lower() == "cocoa":
                         try:
+                            class _CurtainNSPoint(ctypes.Structure):
+                                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
                             objc = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
                             objc.sel_registerName.argtypes = [ctypes.c_char_p]
                             objc.sel_registerName.restype = ctypes.c_void_p
                             msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
                             msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
+                            msg_set_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(("objc_msgSend", objc))
+                            msg_set_pt = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, _CurtainNSPoint)(("objc_msgSend", objc))
                             ns_view = ctypes.c_void_p(int(curtain.winId()))
                             ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window")) if ns_view.value else None
                             if ns_win:
                                 # Keep curtains above menu bar, Dock, Control Center & Spotlight without entering Spaces fullscreen
                                 msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
                                 msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
+                                msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
+                                msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
+                                msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
                                 # CanJoinAllSpaces (1<<0) | Stationary (1<<4) | IgnoresCycle (1<<6) | FullScreenNone (1<<9)
                                 msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9))
                                 msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
+                                screen_h = int(primary.geometry().height()) if primary is not None else int(geom.height())
+                                top_pt = _CurtainNSPoint(float(geom.x()), float(screen_h - int(geom.y())))
+                                msg_set_pt(ns_win, objc.sel_registerName(b"setFrameTopLeftPoint:"), top_pt)
                         except Exception:
                             pass
                 else:
@@ -2537,9 +2548,9 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
         const tm = setTimeout(() => {{
           if (_permReqWaiters[reqId]) {{
             delete _permReqWaiters[reqId];
-            resolve({{ ok: true, ready: true, missing: [] }});
+            resolve({{ ok: {'false' if sys.platform == 'darwin' else 'true'}, ready: {'false' if sys.platform == 'darwin' else 'true'}, missing: []{', timeout: true' if sys.platform == 'darwin' else ''} }});
           }}
-        }}, 12000);
+        }}, {30000 if sys.platform == 'darwin' else 12000});
         _permReqWaiters[reqId] = {{
           resolve: (val) => {{ clearTimeout(tm); resolve(val); }},
         }};
@@ -3082,6 +3093,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 objc.sel_registerName.restype = ctypes.c_void_p
                 msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
                 msg_get_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
                 msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
                 msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
                 msg_ptr_ul = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
@@ -3097,7 +3109,9 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         kiosk_opts = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
                     else:
                         kiosk_opts = 0
-                    msg_set_ul(ns_app, objc.sel_registerName(b"setPresentationOptions:"), kiosk_opts)
+                    cur_opts = int(msg_get_ul(ns_app, objc.sel_registerName(b"presentationOptions")))
+                    if cur_opts != kiosk_opts:
+                        msg_set_ul(ns_app, objc.sel_registerName(b"setPresentationOptions:"), kiosk_opts)
 
                 ns_view = ctypes.c_void_p(int(self.winId()))
                 if not ns_view.value:
@@ -3108,27 +3122,31 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
 
                 sel_style = objc.sel_registerName(b"styleMask")
                 sel_coll = objc.sel_registerName(b"collectionBehavior")
+                sel_level = objc.sel_registerName(b"level")
+                sel_sharing = objc.sel_registerName(b"sharingType")
                 if not hasattr(self, "_mac_saved_style_mask"):
                     self._mac_saved_style_mask = int(msg_get_ul(ns_win, sel_style))
                 if not hasattr(self, "_mac_saved_collection_behavior"):
                     self._mac_saved_collection_behavior = int(msg_get_ul(ns_win, sel_coll))
 
                 # NSWindowSharingNone = 0, NSWindowSharingReadOnly = 1
-                msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0 if self._kiosk_locked else 1)
+                want_share = 0 if self._kiosk_locked else 1
+                if int(msg_get_ul(ns_win, sel_sharing)) != want_share:
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), want_share)
 
                 if self._kiosk_locked:
                     # Sit strictly above macOS Menu Bar (24) & Dock (20), block Spaces/FullScreen/Cycle
-                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
+                    if int(msg_get_long(ns_win, sel_level)) != 1000:
+                        msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 1000)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
-                    msg_set_ul(
-                        ns_win,
-                        objc.sel_registerName(b"setCollectionBehavior:"),
-                        (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
-                    )
+                    want_coll = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9)
+                    if int(msg_get_ul(ns_win, sel_coll)) != want_coll:
+                        msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), want_coll)
                     # NSWindowStyleMaskBorderless = 0: strip Titled (1<<0), Closable (1<<1),
                     # Miniaturizable (1<<2), and Resizable (1<<3) so no traffic lights or title frame exist.
-                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
+                    if int(msg_get_ul(ns_win, sel_style)) != 0:
+                        msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
                     sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
                     sel_hidden = objc.sel_registerName(b"setHidden:")
                     sel_enabled = objc.sel_registerName(b"setEnabled:")
@@ -3138,17 +3156,17 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                             msg_set_bool(btn, sel_hidden, True)
                             msg_set_bool(btn, sel_enabled, False)
                 else:
-                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
+                    if int(msg_get_long(ns_win, sel_level)) != 0:
+                        msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), 0)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), True)
                     msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
                     saved_coll = int(getattr(self, "_mac_saved_collection_behavior", 0) or 0)
-                    msg_set_ul(
-                        ns_win,
-                        objc.sel_registerName(b"setCollectionBehavior:"),
-                        (saved_coll | (1 << 7)) & ~(1 << 9),
-                    )
+                    want_coll = (saved_coll | (1 << 7)) & ~(1 << 9)
+                    if int(msg_get_ul(ns_win, sel_coll)) != want_coll:
+                        msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), want_coll)
                     saved_mask = int(getattr(self, "_mac_saved_style_mask", 0) or 0) | 0xF
-                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), saved_mask)
+                    if int(msg_get_ul(ns_win, sel_style)) != saved_mask:
+                        msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), saved_mask)
                     sel_std_btn = objc.sel_registerName(b"standardWindowButton:")
                     sel_hidden = objc.sel_registerName(b"setHidden:")
                     sel_enabled = objc.sel_registerName(b"setEnabled:")
@@ -3175,6 +3193,8 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 objc.sel_registerName.argtypes = [ctypes.c_char_p]
                 objc.sel_registerName.restype = ctypes.c_void_p
                 msg_ptr = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_long = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+                msg_get_ul = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
                 msg_set_long = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long)(("objc_msgSend", objc))
                 msg_set_ul = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong)(("objc_msgSend", objc))
                 msg_set_bool = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool)(("objc_msgSend", objc))
@@ -3186,16 +3206,17 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 ns_win = msg_ptr(ns_view, objc.sel_registerName(b"window"))
                 if not ns_win:
                     return
-                msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), int(level))
-                msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
+                if int(msg_get_long(ns_win, objc.sel_registerName(b"level"))) != int(level):
+                    msg_set_long(ns_win, objc.sel_registerName(b"setLevel:"), int(level))
+                if int(msg_get_ul(ns_win, objc.sel_registerName(b"sharingType"))) != 0:
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setSharingType:"), 0)
                 msg_set_bool(ns_win, objc.sel_registerName(b"setHasShadow:"), False)
                 msg_set_bool(ns_win, objc.sel_registerName(b"setHidesOnDeactivate:"), False)
-                msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
-                msg_set_ul(
-                    ns_win,
-                    objc.sel_registerName(b"setCollectionBehavior:"),
-                    (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9),
-                )
+                if int(msg_get_ul(ns_win, objc.sel_registerName(b"styleMask"))) != 0:
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setStyleMask:"), 0)
+                want_coll = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 9)
+                if int(msg_get_ul(ns_win, objc.sel_registerName(b"collectionBehavior"))) != want_coll:
+                    msg_set_ul(ns_win, objc.sel_registerName(b"setCollectionBehavior:"), want_coll)
                 primary = app.primaryScreen()
                 screen_h = int(primary.geometry().height()) if primary is not None else int(geom.height())
                 # In Cocoa screen coordinates (bottom-left origin), primary top edge is y = screen_h - top.
@@ -3288,7 +3309,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             top_clip = max(0, actual_top - int(geom.y()))
             fit_w = max(320, int(geom.width()))
             fit_h = max(320, int(geom.bottom()) - actual_top + 1)
-            if top_clip > 0:
+            if 0 < top_clip <= 96:
                 self._mac_below_notch = True
                 fit_rect = QRect(int(geom.x()), actual_top, fit_w, fit_h)
                 self.setMaximumSize(fit_w, fit_h)
@@ -3298,9 +3319,12 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                     self.setGeometry(fit_rect)
                     self.move(fit_rect.topLeft())
             else:
+                # Either no clipping (top_clip == 0) or transient Space/display-hotplug offset (> 96px):
+                # restore full screen height instead of permanently clamping the window down.
+                full_h = max(320, int(geom.height()))
                 self._mac_below_notch = False
-                self.setMaximumSize(fit_w, fit_h)
-                self.setMinimumSize(fit_w, min(fit_h, 320))
+                self.setMaximumSize(fit_w, full_h)
+                self.setMinimumSize(fit_w, min(full_h, 320))
                 if cur != geom:
                     self.setGeometry(geom)
                     self.move(geom.topLeft())
@@ -3405,12 +3429,13 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
         def _finish_macos_kiosk_lock_after_space_exit(self, attempt: int = 0) -> None:
             if sys.platform != "darwin" or not self._kiosk_locked:
                 self._pending_mac_space_kiosk = False
+                self._mac_space_exit_issued = False
                 return
-            if self._is_macos_in_fullscreen_space() and attempt < 35:
+            if self._is_macos_in_fullscreen_space() and attempt < 60:
                 QTimer.singleShot(80, lambda a=attempt + 1: self._finish_macos_kiosk_lock_after_space_exit(a))
                 return
             self._pending_mac_space_kiosk = False
-            self._apply_window_mode()
+            self._apply_window_mode(skip_mac_space_toggle=True)
 
         def _refresh_webengine_surface_and_focus(self) -> None:
             try:
@@ -3495,15 +3520,18 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
             if not self._kiosk_locked:
                 self._schedule_save_unlocked_geometry()
 
-        def _apply_window_mode(self) -> None:
+        def _apply_window_mode(self, skip_mac_space_toggle: bool = False) -> None:
             self._restoring_geometry = True
             try:
                 if self._kiosk_locked:
-                    if sys.platform == "darwin" and self._is_macos_in_fullscreen_space():
+                    if sys.platform == "darwin" and not skip_mac_space_toggle and self._is_macos_in_fullscreen_space():
                         self._pending_mac_space_kiosk = True
-                        self._exit_macos_native_fullscreen()
+                        if not getattr(self, "_mac_space_exit_issued", False):
+                            self._mac_space_exit_issued = True
+                            self._exit_macos_native_fullscreen()
                         QTimer.singleShot(80, lambda: self._finish_macos_kiosk_lock_after_space_exit(1))
                         return
+                    self._mac_space_exit_issued = False
                     self._pending_mac_space_kiosk = False
                     if getattr(self, "_size_grip", None) is not None:
                         self._size_grip.setVisible(False)
@@ -3519,9 +3547,10 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                             self.setMinimumSize(0, 0)
                             self.setMaximumSize(16777215, 16777215)
                             self.setWindowFlags(target_locked_flags)
-                    elif not getattr(self, "_mac_win_flags_set", False):
+                    elif getattr(self, "_mac_win_flags_mode", None) != "locked":
                         self.setWindowFlags(target_locked_flags)
                         self._mac_win_flags_set = True
+                        self._mac_win_flags_mode = "locked"
                     primary = app.primaryScreen()
                     if sys.platform == "darwin":
                         # On macOS, use an AppKit Kiosk presentation borderless window spanning the full screen
@@ -3565,10 +3594,11 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                             self.setMaximumSize(16777215, 16777215)
                             self.setWindowFlags(target_unlocked_flags)
                     else:
-                        if not getattr(self, "_mac_win_flags_set", False) or self.windowFlags() != target_unlocked_flags:
-                            # Restore standard macOS window flags if first show or launched directly into locked mode
+                        if getattr(self, "_mac_win_flags_mode", None) != "unlocked" or self.windowFlags() != target_unlocked_flags:
+                            # Restore standard macOS window flags if first show or transitioning from locked mode
                             self.setWindowFlags(target_unlocked_flags)
                             self._mac_win_flags_set = True
+                            self._mac_win_flags_mode = "unlocked"
                     self.setMaximumSize(16777215, 16777215)
                     primary = app.primaryScreen()
                     if primary is not None:

@@ -345,7 +345,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
   /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension array" "$PLIST_PATH"
   /usr/libexec/PlistBuddy -c "Add :UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0 string examproctor" "$PLIST_PATH"
 
-  find "$APP_STAGE" -name "QtWebEngineProcess*" | grep -q . || {
+  [ -n "$(find "$APP_STAGE" -name "QtWebEngineProcess*" -print -quit)" ] || {
     echo "::error::QtWebEngineProcess missing inside ExamProctor.app!"
     exit 1
   }
@@ -358,7 +358,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "student" ]; then
     mkdir -p "$QT_PLUGINS_DST"
     cp -Rf "$QT_PERM_SRC/"* "$QT_PLUGINS_DST/" || true
     echo "Bundled Qt permissions plugins into $QT_PLUGINS_DST"
-  elif ! find "$APP_STAGE" -name "*permission*" | grep -q .; then
+  elif [ -z "$(find "$APP_STAGE" -name "*permission*" -print -quit)" ]; then
     echo "Notice: PySide6 Qt/plugins/permissions not bundled; using native AVFoundation TCC fallback."
   fi
 
@@ -481,7 +481,7 @@ if [ "$BUILD_TARGET" = "all" ] || [ "$BUILD_TARGET" = "faculty" ]; then
   /usr/libexec/PlistBuddy -c "Add :LSArchitecturePriority:0 string ${ARCH}" "$FPLIST"
   plist_set "$FPLIST" "NSLocalNetworkUsageDescription" string "ExamProctor Faculty connects to institutional examination servers on your LAN."
 
-  find "$FAC_APP" -name "QtWebEngineProcess*" | grep -q . || {
+  [ -n "$(find "$FAC_APP" -name "QtWebEngineProcess*" -print -quit)" ] || {
     echo "::error::QtWebEngineProcess missing inside ExamProctor Faculty.app!"
     exit 1
   }

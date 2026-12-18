@@ -393,6 +393,18 @@ class PosixRecoveryCoordinator:
         return ok
 
     def _restore_unlocked(self, ckpt: Dict[str, Any]) -> None:
+        # On macOS boot before any GUI user logs in (/dev/console owned by root/0),
+        # defer recovery without consuming retry budget so a Mac sitting at loginwindow
+        # for >5 minutes never loses its crash-recovery checkpoint.
+        if IS_MAC and not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                if os.path.exists("/dev/console") and int(os.stat("/dev/console").st_uid) == 0:
+                    _LOG.info("macOS Aqua login not ready (console uid=0); deferring restore without consuming retry budget")
+                    self._active_pid = None
+                    self._active_create_time = None
+                    return
+            except OSError:
+                pass
         restored_ok = self._run_op("restore_all", ckpt)
         self._active_pid = None
         self._active_create_time = None
@@ -439,7 +451,7 @@ def run_unix_socket_server(
     def _handle_client(conn: socket.socket) -> None:
         with conn:
             try:
-                conn.settimeout(25.0)
+                conn.settimeout(60.0)
                 ok, cpid, err = verify_posix_caller(conn, override_verifier=caller_verifier)
                 if not ok:
                     resp = json.dumps({"ok": False, "error": err}).encode("utf-8")
@@ -470,7 +482,7 @@ def run_unix_socket_server(
             pass
 
 
-def send_unix_request(req: Dict[str, Any], socket_path: str = SOCKET_PATH, timeout_sec: float = 25.0) -> Dict[str, Any]:
+def send_unix_request(req: Dict[str, Any], socket_path: str = SOCKET_PATH, timeout_sec: float = 60.0) -> Dict[str, Any]:
     """Client helper called by User-Session `app_main.py` on macOS/Linux."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
         cli.settimeout(timeout_sec)

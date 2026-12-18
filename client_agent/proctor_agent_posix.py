@@ -404,6 +404,8 @@ BLACKLIST_MAC_APPS = {
 PROTECTED = EXAM_BROWSERS | {
     "python", "python3", "pythonw", "bash", "sh", "zsh", "dash", "sudo", "su", "login", "launchd", "systemd",
     "init", "tini", "sshd", "dbus-daemon", "loginwindow", "windowserver", "dock", "systemuiserver",
+    "controlcenter", "notificationcenter", "windowmanager", "spotlight", "textinputmenuagent",
+    "cursoruiviewservice", "coreservicesuiagent", "securityagent", "usernotificationcenter",
     "xorg", "xwayland", "gnome-shell", "mutter", "kwin_x11", "kwin_wayland", "gdm", "gdm3", "sddm",
     "polkitd", "pipewire", "wireplumber",
     "terminal", "iterm2", "gnome-terminal", "gnome-terminal-server", "konsole", "xterm", "alacritty", "kitty",
@@ -1898,13 +1900,24 @@ def _mac_blacklisted_visible_window() -> Tuple[str, str]:
         _OVERLAY_OWNERS = (
             "spotlight", "raycast", "alfred", "cluely", "interviewcoder",
             "interview coder", "siri", "chatgpt", "claude", "perplexity",
-            "gemini", "copilot", "cursor", "windsurf", "antigravity",
+            "gemini", "copilot", "windsurf", "antigravity",
         )
-        _SELF_WIN_OWNERS = ("examproctor", "examproctor faculty", "python", "qtwebengineprocess")
+        _SELF_WIN_OWNERS = (
+            "examproctor", "examproctor faculty", "python", "qtwebengineprocess",
+            "cursoruiviewservice", "textinputmenuagent", "controlcenter", "notificationcenter",
+            "dock", "windowserver", "systemuiserver", "windowmanager",
+        )
+        k_layer = ctypes.c_void_p.in_dll(cg, "kCGWindowLayer")
         count = cf.CFArrayGetCount(cf_ref)
         for i in range(min(count, 2048)):
             d = cf.CFArrayGetValueAtIndex(cf_ref, i)
             if not d:
+                continue
+            lval = ctypes.c_int(0)
+            lptr = cf.CFDictionaryGetValue(d, k_layer)
+            if lptr:
+                cf.CFNumberGetValue(lptr, 3, ctypes.byref(lval))
+            if int(lval.value) < 0 or int(lval.value) > 1000:
                 continue
             aptr = cf.CFDictionaryGetValue(d, k_alpha)
             if aptr:
@@ -1913,13 +1926,18 @@ def _mac_blacklisted_visible_window() -> Tuple[str, str]:
                     continue
             owner = _cfstr(cf.CFDictionaryGetValue(d, k_owner))
             low_o = (owner or "").strip().lower()
-            if low_o in _SELF_WIN_OWNERS:
+            if low_o in _SELF_WIN_OWNERS or "cursoruiviewservice" in low_o:
                 continue
             wtitle = _cfstr(cf.CFDictionaryGetValue(d, k_name))
             if wtitle and matches_blacklisted_title(wtitle.lower()):
                 return owner, wtitle
             if low_o:
-                if any(tok in low_o for tok in _OVERLAY_OWNERS):
+                is_cursor_ide = (
+                    low_o == "cursor"
+                    or low_o.startswith("cursor ")
+                    or low_o.endswith(" cursor")
+                )
+                if is_cursor_ide or any(tok in low_o for tok in _OVERLAY_OWNERS):
                     b_ptr = cf.CFDictionaryGetValue(d, k_bounds)
                     if b_ptr:
                         rect = _CGRect()
@@ -1991,7 +2009,12 @@ def _mac_mission_control_active() -> bool:
         str_tid = cf.CFStringGetTypeID()
         buf = ctypes.create_string_buffer(256)
         count = cf.CFArrayGetCount(cf_ref)
-        exam_layer0_seen = False
+        # CGWindowListCopyWindowInfo(17, 0) returns windows in front-to-back order.
+        # Record ExamProctor across BOTH normal (0) and kiosk-elevated (999/1000) layers
+        # so Screen-Recording-denied Macs (where kCGWindowName is "") never misclassify
+        # background Dock/wallpaper windows behind ExamProctor as Mission Control.
+        first_exam_idx: Optional[int] = None
+        dock_candidates: List[Tuple[int, int]] = []
         for i in range(min(count, 2048)):
             d = cf.CFArrayGetValueAtIndex(cf_ref, i)
             if not d:
@@ -2007,8 +2030,8 @@ def _mac_mission_control_active() -> bool:
                 cf.CFNumberGetValue(lptr, 3, ctypes.byref(layer_val))
             layer = int(layer_val.value)
 
-            # Ignore macOS Sonoma/Sequoia desktop/wallpaper backdrop layers (< 0) and high system overlays
-            if layer < 0 or layer > 30:
+            # Ignore macOS Sonoma/Sequoia desktop/wallpaper backdrop layers (< 0) and high system overlays (> 1000)
+            if layer < 0 or layer > 1000:
                 continue
 
             alpha_val = ctypes.c_double(1.0)
@@ -2029,22 +2052,37 @@ def _mac_mission_control_active() -> bool:
                 continue
 
             if owner in ("ExamProctor", "Python"):
-                if layer == 0 and rect.size.width > 300 and rect.size.height > 250 and "backdrop" not in wname and "display lock" not in wname:
-                    exam_layer0_seen = True
+                if (
+                    layer in (0, 3, 24, 25, 999, 1000)
+                    and rect.size.width > 300
+                    and rect.size.height > 250
+                    and "backdrop" not in wname
+                    and "display lock" not in wname
+                ):
+                    if first_exam_idx is None:
+                        first_exam_idx = i
                 continue
 
-            if owner != "Dock":
+            if owner != "Dock" or layer > 30:
                 continue
 
-            # Ignore Dock bar strip, Desktop Picture / Wallpaper windows, and layer-0 Dock elements behind ExamProctor
+            # Ignore Dock bar strip, Desktop Picture / Wallpaper windows
             if wname in ("dock", "desktop picture", "wallpaper", "wallpaper backdrop", "backdrop", "menubar"):
-                continue
-            if layer == 0 and exam_layer0_seen:
                 continue
             if layer not in (0, 18, 19, 20, 21, 25):
                 continue
             if rect.size.width >= 480 and rect.size.height >= 320:
-                return True
+                dock_candidates.append((i, layer))
+
+        for d_idx, d_layer in dock_candidates:
+            if first_exam_idx is not None:
+                # Strictly ignore any Dock window sitting behind ExamProctor in front-to-back order
+                if d_idx < first_exam_idx:
+                    return True
+            else:
+                # Without a visible ExamProctor anchor, ignore layer-0 anonymous Dock surfaces
+                if d_layer in (18, 19, 20, 21, 25):
+                    return True
     except Exception:
         pass
     finally:
@@ -2069,6 +2107,11 @@ _MAC_ALLOWED_REGULAR_BUNDLES = frozenset(
         "com.apple.localauthentication.uiagent",
         "com.apple.coreauthenticationui",
         "com.apple.security.authorizationhost",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.windowmanager",
+        "com.apple.spotlight",
+        "com.apple.textinputmenuagent",
         "in.universalai.examproctor",
         "in.universalai.examproctor.faculty",
     }
@@ -2107,6 +2150,10 @@ def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
         cf.CFBooleanGetTypeID.argtypes = []
         cf.CFBooleanGetValue.restype = ctypes.c_bool
         cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        cf.CFNumberGetTypeID.restype = ctypes.c_ulong
+        cf.CFNumberGetTypeID.argtypes = []
+        cf.CFNumberGetValue.restype = ctypes.c_bool
+        cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
         cf.CFRelease.argtypes = [ctypes.c_void_p]
         cf.CFRelease.restype = None
 
@@ -2117,6 +2164,7 @@ def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
         k_ui = cf.CFStringCreateWithCString(None, b"LSUIElement", 0x08000100)
         str_tid = cf.CFStringGetTypeID()
         bool_tid = cf.CFBooleanGetTypeID()
+        num_tid = cf.CFNumberGetTypeID()
         buf = ctypes.create_string_buffer(256)
 
         def _get_str(d_ptr: ctypes.c_void_p, k_ptr: ctypes.c_void_p) -> str:
@@ -2132,8 +2180,17 @@ def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
             if not k_ptr:
                 return False
             v = cf.CFDictionaryGetValue(d_ptr, k_ptr)
-            if v and cf.CFGetTypeID(v) == bool_tid:
+            if not v:
+                return False
+            tid = cf.CFGetTypeID(v)
+            if tid == bool_tid:
                 return bool(cf.CFBooleanGetValue(v))
+            if tid == num_tid:
+                ival = ctypes.c_int(0)
+                if cf.CFNumberGetValue(v, 3, ctypes.byref(ival)):
+                    return ival.value != 0
+            if tid == str_tid and cf.CFStringGetCString(v, buf, 256, 0x08000100):
+                return buf.value.decode("utf-8", "ignore").strip().lower() in ("1", "true", "yes")
             return False
 
         try:
@@ -2448,7 +2505,7 @@ def _mac_ax_cleanup_chrome_windows(kiosk_pid: Optional[int], server_host: str = 
                                 sub = _ax_str(wref, k_sub, buf)
                                 if role and role != "AXWindow":
                                     continue
-                                if sub and sub not in ("AXStandardWindow", "AXDialog"):
+                                if sub and sub != "AXStandardWindow":
                                     continue
                                 t_str = _ax_str(wref, k_title, buf)
                                 low_tstr = t_str.lower()
@@ -2685,9 +2742,11 @@ def mac_top_bar_pointer_action(
     dx = x - disp_x
     dy = y - disp_y
     if etype in (1, 3):  # kCGEventLeftMouseDown / kCGEventRightMouseDown
-        # Block clicks on the menu-bar/notch trigger strip and top-left/app menu-bar control zone
-        if dy < (trigger_h + 2.0) or (dy < (trigger_h + 36.0) and 0.0 <= dx < 260.0):
-            return ("block_click", x, disp_y + max(clamp_y + 20.0, trigger_h + 40.0))
+        # Block clicks on the menu-bar/notch trigger strip (and 24pt Apple/app menu zone on non-notched Macs)
+        # without eating top clicks inside the exam webview below a notched display's safe area.
+        left_menu_h = max(trigger_h, 24.0)
+        if dy < trigger_h or (dy < left_menu_h and 0.0 <= dx < 260.0):
+            return ("block_click", x, disp_y + max(clamp_y + 12.0, left_menu_h + 4.0))
     elif etype in (5, 6, 7):  # kCGEventMouseMoved / LeftMouseDragged / RightMouseDragged
         # Keep pointer below the screen-top hover zone that slides down macOS menu bar & window controls
         if dy < trigger_h:
@@ -2777,6 +2836,10 @@ def update_mac_notch_cache(insets: Optional[Dict[int, float]] = None) -> Dict[in
             _MAC_NOTCH_INSETS_CACHE.update(fresh)
     with _MAC_NOTCH_LOCK:
         return dict(_MAC_NOTCH_INSETS_CACHE)
+
+
+_PINNED_MEDIA_BLOCKS_LOCK = threading.Lock()
+_PINNED_MEDIA_BLOCKS: Dict[object, Any] = {}
 
 
 class MacEventTap:
@@ -3025,10 +3088,13 @@ class MacEventTap:
 
             done_ev = threading.Event()
             cb_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool)
+            pin_key = object()
 
             @cb_type
             def _on_done(_block: Any, _granted: bool) -> None:
                 done_ev.set()
+                with _PINNED_MEDIA_BLOCKS_LOCK:
+                    _PINNED_MEDIA_BLOCKS.pop(pin_key, None)
 
             global_isa = ctypes.c_void_p.in_dll(ctypes.CDLL("/usr/lib/libSystem.B.dylib"), "_NSConcreteGlobalBlock")
             desc = _BlockDesc(0, ctypes.sizeof(_BlockLit))
@@ -3039,6 +3105,9 @@ class MacEventTap:
                 ctypes.cast(_on_done, ctypes.c_void_p).value,
                 ctypes.pointer(desc),
             )
+            # Pin callback & block until AVFoundation invokes _on_done so slow >8s TCC responses never UAF/EXC_BAD_ACCESS
+            with _PINNED_MEDIA_BLOCKS_LOCK:
+                _PINNED_MEDIA_BLOCKS[pin_key] = (block, desc, _on_done, done_ev, cb_type)
             sel_req = objc.sel_registerName(b"requestAccessForMediaType:completionHandler:")
             send_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_addr)
             send_void(cls_av, sel_req, media_ptr, ctypes.byref(block))
@@ -4455,6 +4524,8 @@ def _make_watchdog_class():
             for pid, ppid, name, path in procs:
                 low_name = name.lower()
                 base_path = os.path.basename(path).lower() if path else low_name
+                if base_path == "examproctor-daemon":
+                    continue
                 bundle = app_bundle_name(path)
                 if any(cand in ("examproctor", "examproctor.app") for cand in (low_name, base_path, bundle)):
                     cmd = get_process_cmdline(pid).lower()
@@ -4533,25 +4604,24 @@ def _make_watchdog_class():
                 elif (time.monotonic() - getattr(self, "_last_focus_warn_ts", 0.0)) >= 7.0:
                     self._cancel_speech("focus")
                 return
-            if name in FOREGROUND_OK and (
-                not IS_MAC
-                or name
-                in (
-                    "loginwindow",
-                    "securityagent",
-                    "usernotificationcenter",
-                    "coreservicesuiagent",
-                    "localauthentication.uiagent",
-                    "coreauthenticationui",
-                    "authorizationhost",
-                    "notificationcenter",
-                    "controlcenter",
-                    "dock",
-                    "windowmanager",
-                    "systemuiserver",
-                    "",
-                )
-            ):
+            _mac_ok_fg = (
+                "loginwindow",
+                "securityagent",
+                "usernotificationcenter",
+                "coreservicesuiagent",
+                "localauthentication.uiagent",
+                "coreauthenticationui",
+                "authorizationhost",
+                "notificationcenter",
+                "controlcenter",
+                "dock",
+                "windowmanager",
+                "systemuiserver",
+                "cursoruiviewservice",
+                "textinputmenuagent",
+                "",
+            )
+            if (not IS_MAC and name in FOREGROUND_OK) or (IS_MAC and (name in _mac_ok_fg or name in EXAM_BROWSERS)):
                 if (time.monotonic() - getattr(self, "_last_focus_warn_ts", 0.0)) >= 7.0:
                     self._cancel_speech("focus")
                 return
@@ -4598,8 +4668,9 @@ def _make_watchdog_class():
             threading.Thread(target=_do_act, daemon=True, name="mac-force-activate").start()
 
         def _fast_foreground_loop(self) -> None:
-            """High-frequency thread (2ms on macOS) for immediate snapback and 3-warning switch escalation."""
+            """High-frequency thread (~25ms on macOS) for immediate snapback and 3-warning switch escalation."""
             mc_tick = 0
+            min_streak = 0
             _MAC_SAFE_OVERLAY_BUNDLES = (
                 "com.apple.loginwindow",
                 "com.apple.securityagent",
@@ -4614,6 +4685,8 @@ def _make_watchdog_class():
                 "com.apple.controlcenter",
                 "com.apple.windowmanager",
                 "com.apple.systemuiserver",
+                "com.apple.dock",
+                "com.apple.textinputmenuagent",
             )
             while self.running:
                 try:
@@ -4631,8 +4704,9 @@ def _make_watchdog_class():
                             if mc_tick >= 10:
                                 mc_tick = 0
                                 if not self._mac_fg_armed():
-                                    pass
+                                    min_streak = 0
                                 elif _mac_mission_control_active():
+                                    min_streak = 0
                                     _call_mac_instant_activate(self._kiosk_chrome_pid)
                                     self._mac_force_activate_async()
                                     self.clear_clipboard_async()
@@ -4643,42 +4717,47 @@ def _make_watchdog_class():
                                         event_type="FOREGROUND_APP_CHANGED",
                                     )
                                 elif _mac_chrome_window_visible() is False:
-                                    _mac_unminimize_chrome(self._kiosk_chrome_pid, self._server_host)
-                                    self._mac_force_activate_async()
-                                    self.clear_clipboard_async()
-                                    self._record_mac_switch_strike(
-                                        "minimized",
-                                        "Exam window was minimized or hidden on macOS; restored automatically",
-                                        process="in.universalai.examproctor",
-                                        event_type="WINDOW_MINIMIZED",
-                                    )
-                                elif _mac_chrome_window_count() > 1:
-                                    _mac_ax_cleanup_chrome_windows(self._kiosk_chrome_pid, self._server_host)
-                                    _call_mac_instant_activate(self._kiosk_chrome_pid)
-                                    self.clear_clipboard_async()
-                                    now_mw = time.monotonic()
-                                    if now_mw - getattr(self, "_last_multi_win_block_ts", 0.0) >= 1.2:
-                                        self._last_multi_win_block_ts = now_mw
-                                        self.record_blocked_key(
-                                            "TAB_SWITCH_ATTEMPT",
-                                            "Secondary Chrome window blocked; snapped back to exam window",
-                                            "Multiple browser windows are disabled during the exam.",
-                                        )
-                                else:
-                                    cg_owner, cg_title = _mac_blacklisted_visible_window()
-                                    if cg_owner or cg_title:
-                                        _call_mac_instant_activate(self._kiosk_chrome_pid)
+                                    min_streak += 1
+                                    if min_streak >= 3:
+                                        min_streak = 0
+                                        _mac_unminimize_chrome(self._kiosk_chrome_pid, self._server_host)
                                         self._mac_force_activate_async()
                                         self.clear_clipboard_async()
                                         self._record_mac_switch_strike(
-                                            "overlay",
-                                            f"Floating overlay '{cg_owner or 'Overlay'}' blocked ({cg_title[:60]}); snapped back to ExamProctor",
-                                            process=(cg_owner or "overlay").lower(),
-                                            app_name=cg_owner or "Overlay",
-                                            window_title=cg_title[:180],
+                                            "minimized",
+                                            "Exam window was minimized or hidden on macOS; restored automatically",
+                                            process="in.universalai.examproctor",
+                                            event_type="WINDOW_MINIMIZED",
                                         )
-                                    elif (time.monotonic() - getattr(self, "_last_focus_warn_ts", 0.0)) >= 7.0:
-                                        self._cancel_speech("focus")
+                                else:
+                                    min_streak = 0
+                                    if _mac_chrome_window_count() > 1:
+                                        _mac_ax_cleanup_chrome_windows(self._kiosk_chrome_pid, self._server_host)
+                                        _call_mac_instant_activate(self._kiosk_chrome_pid)
+                                        self.clear_clipboard_async()
+                                        now_mw = time.monotonic()
+                                        if now_mw - getattr(self, "_last_multi_win_block_ts", 0.0) >= 1.2:
+                                            self._last_multi_win_block_ts = now_mw
+                                            self.record_blocked_key(
+                                                "TAB_SWITCH_ATTEMPT",
+                                                "Secondary Chrome window blocked; snapped back to exam window",
+                                                "Multiple browser windows are disabled during the exam.",
+                                            )
+                                    else:
+                                        cg_owner, cg_title = _mac_blacklisted_visible_window()
+                                        if cg_owner or cg_title:
+                                            _call_mac_instant_activate(self._kiosk_chrome_pid)
+                                            self._mac_force_activate_async()
+                                            self.clear_clipboard_async()
+                                            self._record_mac_switch_strike(
+                                                "overlay",
+                                                f"Floating overlay '{cg_owner or 'Overlay'}' blocked ({cg_title[:60]}); snapped back to ExamProctor",
+                                                process=(cg_owner or "overlay").lower(),
+                                                app_name=cg_owner or "Overlay",
+                                                window_title=cg_title[:180],
+                                            )
+                                        elif (time.monotonic() - getattr(self, "_last_focus_warn_ts", 0.0)) >= 7.0:
+                                            self._cancel_speech("focus")
                         elif bid_low not in _MAC_SAFE_OVERLAY_BUNDLES:
                             if bid and self._mac_browser_seen:
                                 self._fg_name = bid_low
@@ -5163,15 +5242,19 @@ def _make_watchdog_class():
                         self._dock_saved["symhotkeys:xml"] = xml_out
                         sym_plist_obj = plistlib.loads(xml_out.encode("utf-8"))
                     else:
-                        self._dock_saved["symhotkeys:xml"] = None
-                        sym_plist_obj = {"AppleSymbolicHotKeys": {}}
+                        # Never overwrite/delete existing user symbolic hotkeys on transient export failure
+                        sym_plist_obj = None
                 except Exception:
                     sym_plist_obj = None
 
                 # Step 2: Write dock_state.json / volume_state.json / bt_state.json BEFORE mutating prefs!
                 self._persist_lock_backups()
                 if not getattr(self, "running", True) or getattr(self, "_posix_stopped", False):
-                    _apply_posix_dock_restore(self._dock_saved)
+                    if _apply_posix_dock_restore(self._dock_saved):
+                        try:
+                            os.unlink(os.path.join(self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam"), "dock_state.json"))
+                        except OSError:
+                            pass
                     self._dock_saved = {}
                     return
 
@@ -5377,7 +5460,11 @@ def _make_watchdog_class():
                 return
 
             if not getattr(self, "running", True) or getattr(self, "_posix_stopped", False):
-                _apply_posix_dock_restore(self._dock_saved)
+                if _apply_posix_dock_restore(self._dock_saved):
+                    try:
+                        os.unlink(os.path.join(self.state_dir or os.path.join(os.path.expanduser("~"), ".uai_exam"), "dock_state.json"))
+                    except OSError:
+                        pass
                 self._dock_saved = {}
                 return
 
@@ -5495,9 +5582,11 @@ def _make_watchdog_class():
                         if os.path.isfile(bt_file):
                             with open(bt_file, encoding="utf-8") as bfh:
                                 orig_bt = json.load(bfh).get("controller_power", orig_bt)
-                            os.unlink(bt_file)
+                        bt_ok = True
                         if orig_bt == 1 and not self._mac_bt_had_hid:
-                            _mac_bluetooth_power_set(1)
+                            bt_ok = bool(_mac_bluetooth_power_set(1))
+                        if bt_ok and os.path.isfile(bt_file):
+                            os.unlink(bt_file)
                     except Exception:
                         pass
 
@@ -5868,6 +5957,8 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                         if _have("blueutil"):
                             rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
                         # Root LaunchDaemon runs outside console user's IOBluetooth session; never fail-loop on _mac_bluetooth_power_get()
+                        if rc_bt != 0 and rc_bu != 0:
+                            _PX_LOG.warning("macOS Bluetooth restore fallback used (rc_bt=%s, rc_bu=%s, rc_p=%s)", rc_bt, rc_bu, rc_p)
                         bt_restored = (rc_bt == 0 or rc_bu == 0 or rc_p == 0)
                     else:
                         bt_restored = bool(_mac_bluetooth_power_set(1))
