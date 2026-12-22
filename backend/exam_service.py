@@ -3970,6 +3970,90 @@ class ExamService:
         deadline = parse_ts(t["deadline"])
         return deadline is not None and (_now() - deadline).total_seconds() > grace
 
+    def record_server_alive(self) -> None:
+        """Persist a lightweight server liveness timestamp so restart downtime can be detected."""
+        repo.upsert(
+            "system_settings",
+            {"key": "server_last_alive_at", "value": utcnow(), "updated_at": utcnow()},
+            "key",
+        )
+
+    def compensate_server_downtime(
+        self, min_gap_secs: int = 30, max_gap_secs: int = 7200
+    ) -> Dict[str, Any]:
+        """Credit server-side outage duration to ACTIVE non-paused candidates across LAUNCHED slots."""
+        enabled = str(os.environ.get("AUTO_PAUSE_SERVER_DOWNTIME", "true")).strip().lower() not in (
+            "0",
+            "false",
+            "no",
+            "off",
+        )
+        now_dt = _now()
+        if not enabled:
+            self.record_server_alive()
+            return {"compensated": False, "reason": "disabled", "downtime_secs": 0, "affected": 0}
+        try:
+            rows = repo.select("system_settings", {"key": "server_last_alive_at"}, limit=1)
+        except Exception:
+            rows = []
+        if not rows or not rows[0].get("value"):
+            self.record_server_alive()
+            return {"compensated": False, "reason": "initial_boot", "downtime_secs": 0, "affected": 0}
+        prev_dt = parse_ts(str(rows[0]["value"]))
+        if not prev_dt:
+            self.record_server_alive()
+            return {"compensated": False, "reason": "invalid_timestamp", "downtime_secs": 0, "affected": 0}
+        gap_secs = int((now_dt - prev_dt).total_seconds())
+        if gap_secs < min_gap_secs or gap_secs > max_gap_secs:
+            self.record_server_alive()
+            return {
+                "compensated": False,
+                "reason": "out_of_bounds",
+                "downtime_secs": gap_secs,
+                "affected": 0,
+            }
+        total_affected = 0
+        slots_affected = 0
+        for slot in repo.select("exam_slots", {"status": "LAUNCHED"}):
+            sid = slot["id"]
+            active_cands = repo.select("candidates", {"slot_id": sid, "status": "ACTIVE"}, limit=5000)
+            slot_count = 0
+            for c in active_cands:
+                if c.get("is_paused"):
+                    continue
+                st_dt = parse_ts(c.get("start_time"))
+                if not st_dt or st_dt > prev_dt:
+                    continue
+                new_paused = int(c.get("paused_total_secs") or 0) + gap_secs
+                self._update_candidate(sid, c["roll_number"], {"paused_total_secs": new_paused})
+                slot_count += 1
+                total_affected += 1
+            if slot_count:
+                slots_affected += 1
+                self.audit(
+                    "system-recovery",
+                    "SERVER",
+                    "SERVER_DOWNTIME_COMPENSATED",
+                    sid,
+                    slot.get("exam_lab_id", ""),
+                    details={
+                        "downtime_secs": gap_secs,
+                        "last_alive_at": prev_dt.isoformat(),
+                        "restored_at": now_dt.isoformat(),
+                        "affected_candidates": slot_count,
+                    },
+                )
+                with self._cache_lock:
+                    self._summary_cache.pop(str(sid).strip(), None)
+                hub.publish_faculty("candidate_changed", sid)
+        self.record_server_alive()
+        return {
+            "compensated": total_affected > 0,
+            "downtime_secs": gap_secs,
+            "slots_affected": slots_affected,
+            "affected": total_affected,
+        }
+
     # ------------------------------------------------------------------ student auth
     def student_login(
         self,

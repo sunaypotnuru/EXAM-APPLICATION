@@ -507,3 +507,75 @@ def test_restore_scripts_and_session0_notification_state(tmp_path):
     with mock.patch.object(pa, "_is_system_service_session", return_value=True):
         pa._restore_windows_notifications_and_focus(str(tmp_path))
     assert notif_file.is_file()
+
+
+def test_server_downtime_auto_pause_compensation_and_updater_plist(client, fac):
+    from datetime import datetime, timedelta, timezone
+    import main
+
+    plist_text = (ROOT / "installer" / "macos" / "com.examproctor.daemon.plist").read_text(encoding="utf-8")
+    assert "<key>AbandonProcessGroup</key>" in plist_text
+
+    cr = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "DOWNTIME-TEST-01",
+            "exam_title": "Server Downtime Timer Pause Test",
+            "faculty_in_charge": "Admin",
+            "target_year": "2nd Year",
+            "duration_mins": 30,
+            "num_sets": 1,
+            "entry_password": "e-dt1",
+            "viva_password": "v-dt1",
+            "finish_password": "f-dt1",
+            "require_agent": False,
+        },
+    )
+    assert cr.status_code == 200
+    sid = cr.json()["slot"]["id"]
+    for rno, nm in (("DT_ACTIVE", "Active"), ("DT_PAUSED", "Paused"), ("DT_REG", "Registered")):
+        assert client.post(
+            f"/api/faculty/slots/{sid}/candidates",
+            headers=fac,
+            json={"roll_number": rno, "full_name": nm, "password": "pw1", "assigned_set": "SET_A"},
+        ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{sid}/launch", headers=fac).status_code == 200
+    pws = client.post(f"/api/faculty/slots/{sid}/passwords/reveal", headers=fac).json()
+
+    for rno in ("DT_ACTIVE", "DT_PAUSED"):
+        t = client.post(
+            "/api/student/login",
+            headers={"User-Agent": EXAMPROCTOR_UA},
+            json={"exam_lab_id": "DOWNTIME-TEST-01", "entry_password": pws["entry_password"], "roll_number": rno, "password": "pw1"},
+        ).json()["token"]
+        assert client.post("/api/student/start", headers=_stu_headers(t)).status_code == 200
+
+    # Backdate start_time to 10 min ago and server_last_alive_at to 3 min ago (180s outage)
+    ten_min_ago = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    three_min_ago = (datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat()
+    main.repo.update("candidates", {"start_time": ten_min_ago, "paused_total_secs": 0, "is_paused": False}, {"slot_id": sid, "roll_number": "DT_ACTIVE"})
+    main.repo.update("candidates", {"start_time": ten_min_ago, "paused_total_secs": 0, "is_paused": True, "pause_started_at": three_min_ago}, {"slot_id": sid, "roll_number": "DT_PAUSED"})
+    main.repo.upsert("system_settings", {"key": "server_last_alive_at", "value": three_min_ago, "updated_at": three_min_ago}, "key")
+
+    res = main.service.compensate_server_downtime()
+    assert res["compensated"] is True
+    assert 175 <= res["downtime_secs"] <= 190
+    assert res["affected"] == 1
+
+    c_act = main.service.get_candidate(sid, "DT_ACTIVE", fresh=True)
+    c_pau = main.service.get_candidate(sid, "DT_PAUSED", fresh=True)
+    c_reg = main.service.get_candidate(sid, "DT_REG", fresh=True)
+    assert 175 <= int(c_act.get("paused_total_secs") or 0) <= 190
+    assert int(c_pau.get("paused_total_secs") or 0) == 0  # not double-counted
+    assert int(c_reg.get("paused_total_secs") or 0) == 0  # not started yet
+
+    # Short restart (<30s) or huge overnight gap (>2h) must NOT compensate
+    short_ts = (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat()
+    main.repo.upsert("system_settings", {"key": "server_last_alive_at", "value": short_ts, "updated_at": short_ts}, "key")
+    assert main.service.compensate_server_downtime()["compensated"] is False
+
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    main.repo.upsert("system_settings", {"key": "server_last_alive_at", "value": old_ts, "updated_at": old_ts}, "key")
+    assert main.service.compensate_server_downtime()["compensated"] is False
+

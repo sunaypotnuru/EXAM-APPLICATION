@@ -8215,6 +8215,10 @@ def _monitor_tick(scan_deadlines: bool) -> None:
             service.process_scheduled_auto_launches()
         except Exception as exc:
             logger.warning(f"Auto-launch scheduler warning: {_sanitize_log_message(exc)}")
+        try:
+            service.record_server_alive()
+        except Exception as exc:
+            logger.warning(f"Server liveness heartbeat warning: {_sanitize_log_message(exc)}")
     boot_grace = (
         time.time() - BOOT_TIME
         < max(HEARTBEAT_TIMEOUT_SECONDS, AGENT_TIMEOUT_SECONDS) + 10
@@ -8504,6 +8508,15 @@ async def _startup():
                 pass
     await run_in_threadpool(repo.ping)
     await run_in_threadpool(service.seed)
+    try:
+        dt_res = await run_in_threadpool(service.compensate_server_downtime)
+        if dt_res.get("compensated"):
+            logger.warning(
+                f"Auto-compensated server downtime of {dt_res.get('downtime_secs')}s "
+                f"across {dt_res.get('affected')} active candidate(s) in {dt_res.get('slots_affected')} slot(s)."
+            )
+    except Exception as exc:
+        logger.warning(f"Server downtime compensation warning: {_sanitize_log_message(exc)}")
     _background_tasks.append(asyncio.create_task(_monitor_loop()))
 
     # Log GPU availability

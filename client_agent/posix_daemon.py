@@ -386,13 +386,30 @@ class PosixRecoveryCoordinator:
                         '/usr/sbin/installer -pkg "$pkg" -target / >/Library/Logs/ExamProctor/updater.log 2>&1; '
                         'rm -f "$pkg" 2>/dev/null || true'
                     )
-                    subprocess.Popen(
-                        ["/bin/sh", "-c", cmd_script, "examproctor-updater", str(wait_pid), str(pkg_path.resolve())],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                        close_fds=True,
-                    )
+                    argv = ["/bin/sh", "-c", cmd_script, "examproctor-updater", str(wait_pid), str(pkg_path.resolve())]
+                    launched = False
+                    if IS_MAC:
+                        label = f"com.examproctor.updater.{os.getpid()}.{int(time.time())}"
+                        try:
+                            # Run outside com.examproctor.daemon's launchd job so postinstall bootout never kills installer mid-upgrade
+                            res = subprocess.run(
+                                ["launchctl", "submit", "-l", label, "--", *argv],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=5,
+                                check=False,
+                            )
+                            launched = res.returncode == 0
+                        except Exception:
+                            launched = False
+                    if not launched:
+                        subprocess.Popen(
+                            argv,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=True,
+                            close_fds=True,
+                        )
                 return {"ok": True, "verb": verb, "scheduled": True}
 
         return {"ok": False, "error": "Unhandled state"}

@@ -623,11 +623,19 @@ def download_and_apply_update(
                         "Remove-Item -LiteralPath $m -Force -ErrorAction SilentlyContinue; "
                         "if (Test-Path -LiteralPath $e) { Start-Process -FilePath $e }"
                     )
-                    subprocess.Popen(
-                        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", relaunch_ps],
-                        creationflags=0x01000000 | 0x00000200 | 0x00000008,
-                        close_fds=True,
-                    )
+                    relaunch_argv = ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", relaunch_ps]
+                    try:
+                        subprocess.Popen(
+                            relaunch_argv,
+                            creationflags=0x01000000 | 0x00000200 | 0x00000008,
+                            close_fds=True,
+                        )
+                    except OSError:
+                        subprocess.Popen(
+                            relaunch_argv,
+                            creationflags=0x00000200 | 0x00000008,
+                            close_fds=True,
+                        )
                     return {"ok": True, "mode": "service", "relaunching": True}
             except Exception as svc_exc:
                 _LOG.info("Service auto-update unavailable (%s); falling back to elevated UAC installer", svc_exc)

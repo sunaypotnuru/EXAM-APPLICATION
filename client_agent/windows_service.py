@@ -542,21 +542,31 @@ Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
                         encoding="utf-8",
                     )
                     # Run outside the service Job Object / process tree so MSI stopping ExamProctorService never kills msiexec mid-upgrade
-                    subprocess.Popen(
-                        [
-                            "powershell.exe",
-                            "-NoProfile",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-WindowStyle",
-                            "Hidden",
-                            "-File",
-                            str(ps_runner),
-                        ],
-                        cwd=str(marker_dir),
-                        creationflags=0x01000000 | 0x00000200 | 0x00000008,
-                        close_fds=True,
-                    )
+                    ps_argv = [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-File",
+                        str(ps_runner),
+                    ]
+                    try:
+                        subprocess.Popen(
+                            ps_argv,
+                            cwd=str(marker_dir),
+                            creationflags=0x01000000 | 0x00000200 | 0x00000008,
+                            close_fds=True,
+                        )
+                    except OSError:
+                        # Fallback if the hosting Job Object forbids CREATE_BREAKAWAY_FROM_JOB
+                        subprocess.Popen(
+                            ps_argv,
+                            cwd=str(marker_dir),
+                            creationflags=0x00000200 | 0x00000008,
+                            close_fds=True,
+                        )
                 return {"ok": True, "verb": verb, "scheduled": True}
 
         return {"ok": False, "error": "Unhandled state"}
