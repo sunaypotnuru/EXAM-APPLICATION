@@ -110,10 +110,15 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
       }
 
       if (isEvaluated) {
+        const hasKey = (Array.isArray(q.correct_options) && q.correct_options.length > 0) || Boolean(q.correct_option);
+        if (!hasKey) {
+          if (filterStatus === 'CORRECT' || filterStatus === 'INCORRECT') return false;
+          return true;
+        }
         const correctSet = new Set(
           Array.isArray(q.correct_options) && q.correct_options.length
             ? q.correct_options.map((x) => String(x).trim().toUpperCase())
-            : (q.correct_option ? String(q.correct_option).split(',').map((x) => x.trim().toUpperCase()) : ['A'])
+            : String(q.correct_option).split(',').map((x) => x.trim().toUpperCase())
         );
 
         const candSet = new Set(candList);
@@ -332,11 +337,13 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
               let textCol = '#475569';
               let border = '#cbd5e1';
 
-              if (isEvaluated) {
+              const hasKey = (Array.isArray(q.correct_options) && q.correct_options.length > 0) || Boolean(q.correct_option);
+
+              if (isEvaluated && hasKey) {
                 const correctSet = new Set(
                   Array.isArray(q.correct_options) && q.correct_options.length
                     ? q.correct_options.map((x) => String(x).trim().toUpperCase())
-                    : (q.correct_option ? String(q.correct_option).split(',').map((x) => x.trim().toUpperCase()) : ['A'])
+                    : String(q.correct_option).split(',').map((x) => x.trim().toUpperCase())
                 );
 
                 const candSet = new Set(candList);
@@ -420,9 +427,12 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
               const candSelected = parseSelectedList(resp);
 
               // Parse correct keys
-              const correctList = Array.isArray(q.correct_options) && q.correct_options.length
-                ? q.correct_options.map((x) => String(x).trim().toUpperCase())
-                : (q.correct_option ? String(q.correct_option).split(',').map((x) => x.trim().toUpperCase()) : ['A']);
+              const hasKey = (Array.isArray(q.correct_options) && q.correct_options.length > 0) || Boolean(q.correct_option);
+              const correctList = hasKey
+                ? (Array.isArray(q.correct_options) && q.correct_options.length
+                    ? q.correct_options.map((x) => String(x).trim().toUpperCase())
+                    : String(q.correct_option).split(',').map((x) => x.trim().toUpperCase()))
+                : [];
 
               const isMulti = Boolean(q.multiple_choice) || correctList.length > 1;
               const evalItem = evalItemMap[q.id];
@@ -431,10 +441,10 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
               const candSet = new Set(candSelected);
               const corrSet = new Set(correctList);
               const hasSelection = candSelected.length > 0;
-              const hasWrong = candSelected.some((x) => !corrSet.has(x));
-              const matchedCount = candSelected.filter((x) => corrSet.has(x)).length;
-              const isCorrect = isEvaluated && hasSelection && candSet.size === corrSet.size && !hasWrong;
-              const isPartial = isEvaluated && hasSelection && isMulti && !isCorrect && !hasWrong && matchedCount > 0;
+              const hasWrong = hasKey && candSelected.some((x) => !corrSet.has(x));
+              const matchedCount = hasKey ? candSelected.filter((x) => corrSet.has(x)).length : 0;
+              const isCorrect = isEvaluated && hasKey && hasSelection && candSet.size === corrSet.size && !hasWrong;
+              const isPartial = isEvaluated && hasKey && hasSelection && isMulti && !isCorrect && !hasWrong && matchedCount > 0;
               const qPoints = Number(q.points ?? q.marks ?? 1);
               const effNeg = Number(q.negative_points || 0) > 0
                 ? Number(q.negative_points)
@@ -492,7 +502,11 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
                         </span>
                       )}
                       {isEvaluated && (
-                        hasSelection ? (
+                        !hasKey ? (
+                          <span style={{ fontSize: '.72rem', background: '#eff6ff', color: '#1d4ed8', padding: '2px 8px', borderRadius: 4, fontWeight: 600 }}>
+                            {hasSelection ? 'Answered (Key Hidden)' : 'Unanswered'}
+                          </span>
+                        ) : hasSelection ? (
                           isCorrect ? (
                             <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '.72rem', background: '#dcfce7', color: '#15803d', padding: '2px 8px', borderRadius: 4, fontWeight: 700 }}>
                               <CheckCircle2 size={13} /> Correct (+{evalItem?.earned ?? qPoints})
@@ -556,13 +570,17 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
                     {(q.options || []).map((opt) => {
                       const optLetter = String(opt.id || 'A').toUpperCase();
                       const isCandidateChoice = candSelected.includes(optLetter);
-                      const isOfficialCorrect = correctList.includes(optLetter);
+                      const isOfficialCorrect = hasKey && correctList.includes(optLetter);
 
                       let optBg = '#ffffff';
                       let optBorder = '#e2e8f0';
                       let optText = '#334155';
 
-                      if (isCandidateChoice && isOfficialCorrect) {
+                      if (!hasKey && isCandidateChoice) {
+                        optBg = '#eff6ff';
+                        optBorder = '#93c5fd';
+                        optText = '#1e3a8a';
+                      } else if (isCandidateChoice && isOfficialCorrect) {
                         optBg = '#f0fdf4';
                         optBorder = '#86efac';
                         optText = '#166534';
@@ -595,7 +613,7 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
                               width: 24,
                               height: 24,
                               borderRadius: 4,
-                              background: isCandidateChoice ? (isOfficialCorrect ? '#16a34a' : '#dc2626') : (isOfficialCorrect ? '#bbf7d0' : '#f1f5f9'),
+                              background: isCandidateChoice ? (!hasKey ? '#2563eb' : (isOfficialCorrect ? '#16a34a' : '#dc2626')) : (isOfficialCorrect ? '#bbf7d0' : '#f1f5f9'),
                               color: isCandidateChoice ? '#ffffff' : (isOfficialCorrect ? '#166534' : '#475569'),
                               display: 'flex',
                               alignItems: 'center',
@@ -618,8 +636,8 @@ export default function CandidateMCQReview({ candidate, mcqPaper, submission, ev
                                 fontWeight: 700,
                                 padding: '2px 8px',
                                 borderRadius: 4,
-                                background: isOfficialCorrect ? '#dcfce7' : '#fee2e2',
-                                color: isOfficialCorrect ? '#15803d' : '#b91c1c'
+                                background: !hasKey ? '#dbeafe' : (isOfficialCorrect ? '#dcfce7' : '#fee2e2'),
+                                color: !hasKey ? '#1d4ed8' : (isOfficialCorrect ? '#15803d' : '#b91c1c')
                               }}>
                                 Candidate's Answer
                               </span>

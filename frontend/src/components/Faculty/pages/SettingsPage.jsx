@@ -182,9 +182,16 @@ function Profile({ user, setUser, onLogout }) {
 
   const handleUpdate = async (e) => {
     e.preventDefault();
-    setBusy(true);
     const trimmed = form.full_name.trim();
-    const combinedName = prefix ? (trimmed.toLowerCase().startsWith(prefix.toLowerCase() + ' ') ? trimmed : `${prefix} ${trimmed}`) : trimmed;
+    const bodyWithoutPrefix = prefix && trimmed.toLowerCase().startsWith(prefix.toLowerCase())
+      ? trimmed.slice(prefix.length).trim()
+      : trimmed;
+    if (!bodyWithoutPrefix) {
+      toast('Please enter your full name.', 'error');
+      return;
+    }
+    setBusy(true);
+    const combinedName = prefix ? `${prefix} ${bodyWithoutPrefix}` : trimmed;
     const payload = { full_name: combinedName };
     if (isSuperAdmin) {
       payload.designation = form.designation;
@@ -829,7 +836,7 @@ function EditFacultyModal({ targetUser, currentUser, designations, departments, 
 
 function ResetPasswordModal({ targetUser, onClose, onSaved }) {
   const toast = useToast();
-  const [newPassword, setNewPassword] = useState('Faculty2026!');
+  const [newPassword, setNewPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -2046,9 +2053,10 @@ export default function SettingsPage({ section, go, user, setUser, onLogout }) {
   if (isSuperAdmin && validKeys.has('academic_structure')) {
     validKeys.add('subjects');
     validKeys.add('academic_years');
+    validKeys.add('departments');
   }
   const activeSection = validKeys.has(section) ? section : 'profile';
-  const activeTabKey = (activeSection === 'subjects' || activeSection === 'academic_years') ? 'academic_structure' : activeSection;
+  const activeTabKey = (activeSection === 'subjects' || activeSection === 'academic_years' || activeSection === 'departments') ? 'academic_structure' : activeSection;
 
   useEffect(() => {
     if (section && !validKeys.has(section)) {

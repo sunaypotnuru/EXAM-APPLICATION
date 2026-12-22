@@ -77,7 +77,7 @@ function PaperPdfFrame({ dataUri, title }) {
   return <CanvasPdfViewer src={blobUrl} title={title} theme="light" minHeight={220} />;
 }
 
-function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, onReload, onDirtyChange }) {
+function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, canEdit = true, onSaved, onReload, onDirtyChange }) {
   const toast = useToast();
   const [draft, setDraft] = useState(() => ({
     title: initialSet?.title || '',
@@ -264,12 +264,12 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
               setTimeout(() => termRef.current?.run(file), 140);
             }
           }}
-          disabled={!draft?.files?.length}
-          title="Open an interactive terminal (like VS Code) to compile, run, and type stdin live"
+          disabled={!canEdit || !draft?.files?.length}
+          title={canEdit ? "Open an interactive terminal (like VS Code) to compile, run, and type stdin live" : "Read-only oversight"}
         >
           <Terminal size={14} /> {termOpen ? 'Hide Interactive Terminal' : 'Run in Interactive Terminal'}
         </button>
-        <button className="f-btn sm" onClick={dryRun} disabled={busy || !draft?.test_cases?.length}><FlaskConical size={14} /> Dry-run tests on starter code</button>
+        <button className="f-btn sm" onClick={dryRun} disabled={busy || !canEdit || !draft?.test_cases?.length}><FlaskConical size={14} /> Dry-run tests on starter code</button>
         {!frozen && <button className="f-btn sm f-btn-primary" onClick={save} disabled={busy || !dirty}><Save size={14} /> {dirty ? 'Save set' : 'Saved'}</button>}
       </div>
 
@@ -381,6 +381,14 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
                   ) : /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(cur.file_path) && String(cur.file_content || '').startsWith('data:') ? (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0f172a', padding: 16 }}>
                       <img src={cur.file_content} alt={cur.file_path} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 4 }} />
+                    </div>
+                  ) : /\.(xlsx?|parquet|zip|gz|tar|bin|docx?|dat)$/i.test(cur.file_path) && String(cur.file_content || '').startsWith('data:') ? (
+                    <div style={{ padding: 24, textAlign: 'center', height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+                      <FileText size={44} color="#0284c7" style={{ marginBottom: 12 }} />
+                      <h4 style={{ margin: '0 0 6px' }}>Binary Dataset / Attachment: {cur.file_path}</h4>
+                      <p className="f-muted" style={{ margin: 0, fontSize: '0.85rem', maxWidth: 420 }}>
+                        Binary dataset stored securely in this question set and provisioned read-only in the student exam workspace.
+                      </p>
                     </div>
                   ) : (
                     <Editor height="100%"
@@ -597,6 +605,10 @@ function MCQPaperSetEditor({ slot, active, initialSet, frozen, onSaved, onReload
   };
 
   const handlePropagate = async () => {
+    if (isMaster && !(draft?.questions?.length > 0)) {
+      toast('Add at least one MCQ question to Set A before deriving other sets.', 'warn');
+      return;
+    }
     setPropagating(true);
     try {
       if (isMaster && dirty && !frozen) {
@@ -1250,6 +1262,7 @@ export default function PapersTab({ slot, editor, onSaved, user }) {
             initialSet={currentSet}
             frozen={frozen}
             testsOnly={testsOnly}
+            canEdit={canEdit}
             onSaved={onSaved}
             onReload={reload}
             onDirtyChange={setIsDirty}

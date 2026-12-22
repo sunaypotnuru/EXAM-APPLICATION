@@ -829,8 +829,8 @@ export default function StudentMCQView({
               borderRadius: 6,
               fontWeight: 600,
               fontSize: '.85rem',
-              cursor: (submitting || state.status !== 'ACTIVE') ? 'not-allowed' : 'pointer',
-              opacity: (submitting || state.status !== 'ACTIVE') ? 0.65 : 1,
+              cursor: (submitting || state.status !== 'ACTIVE' || state.is_locked) ? 'not-allowed' : 'pointer',
+              opacity: (submitting || state.status !== 'ACTIVE' || state.is_locked) ? 0.65 : 1,
               boxShadow: '0 2px 4px rgba(5, 150, 105, 0.25)'
             }}
           >
@@ -1358,8 +1358,8 @@ export default function StudentMCQView({
                 borderRadius: 6,
                 fontWeight: 700,
                 fontSize: '.9rem',
-                cursor: (submitting || state.status !== 'ACTIVE') ? 'not-allowed' : 'pointer',
-                opacity: (submitting || state.status !== 'ACTIVE') ? 0.65 : 1,
+                cursor: (submitting || state.status !== 'ACTIVE' || state.is_locked) ? 'not-allowed' : 'pointer',
+                opacity: (submitting || state.status !== 'ACTIVE' || state.is_locked) ? 0.65 : 1,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

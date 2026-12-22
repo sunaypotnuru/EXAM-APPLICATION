@@ -65,6 +65,7 @@ ALLOWED_VERBS = frozenset({
     "ENTER_EXAM_LOCK",
     "HEARTBEAT_PING",
     "RESTORE_ALL",
+    "INSTALL_PKG_UPDATE",
 })
 
 
@@ -116,13 +117,23 @@ def _get_pid_create_time(pid: int) -> Optional[float]:
 def _is_pid_alive(pid: int, expected_create_time: Optional[float] = None) -> bool:
     if not pid or pid <= 1:
         return False
-    try:
-        os.kill(pid, 0)
-        alive = True
-    except PermissionError:
-        alive = True
-    except OSError:
-        alive = False
+    if os.name == "nt":
+        # Windows os.kill(pid, 0) sends CTRL_C_EVENT to the console process group!
+        alive = _get_pid_create_time(pid) is not None
+        if not alive:
+            try:
+                import psutil  # type: ignore
+                alive = bool(psutil.pid_exists(int(pid)))
+            except Exception:
+                alive = False
+    else:
+        try:
+            os.kill(pid, 0)
+            alive = True
+        except PermissionError:
+            alive = True
+        except OSError:
+            alive = False
     if not alive:
         return False
     if expected_create_time is not None:
@@ -344,6 +355,45 @@ class PosixRecoveryCoordinator:
                 ckpt = _read_json(self._ckpt_file) or {}
                 self._restore_unlocked(ckpt)
                 return {"ok": True, "verb": verb, "restored": True}
+
+            if verb == "INSTALL_PKG_UPDATE":
+                if self._active_pid and _is_pid_alive(self._active_pid, expected_create_time=self._active_create_time):
+                    return {"ok": False, "error": "Cannot install app update while an active exam is running"}
+                pkg_path_raw = str(req.get("pkg_path") or "").strip()
+                expected_sha = str(req.get("sha256") or "").strip().lower()
+                if not pkg_path_raw or not expected_sha or len(expected_sha) != 64:
+                    return {"ok": False, "error": "Missing pkg_path or valid sha256"}
+                pkg_path = Path(pkg_path_raw)
+                if not pkg_path.is_file() or pkg_path.is_symlink() or pkg_path.suffix.lower() != ".pkg":
+                    return {"ok": False, "error": "Invalid update .pkg path"}
+                import hashlib
+                import hmac as _hmac
+                h = hashlib.sha256()
+                with pkg_path.open("rb") as fh:
+                    while True:
+                        chunk = fh.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        h.update(chunk)
+                actual_sha = h.hexdigest().lower()
+                if not _hmac.compare_digest(actual_sha, expected_sha):
+                    return {"ok": False, "error": "Update .pkg SHA-256 verification failed"}
+                if not os.environ.get("PYTEST_CURRENT_TEST"):
+                    wait_pid = int(caller_pid or 0)
+                    cmd_script = (
+                        'pid="$1"; pkg="$2"; '
+                        'i=0; while [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null && [ "$i" -lt 40 ]; do sleep 0.25; i=$((i+1)); done; '
+                        '/usr/sbin/installer -pkg "$pkg" -target / >/Library/Logs/ExamProctor/updater.log 2>&1; '
+                        'rm -f "$pkg" 2>/dev/null || true'
+                    )
+                    subprocess.Popen(
+                        ["/bin/sh", "-c", cmd_script, "examproctor-updater", str(wait_pid), str(pkg_path.resolve())],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        close_fds=True,
+                    )
+                return {"ok": True, "verb": verb, "scheduled": True}
 
         return {"ok": False, "error": "Unhandled state"}
 

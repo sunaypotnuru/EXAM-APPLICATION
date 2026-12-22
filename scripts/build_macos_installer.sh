@@ -61,10 +61,24 @@ write_build_config() {
   local role="$1"
   local edition="$2"
   "$PYTHON_BIN" - <<PY
+import hashlib
+from datetime import datetime, timezone
 from pathlib import Path
+ca_dir = Path("$REPO_ROOT") / "client_agent"
+h = hashlib.sha256()
+h.update("$VERSION".encode("utf-8"))
+for fn in ("app_main.py","logging_setup.py","posix_daemon.py","proctor_agent.py","proctor_agent_posix.py","web_shell.py","windows_service.py"):
+    p = ca_dir / fn
+    h.update(f"\n--{fn}--\n".encode("utf-8"))
+    if p.is_file():
+        h.update(p.read_bytes().replace(b"\r\n", b"\n"))
+bundle_hash = h.hexdigest()[:24]
+build_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
 Path("$BUILD_CONFIG").write_text(
     f'DEFAULT_SERVER_URL = {repr("$DEFAULT_SERVER_URL")}\n'
     f'BUILD_VERSION = {repr("$VERSION")}\n'
+    f'BUILD_ID = {repr(build_id)}\n'
+    f'AGENT_BUNDLE_HASH = {repr(bundle_hash)}\n'
     f'APP_ROLE = {repr("$role")}\n'
     f'BUILD_EDITION = {repr("$edition")}\n',
     encoding="utf-8",

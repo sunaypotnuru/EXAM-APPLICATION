@@ -1063,6 +1063,8 @@ def launch_kiosk_shell(
     on_can_exit_exam: Optional[Callable[[str], bool]] = None,
     on_restore: Optional[Callable[[], Any]] = None,
     on_os_shutdown: Optional[Callable[[str], Any]] = None,
+    on_check_update: Optional[Callable[[str], Any]] = None,
+    on_apply_update: Optional[Callable[[str, Dict[str, Any], Callable[[int, str], None]], Dict[str, Any]]] = None,
     watchdog: Any = None,
     daemon: bool = False,
 ) -> int:
@@ -2118,6 +2120,10 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             super().keyPressEvent(event)
 
     class ExamMainWindow(QMainWindow):
+        _updateCheckReady = Signal(object)
+        _updateProgress = Signal(int, str)
+        _updateDone = Signal(object)
+
         def __init__(self, curtains: MultiMonitorCurtainManager, hook_bridge: AgentHookBridge) -> None:
             super().__init__()
             self._curtains = curtains
@@ -2125,6 +2131,9 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._kiosk_locked = bool(kiosk_locked)
             self._controls_locked = bool(kiosk_locked) and not is_faculty_role
             self._allow_exit = False
+            self._pending_update_manifest: Optional[Dict[str, Any]] = None
+            self._update_busy = False
+            self._update_dismissed = False
             self._app_icon = resolved_app_icon
             self._restoring_geometry = False
             self._enable_geometry_persistence = False
@@ -2201,6 +2210,39 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._titlebar.setVisible(False)
             vbox.addWidget(self._titlebar)
 
+            self._update_banner = QFrame(self._container)
+            self._update_banner.setObjectName("ExamUpdateBanner")
+            self._update_banner.setFixedHeight(38)
+            self._update_banner.setStyleSheet(
+                "#ExamUpdateBanner { background-color: #1e3a8a; border-bottom: 1px solid #3b82f6; }"
+            )
+            ub_lay = QHBoxLayout(self._update_banner)
+            ub_lay.setContentsMargins(14, 0, 12, 0)
+            ub_lay.setSpacing(10)
+            self._update_lbl = QLabel("A newer ExamProctor update is available on the server.", self._update_banner)
+            self._update_lbl.setStyleSheet("color: #eff6ff; font-size: 12.5px; font-weight: 600; background: transparent;")
+            ub_lay.addWidget(self._update_lbl, 1)
+            self._update_btn = QPushButton("Restart to Update", self._update_banner)
+            self._update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._update_btn.setStyleSheet(
+                "QPushButton { background-color: #ffffff; color: #1e3a8a; border: none; border-radius: 6px; padding: 4px 12px; font-size: 12px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #dbeafe; }"
+                "QPushButton:disabled { background-color: #93c5fd; color: #1e3a8a; }"
+            )
+            self._update_btn.clicked.connect(self._on_restart_to_update_clicked)
+            ub_lay.addWidget(self._update_btn)
+            self._update_close_btn = QPushButton("✕", self._update_banner)
+            self._update_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._update_close_btn.setFixedSize(24, 24)
+            self._update_close_btn.setStyleSheet(
+                "QPushButton { background: transparent; color: #bfdbfe; border: none; font-size: 13px; font-weight: 700; }"
+                "QPushButton:hover { color: #ffffff; }"
+            )
+            self._update_close_btn.clicked.connect(self._dismiss_update_banner)
+            ub_lay.addWidget(self._update_close_btn)
+            self._update_banner.setVisible(False)
+            vbox.addWidget(self._update_banner)
+
             self._view = _HardenedWebView(self, self._container)
             self._view.setPage(self._page)
             if not is_faculty_role:
@@ -2217,11 +2259,111 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             self._view.titleChanged.connect(self._on_page_title_changed)
             self._bridge.finish_signal.connect(self._handle_exam_finished)
             self._bridge.notice_signal.connect(self._handle_native_notice)
+            self._updateCheckReady.connect(self._on_update_check_ready)
+            self._updateProgress.connect(self._on_update_progress)
+            self._updateDone.connect(self._on_update_done)
             self._configure_shortcut_guards()
             self._sync_shortcut_guards()
             self._sync_mac_menubar()
             self._apply_window_mode()
             self._view.load(QUrl(start_url))
+            if on_check_update is not None and not self._kiosk_locked and not os.environ.get("PYTEST_CURRENT_TEST"):
+                QTimer.singleShot(2500, self._trigger_background_update_check)
+
+        def _sync_update_banner_visibility(self) -> None:
+            show = bool(
+                getattr(self, "_update_banner", None) is not None
+                and not self._kiosk_locked
+                and not self._update_dismissed
+                and isinstance(self._pending_update_manifest, dict)
+                and self._pending_update_manifest.get("update_available")
+            )
+            if getattr(self, "_update_banner", None) is not None:
+                self._update_banner.setVisible(show)
+
+        def _dismiss_update_banner(self) -> None:
+            self._update_dismissed = True
+            self._sync_update_banner_visibility()
+
+        def _trigger_background_update_check(self) -> None:
+            if on_check_update is None or self._kiosk_locked or self._update_busy:
+                return
+            def _worker() -> None:
+                try:
+                    res = on_check_update(raw_origin)
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                try:
+                    self._updateCheckReady.emit(res)
+                except Exception:
+                    pass
+            threading.Thread(target=_worker, name="examproctor-update-check", daemon=True).start()
+
+        def _on_update_check_ready(self, payload: Any) -> None:
+            if not isinstance(payload, dict) or not payload.get("ok") or not payload.get("update_available"):
+                return
+            self._pending_update_manifest = payload
+            ver = str(payload.get("version") or "").strip()
+            fname = str(payload.get("filename") or "").strip()
+            detail = f" ({fname})" if fname else (f" (v{ver})" if ver else "")
+            self._update_lbl.setText(f"Update available for {app_display_name}{detail} — Click Restart to Update.")
+            self._update_btn.setText("Restart to Update")
+            self._update_btn.setEnabled(True)
+            self._update_close_btn.setEnabled(True)
+            self._update_dismissed = False
+            self._sync_update_banner_visibility()
+
+        def _on_restart_to_update_clicked(self) -> None:
+            if on_apply_update is None or self._kiosk_locked or self._update_busy:
+                return
+            manifest = self._pending_update_manifest
+            if not isinstance(manifest, dict):
+                return
+            self._update_busy = True
+            self._update_btn.setEnabled(False)
+            self._update_close_btn.setEnabled(False)
+            self._update_btn.setText("Downloading...")
+            self._update_lbl.setText("Downloading verified update from ExamProctor server...")
+
+            def _progress(pct: int, phase: str) -> None:
+                try:
+                    self._updateProgress.emit(int(pct), str(phase))
+                except Exception:
+                    pass
+
+            def _worker() -> None:
+                try:
+                    res = on_apply_update(raw_origin, manifest, _progress)
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                try:
+                    self._updateDone.emit(res)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_worker, name="examproctor-update-apply", daemon=True).start()
+
+        def _on_update_progress(self, pct: int, phase: str) -> None:
+            if phase == "installing":
+                self._update_btn.setText("Installing...")
+                self._update_lbl.setText("Verified SHA-256 checksum. Installing update & restarting...")
+            else:
+                self._update_btn.setText(f"Downloading {pct}%")
+                self._update_lbl.setText(f"Downloading verified update from ExamProctor server... {pct}%")
+
+        def _on_update_done(self, payload: Any) -> None:
+            self._update_busy = False
+            if isinstance(payload, dict) and payload.get("ok"):
+                self._update_btn.setText("Restarting...")
+                self._update_lbl.setText("Closing to finish update & relaunch automatically...")
+                self._allow_exit = True
+                QTimer.singleShot(180, app.quit)
+            else:
+                err = str((payload or {}).get("error") or "Update failed") if isinstance(payload, dict) else "Update failed"
+                self._update_lbl.setText(f"Update failed: {err[:140]}")
+                self._update_btn.setText("Retry Update")
+                self._update_btn.setEnabled(True)
+                self._update_close_btn.setEnabled(True)
 
         def _apply_resolved_icon(self) -> None:
             try:
@@ -3113,6 +3255,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 self._controls_locked = False
             self._sync_shortcut_guards()
             self._titlebar.setVisible(False)
+            self._sync_update_banner_visibility()
             self._sync_mac_menubar()
             self._apply_window_mode()
             try:

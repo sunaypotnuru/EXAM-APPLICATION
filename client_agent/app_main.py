@@ -428,6 +428,298 @@ def parse_launch_intent(argv: Sequence[str]) -> LaunchIntent:
     )
 
 
+def _local_build_metadata(app_role: str = "") -> Dict[str, str]:
+    role = _resolved_role(app_role)
+    version = "1.0.0"
+    bundle_hash = ""
+    build_id = ""
+    try:
+        import _build_config  # type: ignore
+
+        version = str(getattr(_build_config, "BUILD_VERSION", "1.0.0") or "1.0.0").strip()
+        bundle_hash = str(getattr(_build_config, "AGENT_BUNDLE_HASH", "") or "").strip().lower()
+        build_id = str(getattr(_build_config, "BUILD_ID", "") or "").strip()
+    except Exception:
+        pass
+    if not bundle_hash:
+        ca_dir = Path(__file__).resolve().parent
+        h = hashlib.sha256()
+        h.update(version.encode("utf-8"))
+        for fn in (
+            "app_main.py",
+            "logging_setup.py",
+            "posix_daemon.py",
+            "proctor_agent.py",
+            "proctor_agent_posix.py",
+            "web_shell.py",
+            "windows_service.py",
+        ):
+            p = ca_dir / fn
+            h.update(f"\n--{fn}--\n".encode("utf-8"))
+            if p.is_file():
+                try:
+                    h.update(p.read_bytes().replace(b"\r\n", b"\n"))
+                except OSError:
+                    pass
+        bundle_hash = h.hexdigest()[:24]
+    prefs = _read_prefs(role)
+    return {
+        "role": role,
+        "version": version,
+        "bundle_hash": bundle_hash,
+        "build_id": build_id,
+        "applied_installer_sha256": str(prefs.get("applied_installer_sha256") or "").strip().lower(),
+    }
+
+
+def check_for_app_update(server_url: str, app_role: str = "") -> Dict[str, Any]:
+    """Query server manifest to determine whether a newer native launcher/installer is available."""
+    clean_srv = _normalize_server_url(server_url)
+    meta = _local_build_metadata(app_role)
+    if not clean_srv:
+        return {"ok": False, "update_available": False, "local": meta, "error": "Missing server URL"}
+    import platform as _plat
+
+    os_key = "macos" if sys.platform == "darwin" else ("windows" if os.name == "nt" else "linux")
+    mach = (_plat.machine() or "").strip().lower()
+    arch = "arm64" if mach in ("arm64", "aarch64") else ("x86_64" if os_key == "macos" else "x64")
+    fmt = "pkg" if os_key == "macos" else "msi"
+    q = urlencode(
+        {
+            "os_name": os_key,
+            "arch": arch,
+            "format": fmt,
+            "role": meta["role"],
+            "current_version": meta["version"],
+            "current_bundle_hash": meta["bundle_hash"],
+            "current_installer_sha256": meta["applied_installer_sha256"],
+        }
+    )
+    req = urllib.request.Request(
+        f"{clean_srv}/api/kiosk/app-manifest?{q}",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=8, context=_ssl_context()) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    data["ok"] = True
+    data["local"] = meta
+    return data
+
+
+def _windows_find_installed_exe(app_role: str) -> str:
+    is_fac = _resolved_role(app_role) == "faculty"
+    exe_name = "ExamProctorFaculty.exe" if is_fac else "ExamProctor.exe"
+    reg_key = r"SOFTWARE\ExamProctorFaculty" if is_fac else r"SOFTWARE\ExamProctor"
+    if os.name == "nt":
+        try:
+            import winreg  # type: ignore
+
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    with winreg.OpenKey(hive, reg_key) as k:
+                        val, _ = winreg.QueryValueEx(k, "InstallDir")
+                        cand = Path(str(val or "")) / exe_name
+                        if cand.is_file():
+                            return str(cand)
+                except OSError:
+                    continue
+        except Exception:
+            pass
+    default_dir = r"C:\Program Files\ExamProctorFaculty" if is_fac else r"C:\Program Files\ExamProctor"
+    cand = Path(default_dir) / exe_name
+    if cand.is_file():
+        return str(cand)
+    return str(Path(sys.executable).resolve())
+
+
+def download_and_apply_update(
+    server_url: str,
+    manifest: Dict[str, Any],
+    app_role: str = "",
+    on_progress: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Download, SHA-256 verify, schedule elevated silent upgrade, and prepare automatic restart."""
+    import tempfile
+
+    clean_srv = _normalize_server_url(server_url)
+    role = _resolved_role(app_role)
+    dl_rel = str((manifest or {}).get("download_url") or "").strip()
+    filename = Path(str((manifest or {}).get("filename") or "")).name
+    expected_sha = str((manifest or {}).get("sha256") or "").strip().lower()
+    if not clean_srv or not dl_rel or not filename or len(expected_sha) != 64:
+        raise ValueError("Incomplete update manifest from server")
+
+    update_dir = Path(tempfile.gettempdir()) / ("ExamProctorFacultyUpdate" if role == "faculty" else "ExamProctorUpdate")
+    update_dir.mkdir(parents=True, exist_ok=True)
+    dest = update_dir / filename
+
+    url = dl_rel if dl_rel.startswith(("http://", "https://")) else urljoin(f"{clean_srv}/", dl_rel.lstrip("/"))
+    req = urllib.request.Request(url, method="GET")
+    h = hashlib.sha256()
+    tmp_dest = update_dir / f".{filename}.part"
+    with urllib.request.urlopen(req, timeout=180, context=_ssl_context()) as resp:
+        total = int(resp.headers.get("Content-Length") or manifest.get("size") or 0)
+        read_bytes = 0
+        with tmp_dest.open("wb") as fh:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                h.update(chunk)
+                read_bytes += len(chunk)
+                if callable(on_progress):
+                    try:
+                        pct = int((read_bytes * 100) / total) if total > 0 else 0
+                        on_progress(min(99, max(0, pct)), "downloading")
+                    except Exception:
+                        pass
+    actual_sha = h.hexdigest().lower()
+    if actual_sha != expected_sha:
+        try:
+            tmp_dest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"Installer SHA-256 mismatch (expected {expected_sha[:12]}, got {actual_sha[:12]})")
+    os.replace(tmp_dest, dest)
+    if callable(on_progress):
+        try:
+            on_progress(100, "installing")
+        except Exception:
+            pass
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        _write_prefs({"applied_installer_sha256": expected_sha}, app_role=role)
+        return {"ok": True, "path": str(dest), "sha256": expected_sha, "simulated": True}
+
+    _write_prefs({"applied_installer_sha256": expected_sha}, app_role=role)
+
+    if os.name == "nt":
+        target_exe = _windows_find_installed_exe(role)
+        marker_file = update_dir / f"done_{os.getpid()}_{int(time.time())}.txt"
+        marker_file.unlink(missing_ok=True)
+        ext_low = dest.suffix.lower()
+
+        if role == "student" and ext_low == ".msi":
+            # Try passwordless/UAC-free upgrade via LocalSystem ExamProctorService first
+            try:
+                svc_resp = send_daemon_command(
+                    {
+                        "verb": "INSTALL_APP_UPDATE",
+                        "installer_path": str(dest),
+                        "sha256": expected_sha,
+                        "done_marker": str(marker_file),
+                        "role": role,
+                        "caller_pid": os.getpid(),
+                    }
+                )
+                if isinstance(svc_resp, dict) and svc_resp.get("ok"):
+                    relaunch_ps = (
+                        f"$m='{str(marker_file).replace(chr(39), chr(39)*2)}'; "
+                        f"$e='{str(target_exe).replace(chr(39), chr(39)*2)}'; "
+                        f"$t=(Get-Date).AddSeconds(180); "
+                        "while ((Get-Date) -lt $t -and -not (Test-Path -LiteralPath $m)) { Start-Sleep -Milliseconds 350 }; "
+                        "Remove-Item -LiteralPath $m -Force -ErrorAction SilentlyContinue; "
+                        "if (Test-Path -LiteralPath $e) { Start-Process -FilePath $e }"
+                    )
+                    subprocess.Popen(
+                        ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", relaunch_ps],
+                        creationflags=0x01000000 | 0x00000200 | 0x00000008,
+                        close_fds=True,
+                    )
+                    return {"ok": True, "mode": "service", "relaunching": True}
+            except Exception as svc_exc:
+                _LOG.info("Service auto-update unavailable (%s); falling back to elevated UAC installer", svc_exc)
+
+        # Elevated fallback for Faculty app or standalone Student installation
+        ps_script = update_dir / f"run_update_{role}.ps1"
+        product_name = "ExamProctor Faculty" if role == "faculty" else "ExamProctor"
+        exclude_name = "" if role == "faculty" else "ExamProctor Faculty"
+        if ext_low == ".msi":
+            ps_body = f"""$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = {os.getpid()}
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline -and (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 250 }}
+$msi = '{str(dest).replace("'", "''")}'
+$exe = '{str(target_exe).replace("'", "''")}'
+$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$msi`"", '/passive', '/norestart', 'MSIRESTARTMANAGERCONTROL=DisableShutdown', 'REBOOT=ReallySuppress') -Wait -PassThru
+if ($p.ExitCode -eq 1638) {{
+  $roots = @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')
+  foreach ($item in Get-ItemProperty $roots) {{
+    if ($item.DisplayName -eq '{product_name}' -and ('{exclude_name}' -eq '' -or $item.DisplayName -ne '{exclude_name}')) {{
+      $pc = $item.PSChildName
+      if ($pc -match '^\\{{[0-9A-Fa-f-]+\\}}$') {{
+        Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $pc, '/qn', 'REBOOT=ReallySuppress') -Wait | Out-Null
+      }}
+    }}
+  }}
+  $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$msi`"", '/passive', '/norestart', 'MSIRESTARTMANAGERCONTROL=DisableShutdown', 'REBOOT=ReallySuppress') -Wait -PassThru
+}}
+if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}
+Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue
+"""
+        else:
+            ps_body = f"""$ErrorActionPreference = 'SilentlyContinue'
+$targetPid = {os.getpid()}
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline -and (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) {{ Start-Sleep -Milliseconds 250 }}
+$setup = '{str(dest).replace("'", "''")}'
+$exe = '{str(target_exe).replace("'", "''")}'
+Start-Process -FilePath $setup -ArgumentList @('/install', '/passive', '/norestart') -Wait | Out-Null
+if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}
+Remove-Item -LiteralPath $setup -Force -ErrorAction SilentlyContinue
+"""
+        ps_script.write_text(ps_body, encoding="utf-8")
+        import ctypes as _ct
+
+        rc = _ct.windll.shell32.ShellExecuteW(
+            None,
+            "runas",
+            "powershell.exe",
+            f'-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps_script}"',
+            str(update_dir),
+            0,
+        )
+        if int(rc) <= 32:
+            raise RuntimeError("Administrator permission is required to install the update.")
+        return {"ok": True, "mode": "uac", "relaunching": True}
+
+    if sys.platform == "darwin":
+        if role == "student" and dest.suffix.lower() == ".pkg":
+            try:
+                d_resp = send_daemon_command(
+                    {
+                        "verb": "INSTALL_PKG_UPDATE",
+                        "pkg_path": str(dest),
+                        "sha256": expected_sha,
+                    }
+                )
+                if isinstance(d_resp, dict) and d_resp.get("ok"):
+                    return {"ok": True, "mode": "daemon", "relaunching": True}
+            except Exception as dexc:
+                _LOG.info("macOS daemon update unavailable (%s); falling back to Finder/osascript installer", dexc)
+        if dest.suffix.lower() == ".pkg":
+            sh_path = str(dest).replace("'", "'\"'\"'")
+            cmd = (
+                f'do shell script "sleep 1; /usr/sbin/installer -pkg \'{sh_path}\' -target / '
+                f'&& rm -f \'{sh_path}\'" with administrator privileges'
+            )
+            proc = subprocess.Popen(
+                ["osascript", "-e", cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            if proc.poll() is not None and proc.returncode != 0:
+                subprocess.Popen(["open", str(dest)], start_new_session=True)
+            return {"ok": True, "mode": "osascript", "relaunching": True}
+        subprocess.Popen(["open", str(dest)], start_new_session=True)
+        return {"ok": True, "mode": "open", "relaunching": False}
+
+    raise RuntimeError(f"Auto-update is not supported on {sys.platform}")
+
+
 def run_self_check(app_role: str = "student") -> int:
     """Non-destructive verification of bundled role config, TLS CA, and QtWebEngine assets."""
     role = _resolved_role(app_role)
@@ -963,6 +1255,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         icon_path = sync_branding_and_shortcut(srv, app_role=app_role)
         portal_url = f"{srv}/faculty" if app_role == "faculty" else f"{srv}/"
 
+        def _on_check_update(origin_url: str = "") -> Dict[str, Any]:
+            return check_for_app_update(origin_url or srv, app_role=app_role)
+
+        def _on_apply_update(origin_url: str, manifest: Dict[str, Any], on_progress: Any = None) -> Dict[str, Any]:
+            return download_and_apply_update(
+                origin_url or srv,
+                manifest,
+                app_role=app_role,
+                on_progress=on_progress,
+            )
+
         if app_role == "faculty":
             return web_shell.launch_kiosk_shell(
                 portal_url,
@@ -970,6 +1273,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 kiosk_locked=False,
                 app_role=app_role,
                 icon_path=icon_path,
+                on_check_update=_on_check_update,
+                on_apply_update=_on_apply_update,
             )
 
         enter_exam_cb, exit_exam_cb, screen_change_cb, can_exit_cb = create_in_app_exam_controller(srv)
@@ -986,6 +1291,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 on_can_exit_exam=can_exit_cb,
                 on_restore=run_restore_flow,
                 on_os_shutdown=lambda reason: exit_exam_cb(f"os_shutdown:{reason}"),
+                on_check_update=_on_check_update,
+                on_apply_update=_on_apply_update,
             )
         finally:
             exit_exam_cb("window_closed")

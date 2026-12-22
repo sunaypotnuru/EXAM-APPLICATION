@@ -35,7 +35,8 @@ const isVirtualWorkspacePath = (p) => !p || p === PREVIEW_TAB || p === IDLE_SCRA
 const ALLOWED_FILE_EXTS = new Set([
   'py', 'java', 'c', 'cpp', 'cc', 'cxx', 'h', 'hpp', 'js', 'mjs', 'cjs', 'jsx',
   'ts', 'tsx', 'go', 'rs', 'php', 'rb', 'r', 'sh', 'bash', 'sql', 'txt', 'md',
-  'json', 'csv', 'xml', 'yaml', 'yml', 'html', 'htm', 'css', 'pdf', 'doc', 'docx',
+  'json', 'csv', 'tsv', 'dat', 'xml', 'yaml', 'yml', 'html', 'htm', 'css', 'pdf', 'doc', 'docx',
+  'xlsx', 'xls', 'parquet', 'zip', 'gz', 'tar', 'bin',
   'png', 'jpg', 'jpeg', 'svg', 'gif', 'webp', 'bmp',
 ]);
 
@@ -112,7 +113,9 @@ const PDF_EXTS = new Set(['pdf']);
 const isPdf = (p) => PDF_EXTS.has(ext(p));
 const DOC_EXTS = new Set(['doc', 'docx']);
 const isDoc = (p) => DOC_EXTS.has(ext(p));
-const isBinary = (p) => isImage(p) || isPdf(p) || isDoc(p);
+const DATASET_BIN_EXTS = new Set(['xlsx', 'xls', 'parquet', 'zip', 'gz', 'tar', 'bin']);
+const isDatasetBinary = (p) => DATASET_BIN_EXTS.has(ext(p));
+const isBinary = (p) => isImage(p) || isPdf(p) || isDoc(p) || isDatasetBinary(p);
 const monacoLang = (p) => LANG_BY_EXT[ext(p)] || 'plaintext';
 const runLang = (p) => RUNNABLE[ext(p)] || null;
 const fmt = (secs) => {
@@ -1199,6 +1202,7 @@ export default function StudentView({
   };
   const deleteFile = async (p) => {
     if (readOnly.includes(p)) { toast('Question-paper files cannot be deleted.', 'error'); return; }
+    if (state.slot?.allow_file_create === false) { toast('Deleting workspace files is disabled by exam policy.', 'error'); return; }
     workspaceMutationLockRef.current = true;
     try {
       while (savePromiseRef.current) {
@@ -1247,6 +1251,11 @@ export default function StudentView({
     }
   };
   const renameFile = async () => {
+    if (state.slot?.allow_file_create === false) {
+      setRenaming(null);
+      toast('Renaming workspace files is disabled by exam policy.', 'error');
+      return;
+    }
     const { from, to, isDir } = renaming || {};
     if (!from) return;
     if (isDir) {
@@ -1345,6 +1354,11 @@ export default function StudentView({
   };
 
   const createFolder = async (folderPath) => {
+    if (state.slot?.allow_file_create === false) {
+      setNewFolderName(null);
+      toast('Creating folders is disabled by exam policy.', 'error');
+      return;
+    }
     const target = (folderPath || newFolderName || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
     const err = validFolderName(target);
     if (err) { toast(err, 'error'); return; }
@@ -1627,7 +1641,7 @@ export default function StudentView({
                 <span className="mono" style={{ fontWeight: 600, fontSize: '.84rem' }}>
                   {childNode.name}
                 </span>
-                {workable && (
+                {workable && state.slot?.allow_file_create !== false && (
                   <span className="file-actions">
                     <button
                       title="New file in this folder"
@@ -1703,7 +1717,7 @@ export default function StudentView({
               {readOnly.includes(p) ? <Lock size={13} /> : isPdf(p) ? <FileText size={14} color="#ef4444" /> : isDoc(p) ? <FileText size={14} color="#3b82f6" /> : isImage(p) ? <ImageIcon size={14} color="#38bdf8" /> : <FileCode size={14} />}
               <span className="mono" title={p}>{basename}</span>
               {dirty[p] && <i className="dirty-dot" />}
-              {!readOnly.includes(p) && workable && (p in contents) && (
+              {!readOnly.includes(p) && workable && state.slot?.allow_file_create !== false && (p in contents) && (
                 <span className="file-actions">
                   <button title="Rename" onClick={(e) => { e.stopPropagation(); setRenaming({ from: p, to: p }); }}><Pencil size={12} /></button>
                   <button title="Delete" onClick={(e) => { e.stopPropagation(); deleteFile(p); }}><Trash2 size={12} /></button>
@@ -2591,8 +2605,18 @@ export default function StudentView({
                   </div>
                 </div>
               )}
+              {!isVirtualPaperActive && activeFile && isDatasetBinary(activeFile) && (
+                <div className="side-empty" style={{ padding: 24, textAlign: 'center' }}>
+                  <div>
+                    <p style={{ fontWeight: 600, marginBottom: 8 }}>Dataset / Binary Asset: <code>{activeFile}</code></p>
+                    <p style={{ opacity: 0.75, fontSize: '.86rem' }}>
+                      This binary dataset file is automatically placed in your sandbox working directory and can be read directly by your code (e.g. pandas / C / Python).
+                    </p>
+                  </div>
+                </div>
+              )}
               {!activeFile && <div className="side-empty">Select a file from the explorer.</div>}
-              <div style={{ width: '100%', height: '100%', display: (!isVirtualPaperActive && activeFile && !isImage(activeFile) && !isPdf(activeFile) && !isDoc(activeFile) && !customFolders.has(activeFile) && activeFile !== PREVIEW_TAB) ? 'block' : 'none' }}>
+              <div style={{ width: '100%', height: '100%', display: (!isVirtualPaperActive && activeFile && !isImage(activeFile) && !isPdf(activeFile) && !isDoc(activeFile) && !isDatasetBinary(activeFile) && !customFolders.has(activeFile) && activeFile !== PREVIEW_TAB) ? 'block' : 'none' }}>
                 {(() => {
                   const editorTargetPath = (!isVirtualPaperActive && activeFile && !isVirtualWorkspacePath(activeFile) && !isBinary(activeFile) && !customFolders.has(activeFile))
                     ? activeFile

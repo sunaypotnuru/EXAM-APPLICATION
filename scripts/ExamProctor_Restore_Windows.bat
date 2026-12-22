@@ -187,13 +187,13 @@ for %%R in (chromoting "Chrome Remote Desktop Service" TeamViewer AnyDesk rustde
 )
 
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-    "try { Get-NetFirewallRule -DisplayName 'ExamProctor - Lock*','ExamProctor - Server (Port *','ExamProctor - HTTP*','ExamProctor - HTTPS*','ExamProctor - Dev Port*','ExamProctor - WebSocket','UAI Exam - *','*sandbox*block*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}; " ^
+    "try { Get-NetFirewallRule -DisplayName 'ExamProctor - Lock*','ExamProctor - HTTP*','ExamProctor - HTTPS*','ExamProctor - Dev Port*','ExamProctor - WebSocket','UAI Exam - *','*sandbox*block*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue } catch {}; " ^
     "try { Get-PnpDevice -Class Bluetooth,AudioEndpoint,Mouse,HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -or $_.ConfigManagerErrorCode -eq 22 } | Enable-PnpDevice -Confirm:$false -ErrorAction SilentlyContinue } catch {}; " ^
     "try { Add-Type -AssemblyName System.Runtime.WindowsRuntime; $null = [Windows.Devices.Radios.Radio, Windows.System.Devices, ContentType=WindowsRuntime]; " ^
     "$op = [Windows.Devices.Radios.Radio]::GetRadiosAsync(); " ^
     "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod })[0]; " ^
     "$radios = $asTask.MakeGenericMethod([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]).Invoke($null, @($op)).GetAwaiter().GetResult(); " ^
-    "foreach ($r in $radios) { if ($r.Kind -eq 'Bluetooth' -and $r.State -ne 'On') { $null = $r.SetStateAsync('On') } } } catch {}; " ^
+    "foreach ($r in $radios) { if ($r.Kind -eq 'Bluetooth' -and $r.State -ne 'On') { try { $setOp = $r.SetStateAsync('On'); $setTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.IsGenericMethod })[0]; $null = $setTask.MakeGenericMethod([Windows.Devices.Radios.RadioAccessStatus]).Invoke($null, @($setOp)).GetAwaiter().GetResult() } catch {} } } } catch {}; " ^
     "try { $sig = '[DllImport(\"user32.dll\")] public static extern bool SystemParametersInfoW(uint a,uint b,IntPtr c,uint d); [DllImport(\"user32.dll\")] public static extern bool LockSetForegroundWindow(uint f); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string c,string w); [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h,int s); [DllImport(\"user32.dll\")] public static extern bool EnableWindow(IntPtr h,bool e); [DllImport(\"user32.dll\",CharSet=CharSet.Unicode)] public static extern bool SendNotifyMessageW(IntPtr h,uint m,IntPtr w,string l);'; " ^
     "$u = Add-Type -MemberDefinition $sig -Name 'UaiWinRestore' -Namespace 'ExamProctor' -PassThru; " ^
     "$gv = [System.Runtime.InteropServices.Marshal]::AllocHGlobal(4); [System.Runtime.InteropServices.Marshal]::WriteInt32($gv, 0x1F); " ^

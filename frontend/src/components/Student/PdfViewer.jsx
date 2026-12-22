@@ -166,27 +166,29 @@ export default function PdfViewer({ filePath, fileInfo, theme = 'light' }) {
             <span>Reload</span>
           </button>
 
-          <button
-            onClick={handleDownload}
-            title="Download PDF"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '5px 9px',
-              fontSize: '11px',
-              fontWeight: 500,
-              backgroundColor: isDark ? '#232541' : '#f1f5f9',
-              color: isDark ? '#e2e8f0' : '#475569',
-              border: `1px solid ${isDark ? '#334155' : '#cbd5e1'}`,
-              borderRadius: '5px',
-              cursor: 'pointer',
-              transition: 'background 0.15s ease',
-            }}
-          >
-            <Download size={12} />
-            <span>Download</span>
-          </button>
+          {!window?.ExamProctorShell?.isKioskLocked && (
+            <button
+              onClick={handleDownload}
+              title="Download PDF"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '5px 9px',
+                fontSize: '11px',
+                fontWeight: 500,
+                backgroundColor: isDark ? '#232541' : '#f1f5f9',
+                color: isDark ? '#e2e8f0' : '#475569',
+                border: `1px solid ${isDark ? '#334155' : '#cbd5e1'}`,
+                borderRadius: '5px',
+                cursor: 'pointer',
+                transition: 'background 0.15s ease',
+              }}
+            >
+              <Download size={12} />
+              <span>Download</span>
+            </button>
+          )}
 
           <button
             onClick={toggleFullscreen}

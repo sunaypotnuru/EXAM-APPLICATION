@@ -402,6 +402,15 @@ ALLOWED_EXTENSIONS = {
     ".gif",
     ".webp",
     ".bmp",
+    ".tsv",
+    ".dat",
+    ".xlsx",
+    ".xls",
+    ".parquet",
+    ".zip",
+    ".gz",
+    ".tar",
+    ".bin",
 }
 
 # Blacklist of dangerous executable file extensions

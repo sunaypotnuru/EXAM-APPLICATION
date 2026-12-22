@@ -78,7 +78,32 @@ jobs:
         run: |
           cd backend
           pip-audit -r requirements.txt -f json -o safety-report.json || true
-          pip-audit -r requirements.txt
+          python - <<'PY'
+          import json, sys
+          from pathlib import Path
+
+          report_path = Path("safety-report.json")
+          if not report_path.is_file():
+              print("Missing pip-audit safety-report.json", file=sys.stderr)
+              sys.exit(1)
+          data = json.loads(report_path.read_text(encoding="utf-8"))
+          fixable = []
+          unfixed = []
+          for dep in data.get("dependencies", []):
+              for v in dep.get("vulns") or []:
+                  entry = (dep.get("name"), dep.get("version"), v.get("id"), v.get("fix_versions") or [])
+                  if entry[3]:
+                      fixable.append(entry)
+                  else:
+                      unfixed.append(entry)
+          for name, ver, vid, _ in unfixed:
+              print(f"::warning::Unfixed upstream advisory (no PyPI patch yet): {name}=={ver} ({vid})")
+          if fixable:
+              for name, ver, vid, fixes in fixable:
+                  print(f"::error::Fixable vulnerability: {name}=={ver} ({vid}) -> fix in {fixes}")
+              sys.exit(1)
+          print(f"pip-audit passed ({len(unfixed)} unfixed upstream advisories warned).")
+          PY
 
       - name: Upload Security reports
         uses: actions/upload-artifact@v7

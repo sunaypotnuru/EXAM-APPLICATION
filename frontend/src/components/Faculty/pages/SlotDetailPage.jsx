@@ -175,7 +175,15 @@ function SlotDetailPageInner({ slotId, tab, focusRoll, go, user }) {
     () => facultyApi.updateSlot(slot.id, { scheduled_start: null }),
     () => 'Scheduled automatic launch stopped. Slot remains in manual DRAFT mode.',
   );
-  const doComplete = () => act(() => facultyApi.complete(slot.id), (r) => `Exam concluded. ${r?.sealed ?? 0} unsubmitted workspace(s) sealed automatically.`);
+  const doComplete = () => act(
+    () => facultyApi.complete(slot.id),
+    (r) => {
+      const fails = Array.isArray(r?.failures) ? r.failures.length : 0;
+      return fails > 0
+        ? `Exam concluded (${r?.sealed ?? 0} sealed, ${fails} could not be auto-sealed).`
+        : `Exam concluded. ${r?.sealed ?? 0} unsubmitted workspace(s) sealed automatically.`;
+    },
+  );
   const doReopen = () => act(() => facultyApi.reopen(slot.id), () => 'Exam re-opened.');
   const doDelete = async () => {
     deletingRef.current = true;

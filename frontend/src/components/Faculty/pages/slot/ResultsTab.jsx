@@ -102,17 +102,27 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
           if (finalJob?.status && !['PENDING', 'PROCESSING', 'RUNNING'].includes(finalJob.status)) break;
         }
         if (!mountedRef.current) return;
-        const count = finalJob?.results ? Object.keys(finalJob.results).length : (finalJob?.done ?? r.total ?? 0);
+        const resultEntries = Object.values(finalJob?.results || {});
+        const count = resultEntries.length || (finalJob?.done ?? r.total ?? 0);
+        const failCount = resultEntries.filter((x) => x && typeof x === 'object' && x.error).length;
         if (finalJob?.status === 'ERROR' || finalJob?.status === 'FAILED') {
           toast(finalJob?.error || 'Batch evaluation failed.', 'error');
         } else if (finalJob?.status && ['PENDING', 'PROCESSING', 'RUNNING'].includes(finalJob.status)) {
           toast(`Evaluation still running (${finalJob.done ?? 0}/${finalJob.total ?? '?'}) — refresh in a few seconds.`, 'info', 5000);
+        } else if (failCount > 0) {
+          toast(`Evaluated ${count - failCount}/${count} submission(s); ${failCount} failed.`, 'warning', 7000);
         } else {
           toast(`Evaluated ${count} submission(s).`, 'success');
         }
       } else {
-        const count = r?.results ? Object.keys(r.results).length : 0;
-        toast(`Evaluated ${count} submission(s).`, 'success');
+        const resultEntries = Object.values(r?.results || {});
+        const count = resultEntries.length;
+        const failCount = resultEntries.filter((x) => x && typeof x === 'object' && x.error).length;
+        if (failCount > 0) {
+          toast(`Evaluated ${count - failCount}/${count} submission(s); ${failCount} failed.`, 'warning', 7000);
+        } else {
+          toast(`Evaluated ${count} submission(s).`, 'success');
+        }
       }
       if (mountedRef.current) {
         reload();
@@ -128,7 +138,7 @@ export default function ResultsTab({ slot, editor, isOwner: isOwnerProp, user, o
     if (savingRoll === c.roll_number) return;
     setSavingRoll(c.roll_number);
     const m = marks[c.roll_number];
-    const rawMarks = m?.marks !== undefined ? m.marks : (c.faculty_marks ?? 0);
+    const rawMarks = m?.marks !== undefined ? m.marks : c.faculty_marks;
     const parsedMarks = (rawMarks === '' || rawMarks == null || isNaN(Number(rawMarks))) ? null : Number(rawMarks);
     try {
       await facultyApi.marks(slot.id, c.roll_number, parsedMarks, m?.remarks ?? subMap[c.roll_number]?.faculty_remarks ?? '');

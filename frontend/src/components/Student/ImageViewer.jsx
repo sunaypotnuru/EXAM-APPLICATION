@@ -197,25 +197,27 @@ export default function ImageViewer({ filePath, fileInfo, theme = 'light' }) {
           >
             <RotateCcw size={13} /> Reset
           </button>
-          <button
-            onClick={handleDownload}
-            title="Download Graph Image"
-            style={{
-              background: '#0284c7',
-              border: 'none',
-              color: '#ffffff',
-              padding: '4px 10px',
-              borderRadius: '4px',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              fontSize: '12px',
-              fontWeight: 600,
-            }}
-          >
-            <Download size={13} /> Download
-          </button>
+          {!window?.ExamProctorShell?.isKioskLocked && (
+            <button
+              onClick={handleDownload}
+              title="Download Graph Image"
+              style={{
+                background: '#0284c7',
+                border: 'none',
+                color: '#ffffff',
+                padding: '4px 10px',
+                borderRadius: '4px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontSize: '12px',
+                fontWeight: 600,
+              }}
+            >
+              <Download size={13} /> Download
+            </button>
+          )}
         </div>
       </div>
 

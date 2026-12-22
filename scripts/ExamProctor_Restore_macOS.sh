@@ -49,7 +49,7 @@ STATE_DIR="$USER_HOME/.uai_exam"
 DOCK_JSON="$STATE_DIR/dock_state.json"
 APP_BIN="/Applications/ExamProctor.app/Contents/MacOS/ExamProctor"
 echo "[1/6] Checking for lingering ExamProctor session..."
-pkill -TERM -f "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor.*(--launch|kiosk)" 2>/dev/null || true
+pkill -TERM -f "/Applications/ExamProctor.app/Contents/MacOS/ExamProctor" 2>/dev/null || true
 sleep 0.3
 
 # 1b. Run bundled ExamProctor.app --restore FIRST while exact pre-exam snapshots still exist

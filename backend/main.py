@@ -440,10 +440,10 @@ async def security_headers(request: Request, call_next):
     host = request.headers.get("host", "").strip()
     if re.match(r"^(?:[A-Za-z0-9.\-]+|\[[0-9A-Fa-f:]+\])(?::\d+)?$", host):
         connect_endpoints = (
-            f"'self' http://{host} ws://{host} https://{host} wss://{host}"
+            f"'self' blob: http://{host} ws://{host} https://{host} wss://{host}"
         )
     else:
-        connect_endpoints = "'self'"
+        connect_endpoints = "'self' blob:"
     # Preserve specific sandbox CSP (e.g. from artifact download endpoints)
     if "Content-Security-Policy" not in response.headers:
         response.headers["Content-Security-Policy"] = (
@@ -3128,10 +3128,39 @@ def _agent_ctx(slot_id: str, roll: str, key: str, fresh: bool = False):
     return slot, cand
 
 
-@app.head("/api/kiosk/installer/{os_name}")
-@app.get("/api/kiosk/installer/{os_name}")
-def download_native_installer(os_name: str, arch: str = "", format: str = ""):
-    """Serve native v2 desktop installers (.exe/.msi/.dmg/.pkg/.deb/.rpm/.AppImage) from release-assets or build out."""
+_AGENT_HASH_FILES = (
+    "app_main.py",
+    "logging_setup.py",
+    "posix_daemon.py",
+    "proctor_agent.py",
+    "proctor_agent_posix.py",
+    "web_shell.py",
+    "windows_service.py",
+)
+_INSTALLER_SHA_CACHE: Dict[str, Tuple[int, int, str]] = {}
+_INSTALLER_SHA_LOCK = threading.Lock()
+
+
+def compute_agent_bundle_hash() -> str:
+    """Compute a deterministic SHA-256 fingerprint across client desktop/agent runtime sources."""
+    h = hashlib.sha256()
+    h.update(APP_VERSION.encode("utf-8"))
+    for fname in _AGENT_HASH_FILES:
+        p = CLIENT_AGENT_DIR / fname
+        h.update(f"\n--{fname}--\n".encode("utf-8"))
+        if p.is_file():
+            try:
+                raw = p.read_bytes().replace(b"\r\n", b"\n")
+                h.update(raw)
+            except OSError:
+                pass
+    return h.hexdigest()[:24]
+
+
+def _resolve_native_installer(
+    os_name: str, arch: str = "", format: str = ""
+) -> Tuple[str, str, Optional[Path]]:
+    """Locate the matching native installer file in release-assets or local build output."""
     clean_os = (os_name or "").strip().lower()
     clean_arch = (arch or "").strip().lower()
     clean_fmt = (format or "").strip().lower().lstrip(".")
@@ -3207,8 +3236,101 @@ def download_native_installer(os_name: str, arch: str = "", format: str = ""):
         for pat in patterns:
             matches = sorted(sdir.glob(pat))
             if matches and matches[0].is_file():
-                fp = matches[0]
-                return FileResponse(str(fp), media_type="application/octet-stream", filename=fp.name)
+                return clean_os, clean_fmt, matches[0]
+    return clean_os, clean_fmt, None
+
+
+def _installer_sha256(fp: Path) -> Tuple[int, str]:
+    st = fp.stat()
+    key = str(fp.resolve())
+    with _INSTALLER_SHA_LOCK:
+        cached = _INSTALLER_SHA_CACHE.get(key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return st.st_size, cached[2]
+    h = hashlib.sha256()
+    with fp.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest().lower()
+    with _INSTALLER_SHA_LOCK:
+        _INSTALLER_SHA_CACHE[key] = (st.st_mtime_ns, st.st_size, digest)
+    return st.st_size, digest
+
+
+@app.get("/api/kiosk/app-manifest")
+def kiosk_app_manifest(
+    os_name: str = "windows",
+    arch: str = "",
+    format: str = "",
+    role: str = "student",
+    current_version: str = "",
+    current_bundle_hash: str = "",
+    current_installer_sha256: str = "",
+):
+    """Return latest native desktop bundle fingerprint, installer checksum, and update status."""
+    clean_role = "faculty" if (role or "").strip().lower() == "faculty" else "student"
+    req_os = (os_name or "windows").strip().lower()
+    if clean_role == "faculty" and not req_os.startswith("faculty-"):
+        if req_os in ("macos", "mac", "darwin"):
+            req_os = "faculty-macos"
+        elif req_os in ("windows", "win"):
+            req_os = "faculty-windows"
+    pref_fmt = (format or "").strip().lower().lstrip(".")
+    if not pref_fmt:
+        pref_fmt = "pkg" if ("mac" in req_os or "darwin" in req_os) else "msi"
+    clean_os, clean_fmt, fp = _resolve_native_installer(req_os, arch=arch, format=pref_fmt)
+    bundle_hash = compute_agent_bundle_hash()
+    cur_ver = (current_version or "").strip()
+    cur_bhash = (current_bundle_hash or "").strip().lower()
+    cur_isha = (current_installer_sha256 or "").strip().lower()
+
+    payload: Dict[str, Any] = {
+        "version": APP_VERSION,
+        "bundle_hash": bundle_hash,
+        "role": clean_role,
+        "os": clean_os,
+        "arch": (arch or "").strip().lower(),
+        "format": clean_fmt,
+        "available": False,
+        "filename": "",
+        "size": 0,
+        "sha256": "",
+        "download_url": "",
+        "update_available": False,
+    }
+    if fp and fp.is_file():
+        sz, sha = _installer_sha256(fp)
+        dl_q = urllib.parse.urlencode(
+            {k: v for k, v in (("arch", arch), ("format", fp.suffix.lstrip(".") or clean_fmt)) if v}
+        )
+        dl_url = f"/api/kiosk/installer/{clean_os}" + (f"?{dl_q}" if dl_q else "")
+        already_applied = bool(cur_isha and cur_isha == sha)
+        ver_differs = bool(cur_ver and cur_ver != APP_VERSION)
+        hash_differs = bool(cur_bhash and cur_bhash != bundle_hash)
+        payload.update(
+            {
+                "available": True,
+                "filename": fp.name,
+                "format": fp.suffix.lstrip(".").lower() or clean_fmt,
+                "size": sz,
+                "sha256": sha,
+                "download_url": dl_url,
+                "update_available": bool((ver_differs or hash_differs) and not already_applied),
+            }
+        )
+    return payload
+
+
+@app.head("/api/kiosk/installer/{os_name}")
+@app.get("/api/kiosk/installer/{os_name}")
+def download_native_installer(os_name: str, arch: str = "", format: str = ""):
+    """Serve native v2 desktop installers (.exe/.msi/.dmg/.pkg/.deb/.rpm/.AppImage) from release-assets or build out."""
+    clean_os, _clean_fmt, fp = _resolve_native_installer(os_name, arch=arch, format=format)
+    if fp and fp.is_file():
+        return FileResponse(str(fp), media_type="application/octet-stream", filename=fp.name)
     raise HTTPException(
         404,
         f"Native installer for '{clean_os}' has not been packaged on this server yet.",
@@ -5635,6 +5757,7 @@ def cand_incident_note(
 def slot_lock_all(slot_id: str, req: ReasonReq, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
+    _assert_live_proctoring_allowed(slot)
     reason = (req.reason or "Locked by invigilator (All workstations)").strip()
     cands = repo.select("candidates", {"slot_id": slot["id"]})
     locked = 0
@@ -6008,6 +6131,7 @@ def slot_extend(slot_id: str, req: MinutesReq, user=Depends(faculty_auth)):
 def slot_message(slot_id: str, req: MessageReq, user=Depends(faculty_auth)):
     slot = service.require_slot(slot_id)
     _assert_slot_access(slot, user)
+    _assert_live_proctoring_allowed(slot)
     return {
         "message": service.send_message(
             slot_id, req.message, user, announce_audio=bool(req.announce_audio)
@@ -6594,6 +6718,16 @@ def _build_export_zip_file(slot_id: str) -> str:
                 zf.writestr(
                     f"{base}/QUESTION.txt", f"{q['title']}\n\n{q['description']}\n"
                 )
+                if q.get("question_paper_pdf_b64"):
+                    pdf_name = re.sub(
+                        r"[^A-Za-z0-9._\- ]+",
+                        "_",
+                        str(q.get("question_paper_pdf_name") or f"Question_Paper_{q['set_code']}.pdf"),
+                    )[:120]
+                    zf.writestr(
+                        f"{base}/{pdf_name}",
+                        _decode_draft_content(q["question_paper_pdf_b64"]),
+                    )
                 if q.get("questions"):
                     zf.writestr(
                         f"{base}/mcq_questions.json",
@@ -7808,6 +7942,9 @@ def delete_faculty_user(email: str, user=Depends(super_admin)):
     email = email.lower()
     if email == user["email"]:
         raise HTTPException(400, "You cannot delete your own account.")
+    existing = repo.select("faculty_users", {"email": email}, limit=1)
+    if not existing:
+        raise HTTPException(404, "User not found.")
     repo.delete("faculty_users", {"email": email})
     repo.delete("system_settings", {"key": _faculty_avatar_key(email)})
     _invalidate_faculty_cache(email)

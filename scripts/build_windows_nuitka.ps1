@@ -92,11 +92,28 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Icon generation failed" }
 
   $BuildConfigPath = Join-Path $RepoRoot "client_agent\_build_config.py"
+  $AgentHashPy = @'
+import hashlib, pathlib
+root = pathlib.Path(r"__REPO_ROOT__") / "client_agent"
+files = ("app_main.py","logging_setup.py","posix_daemon.py","proctor_agent.py","proctor_agent_posix.py","web_shell.py","windows_service.py")
+h = hashlib.sha256()
+h.update("__VER__".encode("utf-8"))
+for fn in files:
+    p = root / fn
+    h.update(f"\n--{fn}--\n".encode("utf-8"))
+    if p.is_file():
+        h.update(p.read_bytes().replace(b"\r\n", b"\n"))
+print(h.hexdigest()[:24])
+'@.Replace("__REPO_ROOT__", $RepoRoot).Replace("__VER__", $CleanVer)
+  $BundleHash = ($AgentHashPy | & $PyExe -).Trim()
+  $BuildStamp = (Get-Date).ToUniversalTime().ToString("yyyyMMddHHmmss")
   $EscapedUrl = $DefaultServerUrl.Replace('\', '\\').Replace('"', '\"')
   @"
 # Auto-generated during native build; do not commit production URLs.
 DEFAULT_SERVER_URL = "$EscapedUrl"
 BUILD_VERSION = "$CleanVer"
+BUILD_ID = "$BuildStamp"
+AGENT_BUNDLE_HASH = "$BundleHash"
 APP_ROLE = "student"
 "@ | Set-Content -Path $BuildConfigPath -Encoding UTF8
 
@@ -176,6 +193,8 @@ APP_ROLE = "student"
 # Auto-generated during native build; do not commit production URLs.
 DEFAULT_SERVER_URL = "$EscapedUrl"
 BUILD_VERSION = "$CleanVer"
+BUILD_ID = "$BuildStamp"
+AGENT_BUNDLE_HASH = "$BundleHash"
 APP_ROLE = "faculty"
 "@ | Set-Content -Path $BuildConfigPath -Encoding UTF8
 

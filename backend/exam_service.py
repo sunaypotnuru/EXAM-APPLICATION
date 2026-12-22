@@ -1592,6 +1592,7 @@ class ExamService:
                 qs["files"],
                 qs["test_cases"],
                 qs.get("questions"),
+                existing_files=qs.get("files") or [],
             )
         with self._cache_lock:
             self._slots_overview_cache = None
@@ -3203,6 +3204,11 @@ class ExamService:
             }
             saved = repo.upsert("final_submissions", row, "slot_id,roll_number")[0]
 
+            paused_total = int(cand.get("paused_total_secs") or 0)
+            if cand.get("is_paused") and cand.get("pause_started_at"):
+                ps = parse_ts(cand.get("pause_started_at"))
+                if ps is not None:
+                    paused_total += max(0, int((_now() - ps).total_seconds()))
             cand = self._update_candidate(
                 slot["id"],
                 cand["roll_number"],
@@ -3211,6 +3217,7 @@ class ExamService:
                     "end_time": now,
                     "is_paused": False,
                     "pause_started_at": None,
+                    "paused_total_secs": paused_total,
                     "active_session_id": "",
                 },
             )
@@ -4839,6 +4846,11 @@ class ExamService:
                 "Only Exam Dept, Super Admin, or Admin-authorized faculty can publish individual student transcripts.",
             )
         slot = self.require_slot(slot_id)
+        if str((actor or {}).get("role") or "").upper() == "FACULTY" and not self.is_slot_owner(slot, actor):
+            raise ServiceError(
+                403,
+                "Only the owning faculty or Exam Dept / Super Admin can publish individual student transcripts.",
+            )
         clean_roll = (roll or "").strip().upper()
         with self.slot_lock_for(slot["id"]):
             slot = self.require_slot(slot["id"])
@@ -6092,20 +6104,19 @@ th{{background:#f1f5f9;}}
 
     # ------------------------------------------------------------------ drafts
     def ensure_starter_files(self, slot, cand) -> None:
-        if (
-            repo.count(
-                "code_drafts",
-                {"slot_id": slot["id"], "roll_number": cand["roll_number"]},
-            )
-            > 0
-        ):
-            return
+        existing_rows = repo.select(
+            "code_drafts",
+            {"slot_id": slot["id"], "roll_number": cand["roll_number"]},
+            columns="file_path",
+        )
+        existing_paths = {d["file_path"] for d in existing_rows if d.get("file_path")}
         qs = repo.select(
             "question_sets", {"id": f"{slot['id']}:{cand['assigned_set']}"}, limit=1
         )
         files = (qs[0].get("files") if qs else None) or []
         now = utcnow()
         rows = []
+        cand_active = str(cand.get("status") or "").upper() == "ACTIVE"
         for f in files:
             if not isinstance(f, dict):
                 continue
@@ -6114,6 +6125,12 @@ th{{background:#f1f5f9;}}
             try:
                 path = safe_rel_path(f["file_path"])
             except (ValueError, KeyError):
+                continue
+            # Never resurrect editable files deleted by an already-active student,
+            # but always ensure missing read-only datasets or pre-start starter files exist.
+            if path in existing_paths:
+                continue
+            if cand_active and existing_paths and not f.get("read_only"):
                 continue
             rows.append(
                 {
@@ -6413,6 +6430,11 @@ th{{background:#f1f5f9;}}
                 self.get_candidate(slot["id"], cand["roll_number"], fresh=True) or cand
             )
             self.assert_can_work(slot, fresh_cand, "delete a file")
+            if not slot.get("allow_file_create", True):
+                raise ServiceError(
+                    403,
+                    "Deleting workspace files is disabled for this exam.",
+                )
             cand = fresh_cand
             path = safe_rel_path(path)
             ro_paths = self._read_only_paths(slot, cand)
@@ -6446,6 +6468,11 @@ th{{background:#f1f5f9;}}
                 self.get_candidate(slot["id"], cand["roll_number"], fresh=True) or cand
             )
             self.assert_can_work(slot, fresh_cand, "rename a file")
+            if not slot.get("allow_file_create", True):
+                raise ServiceError(
+                    403,
+                    "Renaming workspace files is disabled for this exam.",
+                )
             cand = fresh_cand
             old, new = safe_rel_path(old), safe_rel_path(new)
             if old == new:
@@ -7711,6 +7738,11 @@ th{{background:#f1f5f9;}}
             agent_info["session_epoch"] = int(agent_info.get("session_epoch") or 0) + 1
             agent_info.pop("pinned_ip", None)
             agent_info.pop("vm", None)
+            paused_total = int(cand.get("paused_total_secs") or 0)
+            if cand.get("is_paused") and cand.get("pause_started_at"):
+                ps = parse_ts(cand.get("pause_started_at"))
+                if ps is not None:
+                    paused_total += max(0, int((_now() - ps).total_seconds()))
             cand = self._update_candidate(
                 slot["id"],
                 clean_roll,
@@ -7720,6 +7752,7 @@ th{{background:#f1f5f9;}}
                     "last_ip": "",
                     "is_paused": False,
                     "pause_started_at": None,
+                    "paused_total_secs": paused_total,
                     "is_locked": False,
                     "lock_reason": "",
                     "agent_info": agent_info,
@@ -7797,6 +7830,11 @@ th{{background:#f1f5f9;}}
             agent_info.pop("vm", None)
 
             old = cand.get("active_session_id")
+            paused_total = int(cand.get("paused_total_secs") or 0)
+            if cand.get("is_paused") and cand.get("pause_started_at"):
+                ps = parse_ts(cand.get("pause_started_at"))
+                if ps is not None:
+                    paused_total += max(0, int((_now() - ps).total_seconds()))
             cand = self._update_candidate(
                 slot["id"],
                 clean_roll,
@@ -7806,6 +7844,7 @@ th{{background:#f1f5f9;}}
                     "last_ip": "",
                     "is_paused": False,
                     "pause_started_at": None,
+                    "paused_total_secs": paused_total,
                     "is_locked": False,
                     "lock_reason": "",
                     "agent_info": agent_info,

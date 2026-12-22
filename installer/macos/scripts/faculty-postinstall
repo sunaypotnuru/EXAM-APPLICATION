@@ -11,4 +11,16 @@ if [ -x "$LSREGISTER" ] && [ -d "/Applications/ExamProctor Faculty.app" ]; then
   "$LSREGISTER" -f -R -trusted "/Applications/ExamProctor Faculty.app" >/dev/null 2>&1 || true
 fi
 
+if [ -z "${CI:-}" ] && [ -d "/Applications/ExamProctor Faculty.app" ] && [ -e "/dev/console" ]; then
+  CONSOLE_UID="$(stat -f "%u" /dev/console 2>/dev/null || echo 0)"
+  CONSOLE_USER="$(stat -f "%Su" /dev/console 2>/dev/null || true)"
+  if [ "${CONSOLE_UID:-0}" -gt 0 ] && launchctl print "gui/${CONSOLE_UID}" >/dev/null 2>&1; then
+    if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
+      launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" open -a "/Applications/ExamProctor Faculty.app" >/dev/null 2>&1 || launchctl asuser "$CONSOLE_UID" open -a "/Applications/ExamProctor Faculty.app" >/dev/null 2>&1 || true
+    else
+      launchctl asuser "$CONSOLE_UID" open -a "/Applications/ExamProctor Faculty.app" >/dev/null 2>&1 || true
+    fi
+  fi
+fi
+
 exit 0
