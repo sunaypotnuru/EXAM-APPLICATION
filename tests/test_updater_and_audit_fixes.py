@@ -558,10 +558,22 @@ def test_server_downtime_auto_pause_compensation_and_updater_plist(client, fac):
     main.repo.update("candidates", {"start_time": ten_min_ago, "paused_total_secs": 0, "is_paused": True, "pause_started_at": three_min_ago}, {"slot_id": sid, "roll_number": "DT_PAUSED"})
     main.repo.upsert("system_settings", {"key": "server_last_alive_at", "value": three_min_ago, "updated_at": three_min_ago}, "key")
 
-    res = main.service.compensate_server_downtime()
-    assert res["compensated"] is True
-    assert 175 <= res["downtime_secs"] <= 190
-    assert res["affected"] == 1
+    # Snapshot other LAUNCHED slots' active candidates so this test leaves shared DB untouched
+    other_active_backup = []
+    for sl in main.repo.select("exam_slots", {"status": "LAUNCHED"}):
+        if sl["id"] == sid:
+            continue
+        for oc in main.repo.select("candidates", {"slot_id": sl["id"], "status": "ACTIVE"}, limit=5000):
+            other_active_backup.append((sl["id"], oc["roll_number"], int(oc.get("paused_total_secs") or 0)))
+
+    try:
+        res = main.service.compensate_server_downtime()
+        assert res["compensated"] is True
+        assert 175 <= res["downtime_secs"] <= 190
+        assert res["affected"] >= 1
+    finally:
+        for osid, oroll, opaused in other_active_backup:
+            main.repo.update("candidates", {"paused_total_secs": opaused}, {"slot_id": osid, "roll_number": oroll})
 
     c_act = main.service.get_candidate(sid, "DT_ACTIVE", fresh=True)
     c_pau = main.service.get_candidate(sid, "DT_PAUSED", fresh=True)
