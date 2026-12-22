@@ -194,6 +194,9 @@ def _equivalent_loopback_origins(origin: str) -> Tuple[str, ...]:
     return tuple(out)
 
 
+_CHROMIUM_PDF_EXTENSION_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/"
+
+
 def is_url_allowed(
     target_url: str,
     allowed_origin: str,
@@ -205,6 +208,10 @@ def is_url_allowed(
         return False
     parsed = urlparse(raw)
     scheme = parsed.scheme.lower()
+    if scheme == "chrome-extension":
+        # Allow Chromium's built-in internal PDFium viewer extension resources so
+        # embedded <iframe src="blob:..."> PDF question papers render cleanly.
+        return raw.lower().startswith(_CHROMIUM_PDF_EXTENSION_PREFIX)
     if scheme in ("blob", "data"):
         # Allow embedded blob:/data: resources (Monaco workers, canvas snapshots);
         # reject nested external URL payloads inside blob: except our origin.
@@ -1375,6 +1382,9 @@ def launch_kiosk_shell(
             if not is_url_allowed(url_str, origin):
                 _LOG.warning("Blocked navigation outside exam origin: %s", url_str)
                 return False
+            if is_main_frame and url_str.strip().lower().startswith("chrome-extension://"):
+                _LOG.warning("Blocked top-level chrome-extension navigation: %s", url_str[:80])
+                return False
             if is_main_frame and url_str.strip().lower() == "about:srcdoc":
                 _LOG.warning("Blocked top-level about:srcdoc navigation in exam frame")
                 return False
@@ -1470,21 +1480,25 @@ def launch_kiosk_shell(
                     snap["input_monitoring"] = "granted" if _pap.MacEventTap.input_monitoring_trusted() else "denied"
                     snap["screen_recording"] = "granted" if _pap.MacEventTap.screen_recording_trusted() else "denied"
                     snap["bluetooth"] = _pap.MacEventTap.bluetooth_authorization_status()
-                if cam_cls is not None and hasattr(app, "checkPermission"):
-                    try:
-                        snap["camera"] = self._qt_perm_status_str(app.checkPermission(cam_cls()))
-                    except Exception:
-                        snap["camera"] = "undetermined"
-                if mic_cls is not None and hasattr(app, "checkPermission"):
-                    try:
-                        snap["microphone"] = self._qt_perm_status_str(app.checkPermission(mic_cls()))
-                    except Exception:
-                        snap["microphone"] = "undetermined"
                 if _pap is not None and hasattr(_pap.MacEventTap, "media_authorization_status"):
-                    if snap.get("camera") in (None, "", "undetermined"):
-                        snap["camera"] = _pap.MacEventTap.media_authorization_status("camera")
-                    if snap.get("microphone") in (None, "", "undetermined"):
-                        snap["microphone"] = _pap.MacEventTap.media_authorization_status("microphone")
+                    snap["camera"] = _pap.MacEventTap.media_authorization_status("camera")
+                    snap["microphone"] = _pap.MacEventTap.media_authorization_status("microphone")
+                if cam_cls is not None and hasattr(app, "checkPermission") and snap.get("camera") in (None, "", "undetermined"):
+                    try:
+                        qt_cam = self._qt_perm_status_str(app.checkPermission(cam_cls()))
+                        if qt_cam == "granted" or not snap.get("camera"):
+                            snap["camera"] = qt_cam
+                    except Exception:
+                        pass
+                if mic_cls is not None and hasattr(app, "checkPermission") and snap.get("microphone") in (None, "", "undetermined"):
+                    try:
+                        qt_mic = self._qt_perm_status_str(app.checkPermission(mic_cls()))
+                        if qt_mic == "granted" or not snap.get("microphone"):
+                            snap["microphone"] = qt_mic
+                    except Exception:
+                        pass
+                snap.setdefault("camera", "undetermined")
+                snap.setdefault("microphone", "undetermined")
             elif os.name == "nt":
                 try:
                     import proctor_agent as _pa  # type: ignore
@@ -1560,6 +1574,7 @@ def launch_kiosk_shell(
                         import proctor_agent_posix as _pap  # type: ignore
                     except Exception:
                         _pap = None
+                    av_st = "unknown"
                     if _pap is not None and hasattr(_pap.MacEventTap, "media_authorization_status"):
                         av_st = _pap.MacEventTap.media_authorization_status(cur)
                         if av_st == "granted":
@@ -1578,9 +1593,9 @@ def launch_kiosk_shell(
                             return
                         done_state["done"] = True
                         try:
-                            if status_val == _Qt.PermissionStatus.Denied:
+                            if status_val == _Qt.PermissionStatus.Denied and av_st != "undetermined":
                                 _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
-                            elif (status_val is None or status_val == _Qt.PermissionStatus.Undetermined) and _pap is not None and hasattr(_pap.MacEventTap, "request_media_access"):
+                            elif (status_val is None or status_val in (_Qt.PermissionStatus.Undetermined, _Qt.PermissionStatus.Denied)) and _pap is not None and hasattr(_pap.MacEventTap, "request_media_access"):
                                 av_res = _pap.MacEventTap.request_media_access(cur)
                                 if av_res == "denied":
                                     _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
@@ -1602,9 +1617,13 @@ def launch_kiosk_shell(
                             _req_qt_media(rest)
                             return
                         if cur_st == _Qt.PermissionStatus.Denied:
-                            _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
-                            _req_qt_media(rest)
-                            return
+                            if av_st != "undetermined":
+                                _open_mac_settings("Privacy_Camera" if cur == "camera" else "Privacy_Microphone")
+                                _req_qt_media(rest)
+                                return
+                            # Qt permissions plugin absent or unlinked while AVFoundation is undetermined:
+                            # fall through to direct AVFoundation capture request below.
+                            raise RuntimeError("Qt permission plugin reported Denied while AVFoundation undetermined")
                         QTimer.singleShot(10000, lambda: _advance(None))
                         try:
                             app.requestPermission(perm_cls(), self, _on_perm)
@@ -1650,7 +1669,7 @@ def launch_kiosk_shell(
                             _open_mac_settings("Privacy_ScreenCapture")
                     if norm in ("bluetooth", "all") and _pap.MacEventTap.bluetooth_authorization_status() != "granted":
                         bt_after = _pap.MacEventTap.request_bluetooth_access()
-                        if bt_after == "denied" or (bt_after != "granted" and norm == "bluetooth"):
+                        if bt_after != "granted":
                             _open_mac_settings("Privacy_Bluetooth")
             elif os.name == "nt":
                 try:
@@ -2219,7 +2238,9 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             try:
                 url_str = event.url().toString() if hasattr(event, "url") else ""
                 file_str = event.file() if hasattr(event, "file") else ""
-                target = url_str or ""
+                if not file_str and hasattr(event, "url") and hasattr(event.url(), "isLocalFile") and event.url().isLocalFile():
+                    file_str = event.url().toLocalFile()
+                target = url_str if url_str.lower().startswith("examproctor://") else ""
                 if not target and file_str and os.path.isfile(file_str):
                     from urllib.parse import quote as _url_quote
 
@@ -2380,7 +2401,8 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             settings.setAttribute(QWebEngineSettings.WebAttribute.FullScreenSupportEnabled, True)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, False)
-            settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, bool(is_faculty_role))
+            # Chromium's internal PDFium viewer plugin requires PluginsEnabled alongside PdfViewerEnabled.
+            settings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
             settings.setAttribute(QWebEngineSettings.WebAttribute.AllowRunningInsecureContent, False)
             settings.setAttribute(QWebEngineSettings.WebAttribute.ScreenCaptureEnabled, False)
             if is_faculty_role:
@@ -2693,6 +2715,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             effective = bool(locked) or self._kiosk_locked or bool(getattr(self._native_bridge, "_transition_busy", False))
             self._controls_locked = effective
             self._sync_shortcut_guards()
+            self._sync_mac_menubar()
             if hasattr(self, "_titlebar"):
                 self._titlebar.set_controls_locked(effective)
 
@@ -2907,6 +2930,7 @@ a.btn.primary{{background:#2563eb;border-color:#3b82f6;color:#fff}}
             popup_page = HardenedExamPage(self._profile, popup_view)
             psettings = popup_page.settings()
             psettings.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
+            psettings.setAttribute(QWebEngineSettings.WebAttribute.PluginsEnabled, True)
             if hasattr(QWebEngineSettings.WebAttribute, "PdfViewerEnabled"):
                 psettings.setAttribute(QWebEngineSettings.WebAttribute.PdfViewerEnabled, True)
             popup_view.setPage(popup_page)
@@ -3026,10 +3050,29 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                 return
             try:
                 mb = self.menuBar()
-                if self._kiosk_locked:
+                if self._kiosk_locked or getattr(self, "_controls_locked", False):
                     mb.clear()
-                    mb.setVisible(False)
-                    self._mac_edit_menu = None
+                    # Keep minimal Edit menu responder items disabled/invisible from top bar only in full kiosk
+                    if self._kiosk_locked:
+                        mb.setVisible(False)
+                        edit_menu = mb.addMenu("Edit")
+                        edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
+                        edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
+                        edit_menu.addAction("Cut", QKeySequence.StandardKey.Cut, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Cut))
+                        edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
+                        edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+                        self._mac_edit_menu = None
+                    else:
+                        # Controls locked during portal->kiosk transition: disable Reload/Close actions to avoid QShortcut ambiguity
+                        self._mac_edit_menu = None
+                        edit_menu = mb.addMenu("Edit")
+                        edit_menu.addAction("Undo", QKeySequence.StandardKey.Undo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Undo))
+                        edit_menu.addAction("Redo", QKeySequence.StandardKey.Redo, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Redo))
+                        edit_menu.addAction("Cut", QKeySequence.StandardKey.Cut, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Cut))
+                        edit_menu.addAction("Copy", QKeySequence.StandardKey.Copy, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Copy))
+                        edit_menu.addAction("Paste", QKeySequence.StandardKey.Paste, lambda: self._page.triggerAction(QWebEnginePage.WebAction.Paste))
+                        edit_menu.addAction("Select All", QKeySequence.StandardKey.SelectAll, lambda: self._page.triggerAction(QWebEnginePage.WebAction.SelectAll))
+                        mb.setVisible(True)
                 else:
                     if getattr(self, "_mac_edit_menu", None) is None:
                         mb.clear()
@@ -3399,11 +3442,15 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
         def _exit_macos_native_fullscreen(self) -> None:
             if sys.platform != "darwin":
                 return
+            qt_initiated_exit = False
             try:
                 if self.isFullScreen():
                     self.showNormal()
+                    qt_initiated_exit = True
             except Exception:
                 pass
+            if qt_initiated_exit:
+                return
             if (app.platformName() or "").lower() != "cocoa":
                 return
             try:
@@ -3567,6 +3614,7 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
                         self.showFullScreen()
                         self.show()
                     self._apply_resolved_icon()
+                    self._connect_screen_changed_signal()
                     self._refresh_webengine_surface_and_focus()
                     self._curtains.set_active(True)
                     _set_windows_awake_state(True)
@@ -3973,15 +4021,56 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
     except Exception:
         pass
 
+    _sig_notifier = None
+    _sig_pair = None
+    _prev_wakeup_fd = None
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         import signal as _sig
+        import socket as _sock
+        from PySide6.QtCore import QSocketNotifier as _QSocketNotifier
+
+        _pending_sig = [0]
+
+        def _handle_sig_on_main_loop() -> None:
+            if _sig_pair is not None:
+                try:
+                    _sig_pair[0].recv(64)
+                except Exception:
+                    pass
+            sig_n = _pending_sig[0]
+            _trigger_os_shutdown(f"signal_{sig_n}")
+            app.quit()
+
+        try:
+            _sig_pair = _sock.socketpair()
+            _sig_pair[0].setblocking(False)
+            _sig_pair[1].setblocking(False)
+            _prev_wakeup_fd = _sig.set_wakeup_fd(_sig_pair[1].fileno(), warn_on_full_buffer=False)
+            _sig_notifier = _QSocketNotifier(_sig_pair[0].fileno(), _QSocketNotifier.Type.Read, app)
+            _sig_notifier.activated.connect(_handle_sig_on_main_loop)
+        except Exception:
+            _sig_notifier = None
+            if _prev_wakeup_fd is not None:
+                try:
+                    _sig.set_wakeup_fd(_prev_wakeup_fd)
+                except Exception:
+                    pass
+                _prev_wakeup_fd = None
+            if _sig_pair is not None:
+                for _sd in _sig_pair:
+                    try:
+                        _sd.close()
+                    except Exception:
+                        pass
+                _sig_pair = None
 
         def _on_os_signal(signum: int, _frame: Any) -> None:
-            _trigger_os_shutdown(f"signal_{signum}")
-            try:
-                QTimer.singleShot(0, app.quit)
-            except Exception:
-                pass
+            _pending_sig[0] = signum
+            if _sig_notifier is None and _sig_pair is None:
+                try:
+                    QTimer.singleShot(0, lambda s=signum: (_trigger_os_shutdown(f"signal_{s}"), app.quit()))
+                except Exception:
+                    pass
 
         for _sig_name in ("SIGTERM", "SIGHUP"):
             _sig_num = getattr(_sig, _sig_name, None)
@@ -3995,6 +4084,23 @@ function retryConnect(){{window.location.href={_json.dumps(start_url)};}}
     try:
         return int(app.exec())
     finally:
+        if _prev_wakeup_fd is not None:
+            try:
+                import signal as _sig
+                _sig.set_wakeup_fd(_prev_wakeup_fd)
+            except Exception:
+                pass
+        if _sig_notifier is not None:
+            try:
+                _sig_notifier.setEnabled(False)
+            except Exception:
+                pass
+        if _sig_pair is not None:
+            for _sd in _sig_pair:
+                try:
+                    _sd.close()
+                except Exception:
+                    pass
         for _sig_num, _old_h in _prev_sig_handlers.items():
             try:
                 import signal as _sig

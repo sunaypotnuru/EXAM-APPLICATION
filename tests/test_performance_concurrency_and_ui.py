@@ -289,3 +289,133 @@ console.log(JSON.stringify({ ok: true, fig: fig.insertText, scat: scat.insertTex
     assert res.returncode == 0, f"Node check failed: {res.stderr}\n{res.stdout}"
     data = json.loads(res.stdout.strip())
     assert data["ok"] is True
+
+
+def test_hardware_adaptive_scaling_limits():
+    """Verify hardcoded small execution/session caps were replaced with hardware-scaled limits."""
+    import config as cfg
+    import polyglot_sandbox as ps
+
+    assert cfg._detect_total_ram_mb() >= 1024
+    assert cfg.MAX_CONCURRENT_COMPILATIONS >= 12
+    assert cfg.MAX_CONCURRENT_EXECUTIONS >= (256 if cfg._detect_total_ram_mb() >= 4096 else 128)
+    assert cfg.MAX_INTERACTIVE_SESSIONS >= 1024
+    assert ps.MAX_INTERACTIVE_SESSIONS == cfg.MAX_INTERACTIVE_SESSIONS
+
+    compose_path = PROJECT_ROOT / "docker-compose.yml"
+    if compose_path.exists():
+        compose_txt = compose_path.read_text(encoding="utf-8")
+        assert "${SERVER_CPUS:-12.0}" in compose_txt
+        assert "${SERVER_MEMORY_LIMIT:-10G}" in compose_txt
+
+
+def test_save_drafts_total_count_and_active_cand_files_priority(client, fac):
+    """Verify save_drafts broadcasts total_draft_files and ACTIVE candidates see live drafts, not stale final zip."""
+    import base64
+    import io
+    import zipfile
+    import database as db
+    from conftest import auth, student_login
+
+    assert (
+        client.post(
+            "/api/faculty/students",
+            headers=fac,
+            json={"roll_number": "SAVE01", "full_name": "Save Test", "year": "1st Year", "password": "pw1"},
+        ).status_code
+        == 200
+    )
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "SCALE-SAVE-01",
+            "exam_title": "Save Resilience Slot",
+            "faculty_in_charge": "Dr. Save",
+            "target_year": "1st Year",
+            "entry_password": "enter",
+            "viva_password": "viva",
+            "finish_password": "done",
+            "duration_mins": 60,
+            "num_sets": 1,
+            "max_violations": 10,
+            "require_agent": False,
+            "allowed_languages": ["c"],
+            "rolls": ["SAVE01"],
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot_id = r_slot.json()["slot"]["id"]
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+
+    hdr = auth(student_login(client, "SCALE-SAVE-01", "SAVE01", "pw1", "enter"))
+    assert client.post("/api/student/start", headers=hdr).status_code == 200
+
+    # Save two files initially
+    r1 = client.post(
+        "/api/student/save",
+        headers=hdr,
+        json={
+            "files": [
+                {"file_path": "main.c", "file_content": "int main(){return 0;}"},
+                {"file_path": "helper.c", "file_content": "int h(){return 1;}"},
+            ]
+        },
+    )
+    assert r1.status_code == 200, r1.text
+
+    # Inject a stale final_submissions row while candidate stays ACTIVE (simulating reopened candidate)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("stale_old.c", "// old submission")
+
+    db.repo.upsert(
+        "final_submissions",
+        {
+            "id": "f_stale_save01",
+            "slot_id": slot_id,
+            "roll_number": "SAVE01",
+            "exam_lab_id": "SCALE-SAVE-01",
+            "student_name": "Save Test",
+            "assigned_set": "SET_A",
+            "total_files": 1,
+            "layer1_preview": "{}",
+            "layer2_zip_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+            "metadata_json": {},
+            "hmac_signature": "old_sha",
+            "raw_container": "",
+            "submit_mode": "MANUAL",
+            "submitted_by": "SAVE01",
+            "status": "VERIFIED",
+            "evaluation": {},
+            "submitted_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        },
+        "slot_id,roll_number",
+    )
+
+    # Save 1 additional file -> verify server still reports total live drafts accurately in cand_files
+    r2 = client.post(
+        "/api/student/save",
+        headers=hdr,
+        json={"files": [{"file_path": "extra.c", "file_content": "int e(){return 2;}"}]},
+    )
+    assert r2.status_code == 200, r2.text
+
+    # Faculty cand_files must serve live code_drafts (main.c, helper.c, extra.c) while candidate is ACTIVE
+    rf = client.get(f"/api/faculty/slots/{slot_id}/candidates/SAVE01/files", headers=fac)
+    assert rf.status_code == 200, rf.text
+    names = {f["file_path"] for f in rf.json()["files"]}
+    assert {"main.c", "helper.c", "extra.c"}.issubset(names)
+    assert "stale_old.c" not in names
+
+    # Verify StudentView.jsx + CandidateDrawer.jsx + MonitorTab.jsx resilience markers
+    sv = (PROJECT_ROOT / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
+    assert "contentsRef" in sv
+    assert "savePromiseRef" in sv
+    assert "lastPerFileErr" in sv
+    cd = (PROJECT_ROOT / "frontend" / "src" / "components" / "Faculty" / "CandidateDrawer.jsx").read_text(encoding="utf-8")
+    assert "pickPreferredFile" in cd
+    mt = (PROJECT_ROOT / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "MonitorTab.jsx").read_text(encoding="utf-8")
+    assert "total_draft_files" in mt
+

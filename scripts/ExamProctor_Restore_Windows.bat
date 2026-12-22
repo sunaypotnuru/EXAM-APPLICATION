@@ -126,16 +126,8 @@ if exist "%ProgramData%\ExamProctor\state\touchpad_lock_backup.json" (
 for %%H in (HKCU HKLM) do (
     for %%T in (
         ThreeFingerSlideEnabled FourFingerSlideEnabled ThreeFingerTapEnabled FourFingerTapEnabled
-        ThreeFingerSwipeEnabled FourFingerSwipeEnabled ThreeFingerSlideHorzAction ThreeFingerSlideVertAction
-        FourFingerSlideHorzAction FourFingerSlideVertAction ThreeFingerTapAction FourFingerTapAction
-        ThreeFingerHorzAction ThreeFingerUpAction ThreeFingerDownAction
-        FourFingerHorzAction FourFingerUpAction FourFingerDownAction EnableEdgy AllowEdgeSwipe
+        ThreeFingerSwipeEnabled FourFingerSwipeEnabled EnableEdgy AllowEdgeSwipe
     ) do (
-        reg query "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" >nul 2>&1 && (
-            reg add "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" /t REG_DWORD /d 1 /f >nul 2>&1
-        )
-    )
-    for %%T in (ThreeFingerSlideEnabled FourFingerSlideEnabled ThreeFingerTapEnabled FourFingerTapEnabled ThreeFingerSwipeEnabled FourFingerSwipeEnabled EnableEdgy AllowEdgeSwipe) do (
         reg add "%%H\Software\Microsoft\Windows\CurrentVersion\PrecisionTouchPad" /v "%%T" /t REG_DWORD /d 1 /f >nul 2>&1
     )
     for %%P in (
@@ -229,7 +221,7 @@ for %%H in (HKCU HKLM) do (
 )
 tasklist /FI "IMAGENAME eq ExamProctor.exe" 2>nul | find /I "ExamProctor.exe" >nul
 if errorlevel 1 (
-    for %%F in (recovery_checkpoint.json touchpad_lock_backup.json orig_bt_radio.json notification_state.json) do (
+    for %%F in (recovery_checkpoint.json touchpad_lock_backup.json orig_bt_radio.json notification_state.json services_backup.json) do (
         if exist "%ProgramData%\ExamProctor\state\%%F" del /F /Q "%ProgramData%\ExamProctor\state\%%F" >nul 2>&1
         if exist "%ProgramData%\ExamProctor\%%F" del /F /Q "%ProgramData%\ExamProctor\%%F" >nul 2>&1
     )

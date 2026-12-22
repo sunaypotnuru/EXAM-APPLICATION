@@ -60,7 +60,7 @@ except Exception:
 
 _LOG = get_logger("app_main")
 
-DEFAULT_SERVER_URL = "http://10.0.11.155:8473"
+DEFAULT_SERVER_URL = "http://10.0.11.154:8473"
 
 
 @dataclass

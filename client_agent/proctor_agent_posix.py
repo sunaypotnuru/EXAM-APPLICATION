@@ -731,8 +731,8 @@ def mac_key_policy(code: int, flags: int, browser_fg: bool, char: str = "") -> B
         return ("TAB_SWITCH_ATTEMPT", "Cmd+Opt+Arrow / Cmd+([ / ]) (tab/history switch) blocked", "Switching tabs is not allowed.")
     if cmd and (code in (K["T"], K["N"]) or ch in ("t", "n")):
         return ("TAB_SWITCH_ATTEMPT", "Cmd+T/N/Shift+T/N blocked", "Switching tabs is not allowed.")
-    if cmd and (code in (K["Y"], K["D"], K["E"], K["K"], K["B"], K["PERIOD"]) or ch in ("y", "d", "e", "k", "b", ".")):
-        return (_BLK, "Cmd+Y/D/E/K/B/. blocked", "That shortcut is disabled.")
+    if cmd and (code in (K["Y"], K["E"], K["B"], K["PERIOD"]) or ch in ("y", "e", "b", ".")):
+        return (_BLK, "Cmd+Y/E/B/. blocked", "That shortcut is disabled.")
     if cmd and shift and (code in (K["W"], K["B"], K["M"], K["H"], K["A"], K["G"], K["SLASH"], K["DELETE"], K["FWD_DEL"]) or ch in ("w", "b", "m", "h", "a", "g", "/", "?")):
         return (_BLK, "Cmd+Shift+browser/Finder shortcut blocked", "That shortcut is disabled.")
     if cmd and (code in _MAC_DIGITS or ch.isdigit()):
@@ -2118,8 +2118,8 @@ _MAC_ALLOWED_REGULAR_BUNDLES = frozenset(
 )
 
 
-def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
-    """Return [(pid, bundle_id, localized_name)] for visible macOS GUI apps via thread-safe HIServices (no off-main-thread AppKit)."""
+def _mac_running_processes_hi(*, include_ui_element: bool = False) -> List[Tuple[int, str, str]]:
+    """Return [(pid, bundle_id, localized_name)] via thread-safe HIServices (no off-main-thread AppKit)."""
     if not IS_MAC or os.environ.get("PYTEST_CURRENT_TEST"):
         return []
     out: List[Tuple[int, str, str]] = []
@@ -2205,7 +2205,11 @@ def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
                 if not d:
                     continue
                 try:
-                    if _is_true(d, k_bg) or _is_true(d, k_ui):
+                    if _is_true(d, k_bg):
+                        continue
+                    if not include_ui_element and _is_true(d, k_ui):
+                        continue
+                    if include_ui_element and not _is_true(d, k_ui):
                         continue
                     bid = _get_str(d, k_bid)
                     lname = _get_str(d, k_disp) or _get_str(d, k_name)
@@ -2223,6 +2227,16 @@ def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
     except Exception:
         pass
     return out
+
+
+def _mac_running_regular_apps() -> List[Tuple[int, str, str]]:
+    """Return [(pid, bundle_id, localized_name)] for visible macOS GUI apps via thread-safe HIServices (no off-main-thread AppKit)."""
+    return _mac_running_processes_hi(include_ui_element=False)
+
+
+def _mac_running_ui_element_apps() -> List[Tuple[int, str, str]]:
+    """Return [(pid, bundle_id, localized_name)] for LSUIElement menu-bar/overlay apps."""
+    return _mac_running_processes_hi(include_ui_element=True)
 
 
 def _mac_chrome_window_visible() -> Optional[bool]:
@@ -3180,21 +3194,20 @@ class MacEventTap:
             if cls_cm:
                 inst = send_0(send_0(cls_cm, objc.sel_registerName(b"alloc")), objc.sel_registerName(b"init"))
                 if inst:
+                    # Retain CBCentralManager across the async macOS Bluetooth TCC prompt so the OS dialog is not cancelled after 50ms.
+                    if not hasattr(MacEventTap, "_retained_cb_managers"):
+                        MacEventTap._retained_cb_managers = []
+                    MacEventTap._retained_cb_managers.append(inst)
                     try:
                         k_def = ctypes.c_void_p.in_dll(cf, "kCFRunLoopDefaultMode")
                         cf.CFRunLoopRunInMode.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_bool]
                         cf.CFRunLoopRunInMode.restype = ctypes.c_int32
-                        cf.CFRunLoopRunInMode(k_def, 0.05, False)
+                        cf.CFRunLoopRunInMode(k_def, 0.25, False)
                     except Exception:
                         pass
         except Exception:
             pass
         finally:
-            if inst and send_void:
-                try:
-                    send_void(inst, objc.sel_registerName(b"release"))
-                except Exception:
-                    pass
             if pool and send_void:
                 try:
                     send_void(pool, objc.sel_registerName(b"drain"))
@@ -4919,6 +4932,23 @@ def _make_watchdog_class():
                     killed_labels.add(label)
                     if success:
                         self.report("BLACKLISTED_PROCESS_KILLED", f"Terminated unauthorized GUI application '{label}' (PID {pid})", throttle_s=15, process=label)
+                for pid, bid, lname in _mac_running_ui_element_apps():
+                    if pid in keep or pid not in proc_pids:
+                        continue
+                    low_bid = (bid or "").lower()
+                    if low_bid in _MAC_ALLOWED_REGULAR_BUNDLES or low_bid.startswith("com.apple."):
+                        continue
+                    label = (lname or bid or f"pid-{pid}").strip()
+                    low_pname = proc_by_pid.get(pid, "")
+                    if {label.lower(), low_bid, low_pname} & PROTECTED:
+                        continue
+                    if is_blacklisted_posix(label, "") or is_blacklisted_posix(low_bid, "") or any(
+                        tok in low_bid for tok in ("raycast", "alfred", "bartender", "alt-tab", "rectangle", "magnet", "bettertouchtool", "karabiner", "copyclip", "clocker", "chatgpt", "claude", "copilot", "perplexity", "grammarly", "teamviewer", "anydesk", "rustdesk")
+                    ):
+                        success = kill_tree(pid, procs)
+                        if label not in killed_labels and success:
+                            killed_labels.add(label)
+                            self.report("BLACKLISTED_PROCESS_KILLED", f"Terminated prohibited background/overlay application '{label}' (PID {pid})", throttle_s=15, process=label)
             if killed_labels:
                 self._stop_remote_services_posix(killed_labels)
             if not prohibited_running:
@@ -5975,9 +6005,11 @@ def restore_posix_dock_state(state_dir: str, target_user: str = "") -> bool:
                         if _have("blueutil"):
                             rc_bu, _ = _run(["blueutil", "-p", "1"], as_user=True)
                         # Root LaunchDaemon runs outside console user's IOBluetooth session; never fail-loop on _mac_bluetooth_power_get()
+                        rc_kd = 1
                         if rc_bt != 0 and rc_bu != 0:
-                            _PX_LOG.warning("macOS Bluetooth restore fallback used (rc_bt=%s, rc_bu=%s, rc_p=%s)", rc_bt, rc_bu, rc_p)
-                        bt_restored = (rc_bt == 0 or rc_bu == 0 or rc_p == 0)
+                            rc_kd, _ = _run(["launchctl", "kickstart", "-k", "system/com.apple.bluetoothd"])
+                            _PX_LOG.warning("macOS Bluetooth restore fallback used (rc_bt=%s, rc_bu=%s, rc_p=%s, rc_kd=%s)", rc_bt, rc_bu, rc_p, rc_kd)
+                        bt_restored = (rc_bt == 0 or rc_bu == 0 or (rc_p == 0 and rc_kd == 0))
                     else:
                         bt_restored = bool(_mac_bluetooth_power_set(1))
                 if bt_restored:

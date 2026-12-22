@@ -197,7 +197,7 @@ export default function MonitorTab({ slot, focusRoll, go, editor, user }) {
           ...(prev[m.roll_number] || {}),
           _deltaAt: Date.now(),
           last_activity_secs: 0,
-          total_draft_files: m.files?.length || prev[m.roll_number]?.total_draft_files,
+          total_draft_files: m.total_draft_files ?? prev[m.roll_number]?.total_draft_files ?? m.files?.length,
         },
       }));
     } else if (m.event === 'submission' && m.roll_number) {

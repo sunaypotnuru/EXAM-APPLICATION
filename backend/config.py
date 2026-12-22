@@ -260,10 +260,87 @@ TRUSTED_PROXY_IPS = [
 ]
 
 # ---- Sandbox ------------------------------------------------------------------------
+def _detect_total_ram_mb() -> int:
+    """Detect container cgroup or host RAM in MB for adaptive concurrency sizing."""
+    if os.name == "posix":
+        for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            try:
+                raw = Path(cg_path).read_text(encoding="utf-8").strip()
+                if raw.isdigit():
+                    val_mb = int(raw) // (1024 * 1024)
+                    if 256 <= val_mb < 1024 * 1024:
+                        return val_mb
+            except OSError:
+                pass
+        try:
+            for ln in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if ln.startswith("MemTotal:"):
+                    kb = int(ln.split()[1])
+                    return max(1024, kb // 1024)
+        except Exception:
+            pass
+    elif os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            ms = _MEMORYSTATUSEX()
+            ms.dwLength = ctypes.sizeof(ms)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                return max(1024, int(ms.ullTotalPhys // (1024 * 1024)))
+        except Exception:
+            pass
+    return 8192
+
+
+def _detect_total_cpus() -> int:
+    """Detect container cgroup CPU quota or host logical CPUs for adaptive concurrency sizing."""
+    if os.name == "posix":
+        try:
+            raw = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8").strip().split()
+            if len(raw) == 2 and raw[0].isdigit() and raw[1].isdigit() and int(raw[1]) > 0:
+                return max(2, int((int(raw[0]) + int(raw[1]) - 1) // int(raw[1])))
+        except OSError:
+            pass
+        try:
+            quota = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_quota_us").read_text(encoding="utf-8").strip())
+            period = int(Path("/sys/fs/cgroup/cpu/cpu.cfs_period_us").read_text(encoding="utf-8").strip())
+            if quota > 0 and period > 0:
+                return max(2, int((quota + period - 1) // period))
+        except (OSError, ValueError):
+            pass
+    return max(2, os.cpu_count() or 4)
+
+
+_HOST_CPUS = _detect_total_cpus()
+_HOST_RAM_MB = _detect_total_ram_mb()
+
+# Auto-scale compiler, execution, and terminal concurrency to hardware (CPU + RAM)
+# so 100s-1000s of concurrent Run clicks queue smoothly and utilize all allocated cores without OOM.
 MAX_CONCURRENT_COMPILATIONS = env_int(
-    "MAX_CONCURRENT_COMPILATIONS", max(4, min(16, (os.cpu_count() or 2) * 2))
+    "MAX_CONCURRENT_COMPILATIONS",
+    max(12, min(256, min(_HOST_CPUS * 4, max(12, _HOST_RAM_MB // 256)))),
 )
-MAX_CONCURRENT_EXECUTIONS = env_int("MAX_CONCURRENT_EXECUTIONS", 32)
+MAX_CONCURRENT_EXECUTIONS = env_int(
+    "MAX_CONCURRENT_EXECUTIONS",
+    max(128, min(4096, min(max(256, _HOST_CPUS * 64), max(128, _HOST_RAM_MB // 16)))),
+)
+MAX_INTERACTIVE_SESSIONS = env_int(
+    "MAX_INTERACTIVE_SESSIONS",
+    max(1024, min(16384, max(_HOST_CPUS * 128, _HOST_RAM_MB // 4))),
+)
 EXECUTION_TIMEOUT_SECONDS = max(30.0, env_float("EXECUTION_TIMEOUT_SECONDS", 30.0))
 COMPILE_TIMEOUT_SECONDS = max(
     30.0, env_float("COMPILE_TIMEOUT_SECONDS", 45.0 if os.name == "nt" else 30.0)

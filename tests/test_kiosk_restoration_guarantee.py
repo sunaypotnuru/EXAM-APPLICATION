@@ -133,3 +133,16 @@ def test_standalone_emergency_restore_scripts_and_server_script_cleanup():
     assert "handleRestoreScriptDownload" in dash_src
     assert "ExamProctor_Restore_Windows.bat" in dash_src
     assert "ExamProctor_Restore_macOS.sh" in dash_src
+
+
+def test_windows_service_backup_and_uninstall_restore_hardening():
+    """Verify services_backup.json snapshot/restore, safe *Action fallback, and unconditional --uninstall-restore."""
+    win_svc = (PROJECT_ROOT / "client_agent" / "windows_service.py").read_text(encoding="utf-8")
+    assert "services_backup.json" in win_svc
+    assert 'if "--uninstall-restore" in args:' in win_svc
+    uninstall_block = win_svc.split('if "--uninstall-restore" in args:')[1].split('if "--recover-boot" in args:')[0]
+    assert 'coord._run_op("restore_all", ckpt)' in uninstall_block
+    assert 'if ckpt.get("exam_active"):' not in uninstall_block
+    # Multi-choice ThreeFingerTapAction/FourFingerTapAction must NOT be blindly overwritten to 1 when backup is missing
+    assert '"ThreeFingerTapAction", "FourFingerTapAction"' not in win_svc.split('if kname.endswith("Enabled")')[1].split('except OSError:')[0]
+

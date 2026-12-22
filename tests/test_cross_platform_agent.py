@@ -1467,8 +1467,11 @@ def test_macos_startup_grace_system_exemptions_and_launcher_guards():
     assert px.mac_key_policy(M["LEFT"], CMD | OPT, browser_fg=True)[0] == "TAB_SWITCH_ATTEMPT"
     assert px.mac_key_policy(M["LBRACKET"], CMD | SHIFT, browser_fg=True)[0] == "TAB_SWITCH_ATTEMPT"
     assert px.mac_key_policy(M["P"], CMD | SHIFT, browser_fg=True)[0] == "DEVTOOLS_ATTEMPT"
-    assert px.mac_key_policy(M["D"], CMD, browser_fg=True)[0] == "KEYBOARD_TRAP_BLOCKED"
-    assert px.mac_key_policy(M["K"], CMD, browser_fg=True)[0] == "KEYBOARD_TRAP_BLOCKED"
+    # Cmd+D and Cmd+K pass through for Monaco shortcuts; Cmd+Opt+D/K stay blocked
+    assert px.mac_key_policy(M["D"], CMD, browser_fg=True) is None
+    assert px.mac_key_policy(M["K"], CMD, browser_fg=True) is None
+    assert px.mac_key_policy(M["D"], CMD | OPT, browser_fg=True)[0] == "KEYBOARD_TRAP_BLOCKED"
+    assert px.mac_key_policy(M["K"], CMD | OPT, browser_fg=True)[0] == "DEVTOOLS_ATTEMPT"
 
     WatchdogCls = px._make_watchdog_class()
     wd = WatchdogCls("http://localhost:8000", "slot1", "ROLL1", "KEY1", None)

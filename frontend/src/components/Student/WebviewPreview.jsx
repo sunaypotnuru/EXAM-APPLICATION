@@ -64,10 +64,30 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
 
   const referencedImgsKey = useMemo(() => {
     const imgs = [];
+    const resolveAssetPath = (rawRef) => {
+      const cleanRef = String(rawRef || '').split(/[?#]/)[0].trim();
+      if (!cleanRef) return '';
+      if (cleanRef.startsWith('/')) return cleanRef.replace(/^\/+/, '');
+      const baseParts = String(activeFile || '').replace(/^\/+/, '').split('/');
+      baseParts.pop();
+      const combined = cleanRef.startsWith('./')
+        ? [...baseParts, ...cleanRef.slice(2).split('/')]
+        : [...baseParts, ...cleanRef.split('/')];
+      const norm = [];
+      for (const seg of combined) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') {
+          if (norm.length) norm.pop();
+        } else {
+          norm.push(seg);
+        }
+      }
+      return norm.join('/');
+    };
     const collect = (text, re) => {
       let m;
       while ((m = re.exec(text || '')) !== null) {
-        const k = (m[2] ?? m[1] ?? '').split(/[?#]/)[0].replace(/^(\.\/|\/)/, '');
+        const k = resolveAssetPath(m[2] ?? m[1] ?? '');
         if (k && !imgs.includes(k)) imgs.push(k);
       }
     };
@@ -79,7 +99,7 @@ export default function WebviewPreview({ htmlContent, files, activeFile = 'index
       }
     });
     return imgs.sort().join('\0');
-  }, [htmlContent, files]);
+  }, [htmlContent, files, activeFile]);
 
   useEffect(() => {
     return () => {

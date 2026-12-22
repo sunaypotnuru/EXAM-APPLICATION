@@ -264,17 +264,29 @@ export function buildHtmlTagTabExpansion(rawToken, indent = '', hadLessThan = fa
   return { text: `${openTag}</${tag}>`, cursorOffset: openTag.length };
 }
 
-export function setupAutoCloseTag(editor, monaco) {
+export function setupAutoCloseTag(editor, monaco, onInternalEdit = null) {
   const tagLangs = new Set(['html', 'javascript', 'typescript', 'xml', 'php']);
   let internalEdit = false;
 
+  const setExternalInternal = (active) => {
+    try {
+      if (typeof onInternalEdit === 'function') {
+        onInternalEdit(active);
+      } else if (onInternalEdit && typeof onInternalEdit === 'object' && 'current' in onInternalEdit) {
+        onInternalEdit.current = active;
+      }
+    } catch { /* ignore */ }
+  };
+
   const runInternalEdit = (edits, nextPos) => {
     internalEdit = true;
+    setExternalInternal(true);
     try {
       editor.executeEdits('auto-close-tag', edits);
       if (nextPos) editor.setPosition(nextPos);
     } finally {
       internalEdit = false;
+      setExternalInternal(false);
     }
   };
 

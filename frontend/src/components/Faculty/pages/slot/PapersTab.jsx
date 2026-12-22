@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { Save, Plus, Trash2, Lock, FlaskConical, FilePlus, CheckCircle2, XCircle, Upload, FileText, Shuffle, RefreshCw, Layers, Crown, Terminal, Image as ImageIcon } from 'lucide-react';
 import { SetBadge, Field, Empty, FacultyConfirmModal, Modal } from '../../common';
@@ -7,6 +7,7 @@ import { useAsync, useToast } from '../../facultyUtils';
 import { facultyApi, tokens } from '../../../../services/api';
 import { compressImageToDataUrl } from '../../../../utils/imageUpload';
 import TerminalPanel from '../../../Student/TerminalPanel';
+import CanvasPdfViewer from '../../../Common/CanvasPdfViewer';
 
 const lang = (p) => ({
   py: 'python', c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
@@ -27,21 +28,53 @@ const genId = (prefix) => {
 const MATCH = [['exact', 'Exact (trailing spaces ignored)'], ['ignore_whitespace', 'Ignore all whitespace'], ['ignore_case', 'Ignore case'], ['contains', 'Output contains'], ['regex', 'Regular expression']];
 
 function PaperPdfFrame({ dataUri, title }) {
-  const { blobUrl, err } = useMemo(() => {
-    try {
-      const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
-      if (!m) return { blobUrl: '', err: 'Preview unavailable: invalid base64 PDF payload.' };
-      const raw = atob(m[1].replace(/\s+/g, ''));
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
-      return { blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), err: '' };
-    } catch {
-      return { blobUrl: '', err: 'Unable to decode PDF document.' };
-    }
+  const [blobUrl, setBlobUrl] = useState('');
+  const [err, setErr] = useState('');
+  const prevUrlRef = useRef('');
+
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve().then(() => {
+      if (!alive) return;
+      let nextUrl = '';
+      let nextErr = '';
+      try {
+        const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
+        if (!m) {
+          nextErr = 'Preview unavailable: invalid base64 PDF payload.';
+        } else {
+          const raw = atob(m[1].replace(/\s+/g, ''));
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+          nextUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        }
+      } catch {
+        nextErr = 'Unable to decode PDF document.';
+      }
+      if (!alive) {
+        if (nextUrl) URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      if (prevUrlRef.current && prevUrlRef.current !== nextUrl) {
+        URL.revokeObjectURL(prevUrlRef.current);
+      }
+      prevUrlRef.current = nextUrl;
+      setErr(nextErr);
+      setBlobUrl(nextUrl);
+    });
+    return () => { alive = false; };
   }, [dataUri]);
-  useEffect(() => () => { if (blobUrl) URL.revokeObjectURL(blobUrl); }, [blobUrl]);
+
+  useEffect(() => () => {
+    if (prevUrlRef.current) {
+      URL.revokeObjectURL(prevUrlRef.current);
+      prevUrlRef.current = '';
+    }
+  }, []);
+
   if (err) return <p className="f-muted" style={{ fontSize: '0.82rem' }}>{err}</p>;
-  return <iframe src={blobUrl} title={title} style={{ width: '100%', height: 240, border: '1px solid #cbd5e1', borderRadius: 6, background: '#fff' }} />;
+  if (!blobUrl) return <p className="f-muted" style={{ fontSize: '0.82rem' }}>Loading PDF preview...</p>;
+  return <CanvasPdfViewer src={blobUrl} title={title} theme="light" minHeight={220} />;
 }
 
 function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, onReload, onDirtyChange }) {
@@ -163,14 +196,23 @@ function PaperSetEditor({ slot, active, initialSet, frozen, testsOnly, onSaved, 
     }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const result = String(ev.target?.result || '');
-      if (!/^data:application\/pdf/i.test(result)) {
-        toast('Unable to read PDF payload.', 'error');
+      const rawResult = String(ev.target?.result || '');
+      const commaIdx = rawResult.indexOf(',');
+      const b64Part = commaIdx >= 0 ? rawResult.slice(commaIdx + 1).replace(/\s+/g, '') : '';
+      let isPdfMagic = false;
+      try {
+        isPdfMagic = atob(b64Part.slice(0, 24)).trimStart().startsWith('%PDF-');
+      } catch {
+        isPdfMagic = false;
+      }
+      if (!b64Part || !isPdfMagic) {
+        toast('Unable to read PDF payload. Please upload a valid PDF document.', 'error');
         return;
       }
+      const normalizedUri = `data:application/pdf;base64,${b64Part}`;
       upd({
         paper_mode: 'pdf',
-        question_paper_pdf_b64: result,
+        question_paper_pdf_b64: normalizedUri,
         question_paper_pdf_name: picked.name || `Question_Paper_${active}.pdf`,
       });
       toast(`Loaded question paper PDF: ${picked.name}`, 'success');
@@ -1202,7 +1244,7 @@ export default function PapersTab({ slot, editor, onSaved, user }) {
           />
         ) : (
           <PaperSetEditor
-            key={`${slot.id}-${active}-${currentSet?.id || 'empty'}`}
+            key={`${slot.id}-${active}-${currentSet?.id || 'empty'}-${currentSet?.updated_at || 'v1'}`}
             slot={slot}
             active={active}
             initialSet={currentSet}

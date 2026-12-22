@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import csv
 import hashlib
 import hmac
 import io
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
@@ -359,9 +361,9 @@ agent_limiter = RateLimiter(120, 60)
 # Account lockout after repeated failed attempts
 account_lockout = AccountLockout(max_failures=5, lockout_minutes=15)
 # Granular rate limiter on sandbox execution to prevent DoS attacks (LOW-007)
-SANDBOX_RATE_LIMIT = int(os.environ.get("SANDBOX_RATE_LIMIT", "60"))
+SANDBOX_RATE_LIMIT = int(os.environ.get("SANDBOX_RATE_LIMIT", "240"))
 sandbox_limiter = RateLimiter(SANDBOX_RATE_LIMIT, 60)
-STUDENT_API_RATE_LIMIT = int(os.environ.get("STUDENT_API_RATE_LIMIT", "240"))
+STUDENT_API_RATE_LIMIT = int(os.environ.get("STUDENT_API_RATE_LIMIT", "600"))
 student_api_limiter = RateLimiter(STUDENT_API_RATE_LIMIT, 10)
 _override_lockout = AccountLockout(max_failures=6, lockout_minutes=5)
 _unlock_verify_lockout = AccountLockout(max_failures=6, lockout_minutes=15)
@@ -457,7 +459,10 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = (
         "SAMEORIGIN"
-        if request.url.path.startswith("/api/student/artifacts/")
+        if (
+            request.url.path.startswith("/api/student/artifacts/")
+            or request.url.path == "/api/student/paper/pdf"
+        )
         else "DENY"
     )
     response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -1703,6 +1708,20 @@ def student_files(ctx: StudentCtx = Depends(student_auth)):
     }
 
 
+_VIRTUAL_WORKSPACE_PATHS = {"__preview__", "__idle_scratch__"}
+
+
+def _filter_real_workspace_files(files: List[FileItem]) -> List[FileItem]:
+    """Strip transient client-only UI sentinel paths (e.g. __preview__) from save/submit batches."""
+    out: List[FileItem] = []
+    for f in files or ():
+        norm = str(getattr(f, "file_path", "") or "").strip().lstrip("/")
+        if norm in _VIRTUAL_WORKSPACE_PATHS:
+            continue
+        out.append(f)
+    return out
+
+
 @app.put("/api/student/files")
 @app.put("/api/student/save")
 @app.post("/api/student/save")
@@ -1716,21 +1735,10 @@ def student_save(req: SaveFiles, ctx: StudentCtx = Depends(student_auth)):
     - Filename sanitization
     - Language restrictions per exam
     """
-    fresh_slot = service.get_slot(ctx.slot["id"], use_cache=False) or ctx.slot
-    fresh_cand = (
-        service.get_candidate(fresh_slot["id"], ctx.cand["roll_number"], fresh=True)
-        or ctx.cand
-    )
-    ctx.slot = fresh_slot
-    ctx.cand = fresh_cand
-    if ctx.cand["status"] == "SUBMITTED":
-        raise HTTPException(403, "Examination has already been submitted and sealed.")
-    if ctx.cand["status"] != "ACTIVE":
-        raise HTTPException(403, "Start the exam first.")
-    service.assert_can_work(ctx.slot, ctx.cand, "save files")
     from security import validate_upload_file
 
-    for f in req.files:
+    clean_files = _filter_real_workspace_files(req.files)
+    for f in clean_files:
         if not f.is_directory:
             # HIGH-001: Validate file upload for security (use configured MAX_FILE_SIZE_KB)
             try:
@@ -1752,7 +1760,7 @@ def student_save(req: SaveFiles, ctx: StudentCtx = Depends(student_auth)):
                 )
 
     return service.save_drafts(
-        ctx.slot, ctx.cand, [f.model_dump() for f in req.files], req.keystrokes
+        ctx.slot, ctx.cand, [f.model_dump() for f in clean_files], req.keystrokes
     )
 
 
@@ -1841,7 +1849,7 @@ def _program_env(slot, roll) -> Dict[str, str]:
 @app.post("/api/student/run")
 async def student_run(req: RunReq, request: Request):
     ctx = await run_in_threadpool(student_auth, request)
-    ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], False) or ctx.slot
+    ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], True) or ctx.slot
     ctx.cand = (
         await run_in_threadpool(service.get_candidate, ctx.slot["id"], ctx.cand["roll_number"], True)
         or ctx.cand
@@ -1883,7 +1891,7 @@ async def student_run(req: RunReq, request: Request):
 @app.post("/api/student/tests/run")
 async def student_tests(req: TestRunReq, request: Request):
     ctx = await run_in_threadpool(student_auth, request)
-    ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], False) or ctx.slot
+    ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], True) or ctx.slot
     ctx.cand = (
         await run_in_threadpool(service.get_candidate, ctx.slot["id"], ctx.cand["roll_number"], True)
         or ctx.cand
@@ -2064,7 +2072,7 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
         if not fresh_slot.get("allow_viva_pause", True):
             raise HTTPException(400, "Viva voce pause is disabled for this examination.")
     pw = req.password.strip()
-    ov_key = f"ov|{fresh_slot['id']}|{fresh_cand['roll_number']}"
+    ov_key = f"viva_ov|{fresh_slot['id']}|{fresh_cand['roll_number']}"
     if _override_lockout.is_locked(ov_key):
         raise HTTPException(
             429,
@@ -2072,7 +2080,11 @@ def student_viva(req: AssistantReq, ctx: StudentCtx = Depends(student_auth)):
         )
     is_pause = action in ("PAUSE", "PAUSE_VIVA")
     configured_start = (fresh_slot.get("viva_password") or "").strip()
+    if configured_start.startswith("NO_VIVA_"):
+        configured_start = ""
     configured_end = (fresh_slot.get("viva_end_password") or "").strip()
+    if configured_end.startswith("NO_VIVA_"):
+        configured_end = ""
     configured = configured_start if is_pause else (configured_end or configured_start)
     is_override, actor_desc = (False, "")
     if not configured or not hmac.compare_digest(pw, configured):
@@ -2137,7 +2149,7 @@ def student_submit(
     password_verified = False
     actor_desc = ""
     if configured and not is_time_over:
-        ov_key = f"ov|{ctx.slot['id']}|{ctx.cand['roll_number']}"
+        ov_key = f"submit_ov|{ctx.slot['id']}|{ctx.cand['roll_number']}"
         if _override_lockout.is_locked(ov_key):
             raise HTTPException(
                 429,
@@ -2179,10 +2191,11 @@ def student_submit(
         if ctx.cand["status"] in ("SUBMITTED", "COMPLETED", "TERMINATED"):
             raise HTTPException(409, "Already submitted. Examination is sealed.")
         can_save_submission_files = (not ctx.cand.get("is_locked")) or password_verified
-        if req.files and can_save_submission_files:
+        clean_submit_files = _filter_real_workspace_files(req.files or [])
+        if clean_submit_files and can_save_submission_files:
             from security import validate_upload_file
 
-            for f in req.files:
+            for f in clean_submit_files:
                 if not f.is_directory:
                     try:
                         validate_upload_file(
@@ -2207,7 +2220,7 @@ def student_submit(
                 service.save_drafts(
                     ctx.slot,
                     ctx.cand,
-                    [f.model_dump() for f in req.files],
+                    [f.model_dump() for f in clean_submit_files],
                     bypass_lock=bool(ctx.cand.get("is_locked") and password_verified),
                 )
             except ServiceError as exc:
@@ -4309,7 +4322,7 @@ async def ws_run(websocket: WebSocket):
     ws_ip = client_ip(websocket)
     try:
         ctx = await run_in_threadpool(_resolve_student, q.get("token"), ws_ip)
-        ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], False) or ctx.slot
+        ctx.slot = await run_in_threadpool(service.get_slot, ctx.slot["id"], True) or ctx.slot
         ctx.cand = (
             await run_in_threadpool(service.get_candidate, ctx.slot["id"], ctx.cand["roll_number"], True)
             or ctx.cand
@@ -5677,7 +5690,7 @@ def cand_files(slot_id: str, roll: str, user=Depends(faculty_auth)):
         limit=1,
     )
     files = []
-    if sub and sub[0].get("layer2_zip_b64"):
+    if cand.get("status") != "ACTIVE" and sub and sub[0].get("layer2_zip_b64"):
         try:
             import zipfile
             import io
@@ -5857,13 +5870,24 @@ async def cand_evaluate(
 
 
 def _load_candidate_files_sync(slot_id: str, roll: str) -> List[Dict[str, Any]]:
-    """Load candidate's submitted archive files if sealed, else live workspace drafts."""
+    """Load candidate's submitted archive files if sealed (and not ACTIVE), else live workspace drafts."""
     files: Optional[List[Dict[str, Any]]] = None
-    subs = repo.select(
-        "final_submissions",
+    cands = repo.select(
+        "candidates",
         {"slot_id": slot_id, "roll_number": roll.upper()},
         None,
         1,
+    )
+    cand_status = str(cands[0].get("status") or "") if cands else ""
+    subs = (
+        repo.select(
+            "final_submissions",
+            {"slot_id": slot_id, "roll_number": roll.upper()},
+            None,
+            1,
+        )
+        if cand_status != "ACTIVE"
+        else []
     )
     if subs and subs[0].get("layer2_zip_b64"):
         try:
@@ -8326,7 +8350,13 @@ async def _startup():
 
     thread_pool_size = max(64, int(os.environ.get("ANYIO_THREAD_POOL_SIZE", "512")))
     anyio.to_thread.current_default_thread_limiter().total_tokens = thread_pool_size
-    hub.bind_loop(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(
+        concurrent.futures.ThreadPoolExecutor(
+            max_workers=thread_pool_size, thread_name_prefix="exam_io"
+        )
+    )
+    hub.bind_loop(loop)
     # Sweep orphaned temp export archives left behind by prior restarts
     exports_tmp_dir = DATA_DIR / "exports_tmp"
     if exports_tmp_dir.is_dir():
@@ -8363,6 +8393,7 @@ async def _startup():
 # React SPA
 # =============================================================================
 if (REACT_DIST_DIR / "assets").exists():
+    mimetypes.add_type("application/javascript", ".mjs")
     app.mount(
         "/assets", StaticFiles(directory=str(REACT_DIST_DIR / "assets")), name="assets"
     )
@@ -8502,18 +8533,18 @@ _LARGE_UPLOAD_HINTS = (
 )
 
 FLOOD_SHIELD_ENABLED = os.environ.get("FLOOD_SHIELD_ENABLED", "1").lower() not in ("0", "false", "no")
-MAX_IN_FLIGHT_HTTP = max(50, int(os.environ.get("MAX_IN_FLIGHT_HTTP", "3000")))
+MAX_IN_FLIGHT_HTTP = max(50, int(os.environ.get("MAX_IN_FLIGHT_HTTP", "8000")))
 MAX_CONCURRENT_DOWNLOADS = max(4, int(os.environ.get("MAX_CONCURRENT_DOWNLOADS", "250")))
 
 _shield_api = TokenBucketShield(
-    capacity=float(os.environ.get("FLOOD_API_BURST", "3500")),
-    refill_per_sec=float(os.environ.get("FLOOD_API_REFILL", "500")),
+    capacity=float(os.environ.get("FLOOD_API_BURST", "8000")),
+    refill_per_sec=float(os.environ.get("FLOOD_API_REFILL", "1500")),
     cooldown_strikes=100,
     cooldown_seconds=5.0,
 )
 _shield_static = TokenBucketShield(
-    capacity=float(os.environ.get("FLOOD_STATIC_BURST", "6000")),
-    refill_per_sec=float(os.environ.get("FLOOD_STATIC_REFILL", "1000")),
+    capacity=float(os.environ.get("FLOOD_STATIC_BURST", "12000")),
+    refill_per_sec=float(os.environ.get("FLOOD_STATIC_REFILL", "2500")),
     cooldown_strikes=100,
     cooldown_seconds=5.0,
 )
@@ -8530,14 +8561,14 @@ _shield_health = TokenBucketShield(
     cooldown_seconds=5.0,
 )
 _shield_ws = TokenBucketShield(
-    capacity=float(os.environ.get("FLOOD_WS_BURST", "2400")),
-    refill_per_sec=float(os.environ.get("FLOOD_WS_REFILL", "300")),
+    capacity=float(os.environ.get("FLOOD_WS_BURST", "6000")),
+    refill_per_sec=float(os.environ.get("FLOOD_WS_REFILL", "800")),
     cooldown_strikes=60,
     cooldown_seconds=5.0,
 )
 _ws_conn_guard = _WsConnectionGuard(
-    max_global=int(os.environ.get("MAX_GLOBAL_WS", "6000")),
-    max_per_ip=int(os.environ.get("MAX_WS_PER_IP", "3000")),
+    max_global=int(os.environ.get("MAX_GLOBAL_WS", "12000")),
+    max_per_ip=int(os.environ.get("MAX_WS_PER_IP", "6000")),
 )
 
 

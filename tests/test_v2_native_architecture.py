@@ -170,7 +170,7 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda: tmp_path / "missing_prefs.json")
     monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda: "")
     assert app_main.load_saved_server_url() == app_main.DEFAULT_SERVER_URL
-    assert app_main.DEFAULT_SERVER_URL == "http://10.0.11.155:8473"
+    assert app_main.DEFAULT_SERVER_URL == "http://10.0.11.154:8473"
 
     # Prefs JSON works without secrets when no system/build URL is installed
     prefs = tmp_path / "prefs.json"
@@ -179,8 +179,8 @@ def test_app_main_server_url_resolution_and_webengine_qt_paths(tmp_path, monkeyp
     assert app_main.load_saved_server_url() == "https://exam.uni.edu"
 
     # Installed build/system URL takes precedence over stale prefs.json from earlier installs
-    monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda *a: "http://10.0.11.155:8473")
-    assert app_main.load_saved_server_url() == "http://10.0.11.155:8473"
+    monkeypatch.setattr(app_main, "_load_installed_system_server_url", lambda *a: "http://10.0.11.154:8473")
+    assert app_main.load_saved_server_url() == "http://10.0.11.154:8473"
 
     # verify_webengine_resources configures QTWEBENGINEPROCESS_PATH & QTWEBENGINE_RESOURCES_PATH
     import web_shell
@@ -210,12 +210,12 @@ def test_windows_service_uninstall_restore_cleans_checkpoint(tmp_path, monkeypat
     assert rc == 0
     assert not cp.exists()
 
-    # When NO active exam checkpoint exists, --uninstall-restore must NOT run heavy OS restore_all (prevents Explorer/taskbar freeze)
+    # When no active exam checkpoint exists, --uninstall-restore still performs safe unconditional OS restore
     called_ops = []
     monkeypatch.setattr(windows_service.WindowsRecoveryCoordinator, "_run_op", lambda self, op, payload: called_ops.append(op))
     rc2 = windows_service.main(["--uninstall-restore"])
     assert rc2 == 0
-    assert called_ops == []
+    assert called_ops == ["restore_all"]
 
 
 def test_app_main_exchange_launch_ticket(tmp_path, monkeypatch):
@@ -1669,19 +1669,19 @@ def test_watchdog_init_fields_and_loopback_bridge_save_guard(tmp_path, monkeypat
     monkeypatch.setattr(app_main, "_default_prefs_path", lambda role="student": prefs)
     app_main.save_server_url("http://127.0.0.1:54321")
     assert not prefs.exists(), "Ephemeral _LocalhostTcpBridge 127.0.0.1 address must not overwrite prefs.json"
-    app_main.save_server_url("http://10.0.11.155:8473/")
-    assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.11.155:8473"
+    app_main.save_server_url("http://10.0.11.154:8473/")
+    assert json.loads(prefs.read_text(encoding="utf-8"))["server_url"] == "http://10.0.11.154:8473"
 
 
 def test_kiosk_srcdoc_and_html_css_js_combined_workflow(client, fac):
     """Verify web_shell permits about:srcdoc for <iframe srcDoc> and backend supports combined HTML+CSS+JS slots & SVG artifact sync."""
     import web_shell
-    from tests.conftest import auth, student_login
+    from conftest import auth, student_login
 
     # 1. Native desktop shell allows about:srcdoc and about:blank
-    assert web_shell.is_url_allowed("about:srcdoc", "http://10.0.11.155:8473") is True
-    assert web_shell.is_url_allowed("about:blank", "http://10.0.11.155:8473") is True
-    assert web_shell.is_url_allowed("https://evil.example.com/", "http://10.0.11.155:8473") is False
+    assert web_shell.is_url_allowed("about:srcdoc", "http://10.0.11.154:8473") is True
+    assert web_shell.is_url_allowed("about:blank", "http://10.0.11.154:8473") is True
+    assert web_shell.is_url_allowed("https://evil.example.com/", "http://10.0.11.154:8473") is False
 
     # 2. Combined HTML + CSS + JS slot + SVG artifact refresh
     r_slot = client.post(

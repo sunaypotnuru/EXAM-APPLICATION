@@ -1118,6 +1118,21 @@ def test_macos_cross_spec_reliability_hardening():
     assert "sharingType" in ws_src
     assert "_CurtainNSPoint" in ws_src
 
+    # 11. WebEngine permissions, AVFoundation snapshot, BT Privacy pane fallback, async signal wakeup, Cmd+D/K passthrough, LSUIElement blacklist scan
+    we_ent = (ROOT / "installer" / "macos" / "entitlements-webengine.plist").read_text(encoding="utf-8")
+    assert "com.apple.security.device.camera" in we_ent
+    assert "com.apple.security.device.audio-input" in we_ent
+    assert "plugins/permissions" in build_sh and "@executable_path/../Frameworks" in build_sh
+    assert "QSocketNotifier" in ws_src and "socketpair" in ws_src
+    assert "if qt_initiated_exit:" in ws_src
+    assert "Privacy_Bluetooth" in ws_src and "_sync_mac_menubar()" in ws_src
+    assert "_retained_cb_managers" in px_src
+    assert "def _mac_running_ui_element_apps" in px_src
+    # Cmd+D and Cmd+K allowed through CGEventTap for Monaco shortcuts (Fn+D dictation remains blocked)
+    assert px.mac_key_policy(px.MAC["D"], px.MAC_CMD, True) is None
+    assert px.mac_key_policy(px.MAC["K"], px.MAC_CMD, True) is None
+
+
 
 
 

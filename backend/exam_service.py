@@ -371,7 +371,7 @@ EVENT_RULES: Dict[str, Tuple[str, int, str]] = {
     "COPY_BLOCKED": ("INFO", 0, "Copy attempt blocked"),
     "DROP_BLOCKED": ("LOW", 0, "Drag-and-drop of external content blocked"),
     "COPY_ATTEMPT": ("LOW", 0, "Copied text from editor"),
-    "BULK_INSERT": ("HIGH", 3, "Large block of code inserted at once"),
+    "BULK_INSERT": ("INFO", 0, "Large block of code inserted at once (disabled)"),
     "CLIPBOARD_BURST": ("HIGH", 3, "Large external text burst pasted"),
     "MULTIPLE_MONITORS": ("CRITICAL", 4, "Multiple displays detected (browser)"),
     "MULTI_MONITOR": ("CRITICAL", 4, "Multiple displays detected"),
@@ -6145,7 +6145,7 @@ th{{background:#f1f5f9;}}
         bypass_lock: bool = False,
     ) -> Dict[str, Any]:
         with self.lock_for(slot["id"], cand["roll_number"]):
-            fresh_slot = self.get_slot(slot["id"]) or slot
+            fresh_slot = self.get_slot(slot["id"], use_cache=True) or slot
             fresh_cand = (
                 self.get_candidate(
                     fresh_slot["id"], cand["roll_number"], fresh=True
@@ -6177,6 +6177,9 @@ th{{background:#f1f5f9;}}
             read_only = self._read_only_paths(slot, cand)
             rows, now = [], utcnow()
             for f in files:
+                raw_fp = str(f.get("file_path") or "").strip().lstrip("/")
+                if raw_fp in ("__preview__", "__idle_scratch__"):
+                    continue
                 try:
                     path = safe_rel_path(f.get("file_path", ""))
                 except ValueError as exc:
@@ -6222,15 +6225,79 @@ th{{background:#f1f5f9;}}
             for r in rows:
                 deduped[r["file_path"]] = r
             rows = list(deduped.values())
-            # keep stable ids for existing rows
-            existing = {
-                d["file_path"]: d["id"]
-                for d in repo.select(
-                    "code_drafts",
-                    {"slot_id": slot["id"], "roll_number": cand["roll_number"]},
-                    columns="id,file_path",
-                )
+            if not rows:
+                return {"saved": 0}
+            # keep stable ids and enforce case-insensitive / file-vs-folder collision safety
+            existing_rows = repo.select(
+                "code_drafts",
+                {"slot_id": slot["id"], "roll_number": cand["roll_number"]},
+                columns="id,file_path,is_directory",
+            )
+            existing = {d["file_path"]: d["id"] for d in existing_rows}
+            existing_is_dir = {d["file_path"]: bool(d.get("is_directory")) for d in existing_rows}
+            lower_to_path = {d["file_path"].lower(): d["file_path"] for d in existing_rows}
+            existing_files_low = {
+                d["file_path"].lower()
+                for d in existing_rows
+                if not bool(d.get("is_directory"))
             }
+            existing_dirs_low = {
+                d["file_path"].lower()
+                for d in existing_rows
+                if bool(d.get("is_directory"))
+            }
+            for r in rows:
+                p_cur = r["file_path"]
+                p_low = p_cur.lower()
+                if not bool(r["is_directory"]):
+                    existing_files_low.add(p_low)
+                else:
+                    existing_dirs_low.add(p_low)
+                if "/" in p_cur:
+                    anc = ""
+                    for seg in p_cur.split("/")[:-1]:
+                        anc = f"{anc}/{seg}" if anc else seg
+                        existing_dirs_low.add(anc.lower())
+            for r in rows:
+                p_cur = r["file_path"]
+                p_low = p_cur.lower()
+                if p_low in lower_to_path and lower_to_path[p_low] != p_cur:
+                    raise ServiceError(
+                        409,
+                        f"{p_cur}: conflicts with existing path '{lower_to_path[p_low]}' (case-insensitive collision).",
+                    )
+                if p_cur in existing_is_dir and existing_is_dir[p_cur] != bool(r["is_directory"]):
+                    raise ServiceError(
+                        409,
+                        f"{p_cur}: cannot create a {'folder' if r['is_directory'] else 'file'} with the same path as an existing {'file' if not r['is_directory'] else 'folder'}.",
+                    )
+                if "/" in p_low:
+                    anc_low = ""
+                    for seg_low in p_low.split("/")[:-1]:
+                        anc_low = f"{anc_low}/{seg_low}" if anc_low else seg_low
+                        if anc_low in existing_files_low:
+                            raise ServiceError(
+                                409,
+                                f"{p_cur}: parent path '{anc_low}' collides with an existing file.",
+                            )
+                if bool(r["is_directory"]):
+                    child_prefix = f"{p_low}/"
+                    if any(fp.startswith(child_prefix) for fp in existing_files_low) or any(
+                        dp.startswith(child_prefix) for dp in existing_dirs_low
+                    ):
+                        # Only valid if parent directory isn't replacing an existing file (checked above)
+                        pass
+                else:
+                    child_prefix = f"{p_low}/"
+                    if any(
+                        dp == p_low or dp.startswith(child_prefix)
+                        for dp in existing_dirs_low
+                    ) or any(fp.startswith(child_prefix) for fp in existing_files_low):
+                        raise ServiceError(
+                            409,
+                            f"{p_cur}: file path collides with an existing directory or nested path.",
+                        )
+                lower_to_path[p_low] = p_cur
             if (
                 len(set(existing) | {r["file_path"] for r in rows})
                 > MAX_FILES_PER_WORKSPACE
@@ -6253,11 +6320,21 @@ th{{background:#f1f5f9;}}
                 self._summary_cache.pop(sid_clean, None)
                 self._slots_overview_cache = None
                 self._cand_names_cache.pop(sid_clean, None)
+            all_non_dir = {
+                d["file_path"]
+                for d in existing_rows
+                if not bool(d.get("is_directory"))
+            } | {
+                r["file_path"]
+                for r in rows
+                if not bool(r.get("is_directory"))
+            }
             hub.publish_faculty(
                 "draft_saved",
                 slot["id"],
                 roll_number=cand["roll_number"],
                 files=[r["file_path"] for r in rows],
+                total_draft_files=len(all_non_dir),
             )
             return {"saved": len(rows), "saved_at": now}
 
@@ -6394,7 +6471,13 @@ th{{background:#f1f5f9;}}
                     403, f"{new}: this language is not permitted in this exam."
                 )
             paths = {d["file_path"] for d in drafts}
-            if any(p == new or p.startswith(new + "/") for p in paths):
+            old_subtree = {d["file_path"] for d in old_matches}
+            other_paths = [p for p in paths if p not in old_subtree]
+            new_low = new.lower()
+            if any(p == new or p.startswith(new + "/") for p in paths) or any(
+                p.lower() == new_low or p.lower().startswith(new_low + "/")
+                for p in other_paths
+            ):
                 raise ServiceError(409, f"{new} already exists.")
             moved = []
             old_paths = []
@@ -6617,7 +6700,6 @@ th{{background:#f1f5f9;}}
             "VIRTUAL_DISPLAY_DETECTED": 120.0,
             "REMOTE_SESSION_DETECTED": 120.0,
             "LOCKDOWN_THRESHOLD_EXCEEDED": 60.0,
-            "BULK_INSERT": 15.0,
             "CLIPBOARD_BURST": 15.0,
             "VIRTUAL_DESKTOP_SWITCH_DETECTED": 10.0,
             "USB_STORAGE_CONNECTED": 30.0,
@@ -6653,6 +6735,12 @@ th{{background:#f1f5f9;}}
             fresh_slot = self.get_slot(slot["id"], use_cache=True) or slot
             fresh = self.get_candidate(slot["id"], roll, fresh=True) or cand
             is_locked_state = bool(fresh.get("is_locked"))
+            if event_type == "BULK_INSERT":
+                return {
+                    "throttled": True,
+                    "is_locked": is_locked_state,
+                    "violation_points": fresh.get("violation_points", 0),
+                }
             if is_locked_state and event_type in (
                 "WINDOW_BLUR",
                 "WINDOW_BLUR_RETURN",
@@ -8415,6 +8503,29 @@ th{{background:#f1f5f9;}}
                 item.pop("stdin", None)
             return item
 
+        def _is_runnable_entry(entry_path: str) -> bool:
+            if not entry_path:
+                return False
+            lid = sandbox.detect_language(entry_path)
+            return lid != "unknown" and sandbox.LANGUAGES.get(lid, {}).get("mode") != "preview"
+
+        def _non_runnable_res(entry_path: str) -> Dict[str, Any]:
+            msg = (
+                f"'{entry_path}' is a preview-only web file rather than a console program."
+                if entry_path
+                else "No runnable source file found in workspace."
+            )
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": msg,
+                "exit_code": -1,
+                "duration": 0.0,
+                "phase": "plan",
+                "truncated": False,
+                "diagnostics": [],
+            }
+
         has_sql_case = self._sql_enabled(slot) and any(
             sandbox.detect_language(_entry_for(tc)) == "sql" for tc in selected_cases
         )
@@ -8424,27 +8535,30 @@ th{{background:#f1f5f9;}}
                 tc_marks = float(tc.get("marks", 1.0) or 0.0)
                 max_score += tc_marks
                 entry = _entry_for(tc)
-                if self._sql_enabled(slot) and sandbox.detect_language(entry) == "sql":
-                    try:
-                        await _aio.to_thread(
-                            sql_engines.reset,
-                            dialect,
-                            slot["id"],
-                            cand["roll_number"],
-                            sandbox.workspace_dir(slot["id"], cand["roll_number"]),
-                        )
-                    except Exception as sql_exc:
-                        raise ServiceError(503, f"SQL evaluation sandbox unavailable: {sql_exc}") from sql_exc
-                res = await sandbox.execute(
-                    slot["id"],
-                    cand["roll_number"],
-                    files,
-                    entry,
-                    tc.get("stdin", ""),
-                    factory,
-                    extra_env=prog_env,
-                    include_banner=False,
-                )
+                if not _is_runnable_entry(entry):
+                    res = _non_runnable_res(entry)
+                else:
+                    if self._sql_enabled(slot) and sandbox.detect_language(entry) == "sql":
+                        try:
+                            await _aio.to_thread(
+                                sql_engines.reset,
+                                dialect,
+                                slot["id"],
+                                cand["roll_number"],
+                                sandbox.workspace_dir(slot["id"], cand["roll_number"]),
+                            )
+                        except Exception as sql_exc:
+                            raise ServiceError(503, f"SQL evaluation sandbox unavailable: {sql_exc}") from sql_exc
+                    res = await sandbox.execute(
+                        slot["id"],
+                        cand["roll_number"],
+                        files,
+                        entry,
+                        tc.get("stdin", ""),
+                        factory,
+                        extra_env=prog_env,
+                        include_banner=False,
+                    )
                 item = _format_tc_result(tc, tc_marks, res)
                 if item["passed"]:
                     score += tc_marks
@@ -8455,16 +8569,21 @@ th{{background:#f1f5f9;}}
             try:
                 first_tc = selected_cases[0]
                 first_marks = float(first_tc.get("marks", 1.0) or 0.0)
-                first_res = await sandbox.execute(
-                    slot["id"],
-                    cand["roll_number"],
-                    files,
-                    _entry_for(first_tc),
-                    first_tc.get("stdin", ""),
-                    factory,
-                    extra_env=prog_env,
-                    cleanup_uid=False,
-                    include_banner=False,
+                first_entry = _entry_for(first_tc)
+                first_res = (
+                    await sandbox.execute(
+                        slot["id"],
+                        cand["roll_number"],
+                        files,
+                        first_entry,
+                        first_tc.get("stdin", ""),
+                        factory,
+                        extra_env=prog_env,
+                        cleanup_uid=False,
+                        include_banner=False,
+                    )
+                    if _is_runnable_entry(first_entry)
+                    else _non_runnable_res(first_entry)
                 )
                 results.append(_format_tc_result(first_tc, first_marks, first_res))
 
@@ -8473,7 +8592,7 @@ th{{background:#f1f5f9;}}
                     first_res.get("compiled") is False
                     or first_res.get("phase") == "compile"
                     or bool(first_res.get("is_compile_error"))
-                ) and all(_entry_for(tc) == _entry_for(first_tc) for tc in selected_cases[1:]):
+                ) and all(_entry_for(tc) == first_entry for tc in selected_cases[1:]):
                     for tc_item in selected_cases[1:]:
                         tc_m = float(tc_item.get("marks", 1.0) or 0.0)
                         results.append(_format_tc_result(tc_item, tc_m, first_res))
@@ -8482,12 +8601,15 @@ th{{background:#f1f5f9;}}
 
                     async def _eval_one(tc_item: Dict[str, Any]) -> Dict[str, Any]:
                         tc_m = float(tc_item.get("marks", 1.0) or 0.0)
+                        tc_entry = _entry_for(tc_item)
+                        if not _is_runnable_entry(tc_entry):
+                            return _format_tc_result(tc_item, tc_m, _non_runnable_res(tc_entry))
                         async with tc_sem:
                             r = await sandbox.execute(
                                 slot["id"],
                                 cand["roll_number"],
                                 files,
-                                _entry_for(tc_item),
+                                tc_entry,
                                 tc_item.get("stdin", ""),
                                 factory,
                                 extra_env=prog_env,
@@ -8524,7 +8646,7 @@ th{{background:#f1f5f9;}}
         cur_loop = _aio.get_running_loop()
         with self._eval_locks_guard:
             if not isinstance(self._eval_sem, tuple) or self._eval_sem[0] is not cur_loop:
-                self._eval_sem = (cur_loop, _aio.Semaphore(min(24, max(8, (os.cpu_count() or 4) * 2))))
+                self._eval_sem = (cur_loop, _aio.Semaphore(min(256, max(16, (os.cpu_count() or 4) * 8))))
             eval_sem = self._eval_sem[1]
         async with eval_sem, self.eval_lock_for(slot_id, clean_roll):
             slot = await _aio.to_thread(self.require_slot, slot_id)

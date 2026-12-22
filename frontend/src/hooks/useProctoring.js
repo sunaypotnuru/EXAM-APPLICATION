@@ -260,7 +260,8 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
     const onBlur = () => {
       clearTimeout(blurTimer);
       blurStartedAt = Date.now();
-      if (MAC) {
+      const insideIframe = document.activeElement?.tagName === 'IFRAME';
+      if (MAC && !insideIframe) {
         try { window.focus(); } catch {}
         tryAutoFullscreen();
       }
@@ -268,13 +269,8 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
         if (document.hasFocus() || document.hidden) return;
         if (isNativeKioskFs() && document.querySelector('[role="dialog"]')) return;
         if (document.activeElement?.tagName === 'IFRAME') {
-          // Wait briefly after clicking inside iframe: only report WINDOW_BLUR if Chrome actually lost focus
-          blurTimer = setTimeout(() => {
-            if (!document.hasFocus() && !document.hidden && !blurIncidentReported) {
-              blurIncidentReported = true;
-              report('WINDOW_BLUR', 'Exam window lost focus while preview frame active');
-            }
-          }, 1200);
+          // Clicking inside a same-app preview or PDF iframe moves focus off the parent document;
+          // native OS agent monitors real external app switching, so never penalize internal iframe focus.
           return;
         }
         if (MAC && (typeof window === 'undefined' || !window.__uaiAgentOnline)) {
@@ -372,10 +368,11 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
 
       // 5. Developer Tools shortcuts (multi-platform)
       const inMonacoCtx = !!e.target?.closest?.('.monaco-editor');
+      const inTerminalCtx = !!e.target?.closest?.('.term');
       const ctrlShiftDevKeys = inMonacoCtx ? ['i', 'j', 'c'] : ['i', 'j', 'c', 'k', 'm', 'e', 'p'];
       const devtools = e.key === 'F12'
         || (e.ctrlKey && e.shiftKey && ctrlShiftDevKeys.includes(k))
-        || (e.ctrlKey && k === 'u')
+        || (!MAC && e.ctrlKey && !e.shiftKey && !e.altKey && k === 'u' && !inTerminalCtx)
         || (MAC && e.metaKey && e.altKey && ['i', 'j', 'c', 'u', 'k'].includes(k))
         || (MAC && e.metaKey && e.shiftKey && ['i', 'j', 'c'].includes(k));
 
@@ -402,8 +399,12 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
       }
 
       // 7. Alt+Tab / Alt+F4 / Alt+Esc / Chrome Menu / Address Bar / Window Switching Combos
-      if (e.altKey && (['Tab', 'Escape', 'F4', 'ArrowLeft', 'ArrowRight', 'Home'].includes(e.key) || ['d', 'e', 'f', ' '].includes(k))) {
-        if (MAC && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !!e.target?.closest?.('.monaco-editor')) {
+      const inNavInput = !!e.target?.closest?.('.monaco-editor, .term, input, textarea');
+      if (MAC && e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && k === 'f') {
+        return;
+      }
+      if (e.altKey && (['Tab', 'Escape', 'F4', 'ArrowLeft', 'ArrowRight', 'Home'].includes(e.key) || (!MAC && ['d', 'e', 'f', ' '].includes(k)))) {
+        if (MAC && !e.metaKey && !e.ctrlKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && inNavInput) {
           return;
         }
         e.preventDefault();
@@ -460,8 +461,8 @@ export default function useProctoring({ enabled, onFullscreenChange, onServerRes
 
       // 11. Restricted browser & tab/window shortcuts (preserve Monaco IDE comments/indent/delete/redo shortcuts)
       const inMonaco = !!e.target?.closest?.('.monaco-editor');
-      const inEditable = !!e.target?.closest?.('.monaco-editor, input, textarea, .term');
       const inTerminal = !!e.target?.closest?.('.term');
+      const inEditable = !!e.target?.closest?.('.monaco-editor, input, textarea, .term');
       if (mod(e) && (/^[0-9]$/.test(k) || ['[', ']', '{', '}', '`', ',', '/', 'Backspace'].includes(k) || e.code === 'BracketLeft' || e.code === 'BracketRight')) {
         const isIdeShortcut = (inMonaco && !e.shiftKey && !e.altKey && ['/', '[', ']'].includes(k))
           || (inEditable && !e.shiftKey && k === 'Backspace');

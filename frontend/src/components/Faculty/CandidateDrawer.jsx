@@ -15,26 +15,52 @@ import { isPreviewable } from '../../services/webviewUtils';
 import { useLiveEvent } from '../../hooks/useFacultySocket';
 import TerminalPanel from '../Student/TerminalPanel';
 import WebviewPreview from '../Student/WebviewPreview';
+import CanvasPdfViewer from '../Common/CanvasPdfViewer';
 
 function Base64PdfFrame({ dataUri, title }) {
-  const { blobUrl, err } = useMemo(() => {
-    try {
-      const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
-      if (!m) {
-        return { blobUrl: '', err: 'Preview blocked: PDF content is not a valid base64 PDF payload.' };
+  const [blobUrl, setBlobUrl] = useState('');
+  const [err, setErr] = useState('');
+  const prevUrlRef = useRef('');
+
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve().then(() => {
+      if (!alive) return;
+      let nextUrl = '';
+      let nextErr = '';
+      try {
+        const m = /^data:application\/pdf(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/i.exec((dataUri || '').trim());
+        if (!m) {
+          nextErr = 'Preview blocked: PDF content is not a valid base64 PDF payload.';
+        } else {
+          const raw = atob(m[1].replace(/\s+/g, ''));
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+          nextUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+        }
+      } catch {
+        nextErr = 'Unable to decode submitted PDF document.';
       }
-      const raw = atob(m[1].replace(/\s+/g, ''));
-      const bytes = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
-      return { blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), err: '' };
-    } catch {
-      return { blobUrl: '', err: 'Unable to decode submitted PDF document.' };
-    }
+      if (!alive) {
+        if (nextUrl) URL.revokeObjectURL(nextUrl);
+        return;
+      }
+      if (prevUrlRef.current && prevUrlRef.current !== nextUrl) {
+        URL.revokeObjectURL(prevUrlRef.current);
+      }
+      prevUrlRef.current = nextUrl;
+      setErr(nextErr);
+      setBlobUrl(nextUrl);
+    });
+    return () => { alive = false; };
   }, [dataUri]);
 
   useEffect(() => () => {
-    if (blobUrl) URL.revokeObjectURL(blobUrl);
-  }, [blobUrl]);
+    if (prevUrlRef.current) {
+      URL.revokeObjectURL(prevUrlRef.current);
+      prevUrlRef.current = '';
+    }
+  }, []);
 
   if (err) {
     return (
@@ -50,13 +76,7 @@ function Base64PdfFrame({ dataUri, title }) {
       </div>
     );
   }
-  return (
-    <iframe
-      src={blobUrl}
-      style={{ width: '100%', height: '100%', border: 'none', background: '#fff' }}
-      title={title}
-    />
-  );
+  return <CanvasPdfViewer src={blobUrl} title={title} theme="light" minHeight={260} />;
 }
 
 const lang = (p) => ({
@@ -231,14 +251,21 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
     }
   }, []);
 
+  const pickPreferredFile = React.useCallback((prevFile, fileList) => {
+    const valid = (fileList || []).filter((x) => x && !x.is_directory && x.file_path);
+    if (prevFile && valid.some((x) => x.file_path === prevFile)) return prevFile;
+    return valid.find((x) => (x.file_content || '').trim().length > 0)?.file_path || valid[0]?.file_path || null;
+  }, []);
+
   const load = async () => {
-    const seq = fetchSeqRef.current;
+    const seq = ++fetchSeqRef.current;
     try {
       const r = await facultyApi.candFiles(slot.id, roll);
       if (fetchSeqRef.current !== seq) return;
+      setFetchedAt(Date.now());
       setInfo(r);
       syncMarks(r.submission, r.candidate);
-      setFile((f) => f || r.files?.find((x) => !x.is_directory)?.file_path || null);
+      setFile((f) => pickPreferredFile(f, r.files));
     } catch (e) { toast(e.message, 'error'); }
   };
   const loadTelemetry = async () => {
@@ -274,7 +301,7 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
         setFetchedAt(Date.now());
         setInfo(r);
         syncMarks(r.submission, r.candidate);
-        setFile((f) => f || r.files?.find((x) => !x.is_directory)?.file_path || null);
+        setFile((f) => pickPreferredFile(f, r.files));
       } catch (e) {
         if (active && fetchSeqRef.current === seq) toast(e.message, 'error');
       }
@@ -295,7 +322,7 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
       active = false;
       clearInterval(t);
     };
-  }, [slot.id, slot.status, roll, toast, syncMarks]);
+  }, [slot.id, slot.status, roll, toast, syncMarks, pickPreferredFile]);
 
   useEffect(() => {
     if (tab !== 'timeline' || !file) return undefined;
@@ -309,7 +336,9 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
   }, [tab, file, slot.id, roll]);
 
   useLiveEvent((m) => {
-    if (m.event === 'directory_changed' && (!m.roll_number || m.roll_number === roll)) {
+    const evRoll = String(m.roll_number || m.telemetry?.roll_number || '').trim().toUpperCase();
+    const myRoll = String(roll || '').trim().toUpperCase();
+    if (m.event === 'directory_changed' && (!evRoll || evRoll === myRoll)) {
       load();
       return;
     }
@@ -317,8 +346,7 @@ function CandidateDrawerInner({ slot, roll, onClose, onChanged, editor, user, in
       load();
       return;
     }
-    const evRoll = m.roll_number || m.telemetry?.roll_number;
-    if (m.slot_id === slot.id && evRoll === roll) {
+    if (m.slot_id === slot.id && evRoll && evRoll === myRoll) {
       if (['draft_saved', 'candidate_changed', 'submission', 'submission_removed', 'evaluation', 'candidate_warned', 'incident_reported'].includes(m.event)) load();
       if (m.event === 'presence') {
         setInfo((prev) => {

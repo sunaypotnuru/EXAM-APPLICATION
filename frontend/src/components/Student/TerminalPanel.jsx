@@ -102,8 +102,14 @@ const TerminalPanel = forwardRef(function TerminalPanel({
   const fitRef = useRef(null);
   const wsRef = useRef(null);
   const modeRef = useRef({ pty: true, line: '', sigintSent: false });
+  const startedRef = useRef(false);
+  const runRef = useRef(null);
   const restRunningRef = useRef(false);
   const runningRef = useRef(false);
+  const stopRequestedRef = useRef(false);
+  const runIdRef = useRef(0);
+  const runStartingRef = useRef(false);
+  const stopFallbackTimerRef = useRef(null);
   const [running, setRunning] = useState(false);
 
   const cfgRef = useRef({ entryFile, wsPath, getToken, wsParams, getInitPayload, onRestFallback, onRunOverride });
@@ -171,19 +177,45 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     }, 50);
 
     term.writeln('\x1b[1;36mLab Examinations — Execution Terminal\x1b[0m');
-    term.writeln('\x1b[90mPress \x1b[0mRun\x1b[90m (Ctrl+Enter) to compile & run the active file. Type program input directly here.\x1b[0m\r\n');
+    term.writeln(`\x1b[90mPress \x1b[0mRun\x1b[90m (${isMac() ? 'Cmd' : 'Ctrl'}+Enter) to compile & run the active file. Type program input directly here.\x1b[0m\r\n`);
+
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      const mac = isMac();
+      const hasMod = mac ? (ev.metaKey && !ev.ctrlKey) : (ev.ctrlKey && !ev.metaKey);
+      const low = (ev.key || '').toLowerCase();
+      if (hasMod && !ev.altKey && ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!runningRef.current && !runStartingRef.current && cfgRef.current.entryFile) {
+          runRef.current?.();
+        }
+        return false;
+      }
+      if (hasMod && !ev.altKey && !ev.shiftKey && low === 's') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.dispatchEvent(new CustomEvent('uai-save-code'));
+        return false;
+      }
+      return true;
+    });
 
     term.onData((data) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
-      // Handle Ctrl+C interrupt: send SIGINT (\x03) first in PTY mode before offering hard kill
+      // Handle Ctrl+C interrupt: before started (e.g. during compile) send kill immediately;
+      // in PTY mode send SIGINT (\x03) on first press without duplicating '^C' echo, then kill on second press.
       if (data === '\x03') {
+        if (!startedRef.current) {
+          ws.send(JSON.stringify({ type: 'kill' }));
+          return;
+        }
         if (modeRef.current.pty) {
           if (!modeRef.current.sigintSent) {
             modeRef.current.sigintSent = true;
             ws.send(JSON.stringify({ type: 'stdin', data: '\x03' }));
-            term.write('^C');
           } else {
             ws.send(JSON.stringify({ type: 'kill' }));
           }
@@ -216,8 +248,13 @@ const TerminalPanel = forwardRef(function TerminalPanel({
           modeRef.current.line = '';
         } else if (ch === '\x7f' || ch === '\x08') {
           if (modeRef.current.line) {
+            const removed = modeRef.current.line.slice(-1);
             modeRef.current.line = modeRef.current.line.slice(0, -1);
-            term.write('\b \b');
+            if (removed === '\t') {
+              term.write('\b \b\b \b\b \b\b \b');
+            } else {
+              term.write('\b \b');
+            }
           }
         } else if (ch === '\x04') {
           if (modeRef.current.line) {
@@ -261,6 +298,7 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     return () => {
       isMountedRef.current = false;
       clearTimeout(fitTimer);
+      if (stopFallbackTimerRef.current) clearTimeout(stopFallbackTimerRef.current);
       if (roFrameId) cancelAnimationFrame(roFrameId);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
       ro.disconnect();
@@ -300,22 +338,42 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     const cfg = cfgRef.current;
     const activeEntry = overrideEntry || cfg.entryFile;
     const term = termRef.current;
-    if (!term || !activeEntry || runningRef.current || running || disabled) return;
+    if (!term || !activeEntry || runningRef.current || runStartingRef.current || running || disabled) return;
+    runStartingRef.current = true;
+    stopRequestedRef.current = false;
+    const thisRunId = ++runIdRef.current;
+    if (stopFallbackTimerRef.current) {
+      clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
+    }
     if (cfg.onRunOverride) {
       try {
         const handled = await cfg.onRunOverride(activeEntry, term);
-        if (handled) return;
+        if (handled || stopRequestedRef.current || runIdRef.current !== thisRunId) {
+          runStartingRef.current = false;
+          return;
+        }
       } catch (e) {
+        runStartingRef.current = false;
         term.writeln(`\r\n\x1b[31m[RUN ERROR] ${e.message || 'Execution error'}\x1b[0m`);
         return;
       }
     }
+    runStartingRef.current = false;
     setRun(true);
     try {
       if (onBeforeRun) await onBeforeRun();
     } catch (e) {
+      if (stopRequestedRef.current || runIdRef.current !== thisRunId) {
+        if (runIdRef.current === thisRunId) setRun(false);
+        return;
+      }
       term.writeln(`\r\n\x1b[31m[SAVE FAILED] ${e.message}\x1b[0m`);
       setRun(false);
+      return;
+    }
+    if (stopRequestedRef.current || runIdRef.current !== thisRunId || !isMountedRef.current) {
+      if (runIdRef.current === thisRunId && isMountedRef.current) setRun(false);
       return;
     }
 
@@ -327,6 +385,7 @@ const TerminalPanel = forwardRef(function TerminalPanel({
     term.writeln(`\r\n\x1b[33m▶ ${activeEntry}\x1b[0m`);
     if (onDiagnostics) onDiagnostics([], activeEntry);
     modeRef.current = { pty: true, line: '', sigintSent: false };
+    startedRef.current = false;
     restRunningRef.current = false;
     let opened = false;
 
@@ -383,6 +442,7 @@ const TerminalPanel = forwardRef(function TerminalPanel({
         flushOutput();
         term.writeln(`\x1b[90m${m.data}\x1b[0m`);
       } else if (m.type === 'started') {
+        startedRef.current = true;
         modeRef.current.pty = !!m.pty;
         if (m.interactive === false) {
           flushOutput();
@@ -405,12 +465,21 @@ const TerminalPanel = forwardRef(function TerminalPanel({
 
     ws.onclose = () => {
       flushOutput();
-      wsRef.current = null;
-      if (isMountedRef.current && !restRunningRef.current) setRun(false);
+      if (stopFallbackTimerRef.current) {
+        clearTimeout(stopFallbackTimerRef.current);
+        stopFallbackTimerRef.current = null;
+      }
+      if (wsRef.current === ws) wsRef.current = null;
+      if (isMountedRef.current && !restRunningRef.current && runIdRef.current === thisRunId) setRun(false);
     };
 
     ws.onerror = async () => {
       flushOutput();
+      if (stopRequestedRef.current || runIdRef.current !== thisRunId) {
+        if (wsRef.current === ws) wsRef.current = null;
+        if (isMountedRef.current && runIdRef.current === thisRunId) setRun(false);
+        return;
+      }
       if (!opened && !restRunningRef.current) {
         restRunningRef.current = true;
         try {
@@ -419,18 +488,46 @@ const TerminalPanel = forwardRef(function TerminalPanel({
           if (isMountedRef.current) term.writeln(`\x1b[31m${e.message}\x1b[0m`);
         } finally {
           restRunningRef.current = false;
-          if (isMountedRef.current) setRun(false);
+          if (isMountedRef.current && runIdRef.current === thisRunId) setRun(false);
         }
       }
     };
   };
 
   const stop = () => {
+    stopRequestedRef.current = true;
+    const activeRunId = runIdRef.current;
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'kill' }));
+      try {
+        ws.send(JSON.stringify({ type: 'kill' }));
+      } catch {
+        /* ignore */
+      }
+      if (stopFallbackTimerRef.current) clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = setTimeout(() => {
+        stopFallbackTimerRef.current = null;
+        if (!isMountedRef.current || runIdRef.current !== activeRunId) return;
+        try {
+          if (wsRef.current === ws) ws.close();
+        } catch {
+          /* ignore */
+        }
+        if (wsRef.current === ws) wsRef.current = null;
+        setRun(false);
+      }, 1500);
+      return;
     }
+    if (ws) {
+      try { ws.close(); } catch { /* ignore */ }
+      wsRef.current = null;
+    }
+    restRunningRef.current = false;
+    setRun(false);
   };
+  useEffect(() => {
+    runRef.current = run;
+  });
 
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);

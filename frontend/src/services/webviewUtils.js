@@ -25,12 +25,16 @@ export function transpileJsx(code, filename = '') {
 
 function cleanReactSource(code) {
   let out = (code || '').replace(
+    /^\s*import\s+type\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm,
+    ''
+  );
+  out = out.replace(
     /^\s*import\s+(?:[A-Za-z_$][\w$]*\s*,\s*)?\{([^}]+)\}\s+from\s+['"]react['"];?\s*$/gm,
     (_, named) => {
       const mapped = named
         .split(',')
         .map((part) => part.trim())
-        .filter(Boolean)
+        .filter((part) => part && !/^type\s+/.test(part))
         .map((part) => part.replace(/\s+as\s+/, ': '))
         .join(', ');
       return mapped ? `var { ${mapped} } = React;` : '';
@@ -39,13 +43,29 @@ function cleanReactSource(code) {
   out = out
     .replace(/^\s*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\s*$/gm, '')
     .replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '');
-  if (/export\s+default\s+(?:function|class)\b/.test(out)) {
-    out = out.replace(/export\s+default\s+/, 'var App = ');
-  } else if (/export\s+default\s+/.test(out)) {
-    out = out.replace(/export\s+default\s+/, 'var __UAI_EXPORT_DEFAULT__ = ');
+  let hasReplacedDefault = false;
+  let needsAppFallback = false;
+  out = out.replace(
+    /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|(\bexport\s+default\s+(?:function|class)\b)|(\bexport\s+default\b)/g,
+    (m, skipped, defDecl, defExpr) => {
+      if (skipped !== undefined) return skipped;
+      if (hasReplacedDefault) return m;
+      if (defDecl) {
+        hasReplacedDefault = true;
+        return defDecl.replace(/\bexport\s+default\s+/, 'var App = ');
+      }
+      if (defExpr) {
+        hasReplacedDefault = true;
+        needsAppFallback = true;
+        return 'var __UAI_EXPORT_DEFAULT__ =';
+      }
+      return m;
+    }
+  );
+  if (needsAppFallback) {
     out += '\nvar App = typeof __UAI_EXPORT_DEFAULT__ !== "undefined" ? __UAI_EXPORT_DEFAULT__ : App;';
   }
-  return out.replace(/^\s*export\s+(?=(?:const|let|var|function|class)\b)/gm, '');
+  return out.replace(/^\s*export\s+(?=(?:const|let|var|function|class|async\s+function)\b)/gm, '');
 }
 
 function escapeHtml(str) {
@@ -96,6 +116,7 @@ export function bundle(content, files = {}, theme = 'light', targetFile = 'index
     }
     const joined = norm.join('/');
     if (files && files[joined] !== undefined) return joined;
+    if (imageBlobMap && imageBlobMap[joined] !== undefined) return joined;
     const flat = cleanRef.replace(/^(\.\/|\/)/, '');
     return flat;
   };
@@ -207,6 +228,18 @@ try { Object.keys(window).forEach(function(k) { __uaiPreKeys[k] = 1; }); } catch
   window.addEventListener('copy', function(e) { e.preventDefault(); e.stopPropagation(); }, true);
   window.addEventListener('dragover', function(e) { e.preventDefault(); }, true);
   window.addEventListener('drop', function(e) { e.preventDefault(); e.stopPropagation(); }, true);
+  const attachSubmitGuard = function() {
+    window.addEventListener('submit', function(e) {
+      if (!e.defaultPrevented) {
+        e.preventDefault();
+      }
+    }, false);
+  };
+  if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', attachSubmitGuard, false);
+  } else {
+    attachSubmitGuard();
+  }
 })();
 </script>`;
 
@@ -228,7 +261,7 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
     let inlinedCss = '';
     Object.entries(files).forEach(([fpath, fcontent]) => {
       if (fpath.endsWith('.css') && typeof fcontent === 'string') {
-        inlinedCss += `\n/* === ${fpath} === */\n${fcontent}\n`;
+        inlinedCss += `\n/* === ${fpath} === */\n${rewriteCssUrls(fcontent)}\n`;
       }
     });
 
@@ -249,6 +282,7 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
   <meta charset="utf-8">
   ${cspMeta}
   ${themeBaseStyle}
+  ${consoleCaptureScript}
   ${iframeHardeningScript}
 </head>
 <body>
@@ -268,6 +302,7 @@ if (typeof ReactDOM !== 'undefined' && typeof window.createRoot === 'undefined' 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   ${cspMeta}
   ${themeBaseStyle}
+  ${consoleCaptureScript}
   ${inlinedCss ? `<style data-source="workspace-css">${inlinedCss.replace(/<\/style/gi, '<\\/style')}</style>` : ''}
   ${reactRuntimeScript}
   ${iframeHardeningScript}

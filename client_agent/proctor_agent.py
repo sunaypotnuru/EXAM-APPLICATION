@@ -1168,6 +1168,11 @@ def _suppress_windows_notifications_and_focus(state_dir: str = "") -> None:
             pass
 
 
+def _is_system_service_session() -> bool:
+    """True when running under Windows Session-0 LocalSystem (HKCU points to S-1-5-18)."""
+    return bool(IS_WINDOWS and os.environ.get("USERNAME", "").strip().endswith("$"))
+
+
 def _restore_windows_notifications_and_focus(state_dir: str = "") -> None:
     """Restore original Windows notification settings, Action Center, and ForegroundLockTimeout."""
     if not IS_WINDOWS:
@@ -1184,32 +1189,35 @@ def _restore_windows_notifications_and_focus(state_dir: str = "") -> None:
         except Exception:
             saved = {}
 
-    for subkey, val_name, _exam_val in _WIN_NOTIF_FOCUS_KEYS:
-        bkey = f"{subkey}\\{val_name}"
-        meta = saved.get(bkey)
-        try:
-            if isinstance(meta, dict):
-                if meta.get("exists"):
-                    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
-                        winreg.SetValueEx(key, val_name, 0, int(meta.get("type", winreg.REG_DWORD)), meta.get("value"))
+    if _is_system_service_session():
+        saved = {}
+    else:
+        for subkey, val_name, _exam_val in _WIN_NOTIF_FOCUS_KEYS:
+            bkey = f"{subkey}\\{val_name}"
+            meta = saved.get(bkey)
+            try:
+                if isinstance(meta, dict):
+                    if meta.get("exists"):
+                        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                            winreg.SetValueEx(key, val_name, 0, int(meta.get("type", winreg.REG_DWORD)), meta.get("value"))
+                    else:
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                            try:
+                                winreg.DeleteValue(key, val_name)
+                            except FileNotFoundError:
+                                pass
                 else:
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
-                        try:
-                            winreg.DeleteValue(key, val_name)
-                        except FileNotFoundError:
-                            pass
-            else:
-                if val_name == "DisableNotificationCenter":
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
-                        try:
-                            winreg.DeleteValue(key, val_name)
-                        except FileNotFoundError:
-                            pass
-                elif val_name == "ForegroundLockTimeout":
-                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
-                        winreg.SetValueEx(key, val_name, 0, winreg.REG_DWORD, 0)
-        except OSError:
-            pass
+                    if val_name == "DisableNotificationCenter":
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                            try:
+                                winreg.DeleteValue(key, val_name)
+                            except FileNotFoundError:
+                                pass
+                    elif val_name == "ForegroundLockTimeout":
+                        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                            winreg.SetValueEx(key, val_name, 0, winreg.REG_DWORD, 0)
+            except OSError:
+                pass
 
     if os.path.isfile(backup_path):
         try:
@@ -1257,7 +1265,7 @@ def restore_touchpad_gestures() -> None:
                         else:
                             vtype = _touchpad_orig_types.get(store_key, winreg.REG_DWORD)
                             winreg.SetValueEx(key, k, 0, vtype, orig)
-                    else:
+                    elif not k.endswith("Action"):
                         try:
                             _, vtype = winreg.QueryValueEx(key, k)
                             winreg.SetValueEx(key, k, 0, vtype, 1)
@@ -5297,7 +5305,9 @@ class Watchdog:
             except OSError:
                 pass
 
-        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        in_svc_session = _is_system_service_session()
+        roots_base = (winreg.HKEY_LOCAL_MACHINE,) if (in_svc_session and hku_sids) else (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+        for root in roots_base:
             _delete_vals(root, r"Software\Microsoft\Windows\CurrentVersion\Policies\System", sys_keys)
             if root == winreg.HKEY_LOCAL_MACHINE:
                 try:
@@ -5345,7 +5355,9 @@ class Watchdog:
             pass
 
         # Re-enable Windows Shell auto-restart & verify Shell across HKCU and HKLM Winlogon
-        for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        in_svc_session = _is_system_service_session()
+        roots_base = (winreg.HKEY_LOCAL_MACHINE,) if (in_svc_session and hku_sids) else (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE)
+        for root in roots_base:
             try:
                 with winreg.OpenKey(root, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", 0, winreg.KEY_SET_VALUE) as key:
                     winreg.SetValueEx(key, "AutoRestartShell", 0, winreg.REG_DWORD, 1)
@@ -5368,11 +5380,10 @@ class Watchdog:
 
         _delete_vals(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Keyboard Layout", ["Scancode Map"])
 
-        for root, prefix in (
-            (winreg.HKEY_CURRENT_USER, ""),
-            (winreg.HKEY_LOCAL_MACHINE, ""),
-            *[(winreg.HKEY_USERS, f"{sid}\\") for sid in hku_sids],
-        ):
+        edgeui_targets = [(winreg.HKEY_LOCAL_MACHINE, ""), *[(winreg.HKEY_USERS, f"{sid}\\") for sid in hku_sids]]
+        if not (in_svc_session and hku_sids):
+            edgeui_targets.insert(0, (winreg.HKEY_CURRENT_USER, ""))
+        for root, prefix in edgeui_targets:
             _delete_vals(root, f"{prefix}SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI", ["AllowEdgeSwipe", "TurnOffMultitaskingGestures"])
             try:
                 winreg.DeleteKey(root, f"{prefix}SOFTWARE\\Policies\\Microsoft\\Windows\\EdgeUI")

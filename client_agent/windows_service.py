@@ -865,9 +865,36 @@ class WindowsRecoveryCoordinator:
                 "rustdesk",
             )
             svcs = tuple(s for s in raw_svcs if s not in _oem_non_remote)
+            svc_backup_file = self.state_dir / "services_backup.json"
+            svc_backup = _read_json(svc_backup_file) or {}
+            if not isinstance(svc_backup, dict):
+                svc_backup = {}
             for svc in svcs:
+                if svc not in svc_backup:
+                    try:
+                        q_res = subprocess.run(
+                            ["sc", "qc", svc],
+                            capture_output=True,
+                            text=True,
+                            timeout=3.0,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        if q_res.returncode == 0 and q_res.stdout:
+                            out_up = q_res.stdout.upper()
+                            if "DISABLED" in out_up:
+                                svc_backup[svc] = "disabled"
+                            elif "DELAYED-AUTO" in out_up or "DELAYED" in out_up:
+                                svc_backup[svc] = "delayed-auto"
+                            elif "AUTO_START" in out_up:
+                                svc_backup[svc] = "auto"
+                            elif "DEMAND_START" in out_up:
+                                svc_backup[svc] = "demand"
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
                 self._safe_run(["sc", "stop", svc], timeout=3.0)
                 self._safe_run(["sc", "config", svc, "start=", "disabled"], timeout=3.0)
+            if svc_backup:
+                _atomic_write_json(svc_backup_file, svc_backup)
         elif op_name == "enter_exam_lock":
             server_url = str(payload.get("server_url") or "")
             parsed = urlparse(server_url)
@@ -1108,11 +1135,11 @@ class WindowsRecoveryCoordinator:
                                     except FileNotFoundError:
                                         pass
                                 else:
-                                    try:
-                                        _, vtype = winreg.QueryValueEx(pk, kname)
-                                        winreg.SetValueEx(pk, kname, 0, vtype, 1)
-                                    except FileNotFoundError:
-                                        if kname.endswith("Enabled") or kname in ("EnableEdgy", "AllowEdgeSwipe", "ThreeFingerTapAction", "FourFingerTapAction"):
+                                    if kname.endswith("Enabled") or kname in ("EnableEdgy", "AllowEdgeSwipe"):
+                                        try:
+                                            _, vtype = winreg.QueryValueEx(pk, kname)
+                                            winreg.SetValueEx(pk, kname, 0, vtype, 1)
+                                        except FileNotFoundError:
                                             winreg.SetValueEx(pk, kname, 0, winreg.REG_DWORD, 1)
                     except OSError:
                         pass
@@ -1128,7 +1155,7 @@ class WindowsRecoveryCoordinator:
                                             winreg.DeleteValue(vk, kname)
                                         except FileNotFoundError:
                                             pass
-                                    else:
+                                    elif not kname.endswith("Action"):
                                         try:
                                             _, vtype = winreg.QueryValueEx(vk, kname)
                                             winreg.SetValueEx(vk, kname, 0, vtype, 1)
@@ -1233,7 +1260,8 @@ class WindowsRecoveryCoordinator:
                                     winreg.SetValueEx(nk, n_val_name, 0, winreg.REG_DWORD, 0)
                         except OSError:
                             pass
-                for pol_root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                pol_roots = (winreg.HKEY_LOCAL_MACHINE,) if loaded_sids else (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
+                for pol_root in pol_roots:
                     try:
                         with winreg.OpenKey(pol_root, r"SOFTWARE\Policies\Microsoft\Windows\Explorer", 0, winreg.KEY_SET_VALUE) as pk:
                             winreg.DeleteValue(pk, "DisableNotificationCenter")
@@ -1262,6 +1290,16 @@ class WindowsRecoveryCoordinator:
                 self._safe_run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={rule}"], timeout=5.0)
             self._safe_run(["sc", "config", "bthserv", "start=", "auto"], timeout=4.0)
             self._safe_run(["net", "start", "bthserv"], timeout=8.0)
+            svc_backup_file = self.state_dir / "services_backup.json"
+            svc_backup = _read_json(svc_backup_file) or {}
+            if isinstance(svc_backup, dict):
+                for svc_name, orig_start in svc_backup.items():
+                    if orig_start in ("auto", "demand", "disabled", "delayed-auto"):
+                        self._safe_run(["sc", "config", svc_name, "start=", orig_start], timeout=3.0)
+            try:
+                svc_backup_file.unlink(missing_ok=True)
+            except OSError:
+                pass
             self._safe_run(
                 [
                     "powershell",
@@ -1542,8 +1580,7 @@ def main(argv: Optional[list] = None) -> int:
     coord = WindowsRecoveryCoordinator()
     if "--uninstall-restore" in args:
         ckpt = _read_json(coord._ckpt_file) or {}
-        if ckpt.get("exam_active"):
-            coord._run_op("restore_all", ckpt)
+        coord._run_op("restore_all", ckpt)
         try:
             coord._ckpt_file.unlink(missing_ok=True)
         except OSError:

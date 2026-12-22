@@ -289,3 +289,364 @@ console.log(JSON.stringify({
     assert data["jsGetByIdInsert"] == "document.getElementById($0)"
     assert data["htmlGetByIdInsert"] == "document.getElementById($0)"
     assert data["htmlMarkupCount"] == 0
+
+
+def test_virtual_preview_paths_ignored_on_save_and_submit_without_weakening_validation(client, web_student):
+    """__preview__ / __idle_scratch__ sentinels must never poison real file saves or submission."""
+    # Batch containing only __preview__ succeeds cleanly without saving a virtual row
+    res_only_virt = client.put(
+        "/api/student/files",
+        headers=web_student,
+        json={"files": [{"file_path": "__preview__", "file_content": "scratch"}]},
+    )
+    assert res_only_virt.status_code == 200, res_only_virt.text
+
+    # Batch mixing __preview__ + __idle_scratch__ + valid HTML saves the valid HTML cleanly
+    res_mixed = client.put(
+        "/api/student/files",
+        headers=web_student,
+        json={
+            "files": [
+                {"file_path": "__preview__", "file_content": "bad"},
+                {"file_path": "/__idle_scratch__", "file_content": "bad2"},
+                {"file_path": "feedback/test.html", "file_content": "<h1>Saved cleanly</h1>"},
+            ]
+        },
+    )
+    assert res_mixed.status_code == 200, res_mixed.text
+
+    files_res = client.get("/api/student/files", headers=web_student)
+    assert files_res.status_code == 200
+    f_paths = {f["file_path"] for f in files_res.json().get("files", [])}
+    assert "feedback/test.html" in f_paths
+    assert "__preview__" not in f_paths
+    assert "__idle_scratch__" not in f_paths
+
+    # Genuine extensionless paths (even inside dotted folder names) still fail HIGH-001 validation
+    res_bad = client.put(
+        "/api/student/files",
+        headers=web_student,
+        json={"files": [{"file_path": "Feedback.html/noext", "file_content": "nope"}]},
+    )
+    assert res_bad.status_code == 400
+    assert "extension" in res_bad.json().get("detail", "").lower()
+
+    # Final submit also strips transient virtual keys cleanly
+    sub_res = client.post(
+        "/api/student/submit",
+        headers=web_student,
+        json={
+            "password": "finish-web",
+            "files": [
+                {"file_path": "__preview__", "file_content": "stale"},
+                {"file_path": "feedback/test.html", "file_content": "<h1>Final</h1>"},
+            ],
+        },
+    )
+    assert sub_res.status_code == 200, sub_res.text
+
+
+def test_student_view_guards_preview_dirty_leak_and_basename_extension():
+    """Verify StudentView blocks __preview__ dirtying, disables BULK_INSERT, guards Editor model sync, and uses CanvasPdfViewer."""
+    root = Path(__file__).resolve().parent.parent
+    sv_src = (root / "frontend" / "src" / "components" / "Student" / "StudentView.jsx").read_text(encoding="utf-8")
+    ext_src = (root / "frontend" / "src" / "services" / "editorExtensions.js").read_text(encoding="utf-8")
+
+    # 1. Preview & idle scratch guards in handleChange, saveAll, Editor readOnly, submit
+    assert "isVirtualWorkspacePath" in sv_src
+    assert "IDLE_SCRATCH_PATH" in sv_src
+    assert "isVirtualWorkspacePath(activeFile)" in sv_src
+    assert "staleVirtual" in sv_src
+    assert "parts[parts.length - 1]" in sv_src
+    assert "ALLOWED_FILE_EXTS" in sv_src
+
+    # 2. BULK_INSERT completely removed; question paper cannot overwrite writable files; offline PDF renderer wired
+    assert "BULK_INSERT" not in sv_src
+    assert "virtualPaperPathRef" in sv_src
+    assert "activeFileRef" in sv_src
+    assert "ev?.isFlush" in sv_src
+    assert "modelPath && modelPath !== curActive" in sv_src
+    assert "CanvasPdfViewer" in sv_src
+    assert "setupAutoCloseTag(editor, monaco, setInternalEdit)" in sv_src
+    assert "setupAutoCloseTag(editor, monaco, onInternalEdit = null)" in ext_src
+    assert "setExternalInternal(true)" in ext_src
+
+
+def test_setup_auto_close_tag_marks_internal_edit_during_tab_expansion():
+    """Behavioral Node test ensuring !+Tab HTML boilerplate notifies onInternalEdit cleanly."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js not available in test environment")
+
+    root = Path(__file__).resolve().parent.parent
+    script = r"""
+import { setupAutoCloseTag } from './frontend/src/services/editorExtensions.js';
+
+let keyHandler = null;
+const events = [];
+const mockEditor = {
+  getOption: () => false,
+  getModel: () => ({
+    getLanguageId: () => 'html',
+    getLineContent: () => '!',
+    getValue: () => '!',
+  }),
+  getPosition: () => ({ lineNumber: 1, column: 2 }),
+  getSelection: () => ({ isEmpty: () => true }),
+  getDomNode: () => null,
+  pushUndoStop: () => {},
+  setPosition: () => {},
+  executeEdits: (src, edits) => {
+    events.push({ type: 'executeEdits', src, textLen: edits[0].text.length });
+  },
+  onDidChangeModelContent: () => ({ dispose() {} }),
+  onKeyDown: (cb) => { keyHandler = cb; return { dispose() {} }; },
+};
+const mockMonaco = {
+  KeyCode: { Backspace: 1, Tab: 2 },
+  Range: class { constructor(a, b, c, d) { this.a = a; this.b = b; this.c = c; this.d = d; } },
+  editor: {
+    EditorOption: { readOnly: 91 },
+    tokenize: () => [[]],
+  },
+};
+
+const tracked = [];
+setupAutoCloseTag(mockEditor, mockMonaco, (flag) => {
+  tracked.push(Boolean(flag));
+});
+
+let prevented = false;
+keyHandler({
+  keyCode: mockMonaco.KeyCode.Tab,
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  preventDefault: () => { prevented = true; },
+  stopPropagation: () => {},
+});
+
+console.log(JSON.stringify({ prevented, events, tracked }));
+"""
+    proc = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip())
+    assert data["prevented"] is True
+    assert len(data["events"]) == 1
+    assert data["events"][0]["textLen"] >= 160
+    assert data["tracked"] == [True, False]
+
+
+def test_bulk_insert_disabled_and_pdf_viewer_hardening(client, fac):
+    """Verify BULK_INSERT scores 0 / throttled, PDF header allows SAMEORIGIN, and web_shell allows Chromium PDF viewer."""
+    import sys
+    client_agent_dir = str(Path(__file__).resolve().parent.parent / "client_agent")
+    if client_agent_dir not in sys.path:
+        sys.path.insert(0, client_agent_dir)
+    from conftest import auth, student_login
+    import web_shell
+
+    # 1. web_shell permits internal Chromium PDFium extension only, not arbitrary extensions
+    assert web_shell.is_url_allowed(
+        "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html",
+        "http://10.0.11.154:8473",
+    ) is True
+    assert web_shell.is_url_allowed(
+        "chrome-extension://evilotherextensionid/popup.html",
+        "http://10.0.11.154:8473",
+    ) is False
+
+    # 2. Backend BULK_INSERT disabled + case-insensitive / file-vs-folder collision checks
+    client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": "COLLISION01", "full_name": "Collision Tester", "year": "1st Year", "password": "pw-test"},
+    )
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "BULK-AND-COLLISION-TEST",
+            "exam_title": "C Exam Fixes",
+            "faculty_in_charge": "Dr. C",
+            "target_year": "1st Year",
+            "entry_password": "enter",
+            "viva_password": "viva",
+            "finish_password": "done",
+            "duration_mins": 45,
+            "num_sets": 1,
+            "max_violations": 10,
+            "require_agent": False,
+            "allowed_languages": ["c"],
+            "rolls": ["COLLISION01"],
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot_id = r_slot.json()["slot"]["id"]
+    pdf_bytes = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n"
+    import base64
+    r_paper = client.put(
+        f"/api/faculty/slots/{slot_id}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "Set A",
+            "description": "Solve Q1.",
+            "paper_mode": "pdf",
+            "question_paper_pdf_b64": "data:application/pdf;base64," + base64.b64encode(pdf_bytes).decode(),
+            "question_paper_pdf_name": "PaperA.pdf",
+            "files": [],
+            "test_cases": [],
+        },
+    )
+    assert r_paper.status_code == 200, r_paper.text
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+
+    r_stu = student_login(client, "BULK-AND-COLLISION-TEST", "COLLISION01", "pw-test", "enter")
+    assert r_stu.status_code == 200, r_stu.text
+    hdr = auth(r_stu)
+    assert client.post("/api/student/start", headers=hdr).status_code == 200
+
+    # PDF question paper must use SAMEORIGIN (not DENY)
+    r_pdf = client.get("/api/student/paper/pdf", headers=hdr)
+    assert r_pdf.status_code == 200, r_pdf.text
+    assert r_pdf.headers.get("x-frame-options") == "SAMEORIGIN"
+
+    # BULK_INSERT must be ignored with 0 points
+    r_tel = client.post(
+        "/api/student/telemetry",
+        headers=hdr,
+        json={"event_type": "BULK_INSERT", "details": {"length": 500}},
+    )
+    assert r_tel.status_code == 200, r_tel.text
+    assert r_tel.json().get("violation_points", 0) == 0
+
+    # Case-insensitive & file-vs-folder collision checks in /api/student/files
+    r_create = client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "main1.c", "file_content": "int main(){return 0;}"}]},
+    )
+    assert r_create.status_code == 200, r_create.text
+    r_case_conflict = client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "MAIN1.C", "file_content": "int main(){return 1;}"}]},
+    )
+    assert r_case_conflict.status_code == 409, r_case_conflict.text
+
+    r_dir_conflict = client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "main1.c", "file_content": "", "is_directory": True}]},
+    )
+    assert r_dir_conflict.status_code == 409, r_dir_conflict.text
+
+    # Ancestor file collision: creating sub/file under existing file main1.c must fail 409
+    r_anc = client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "main1.c/nested.c", "file_content": ""}]},
+    )
+    assert r_anc.status_code == 409, r_anc.text
+
+    # Child folder collision: creating a file at path of existing dir/nested must fail 409
+    assert client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "pkg.c/helper.c", "file_content": "int f(){return 1;}"}]},
+    ).status_code == 200
+    assert client.put(
+        "/api/student/files",
+        headers=hdr,
+        json={"files": [{"file_path": "pkg.c", "file_content": "x"}]},
+    ).status_code == 409
+
+    # Viva lockout isolation vs submit lockout + NO_VIVA_ sentinel safety
+    assert client.post("/api/student/viva", headers=hdr, json={"action": "PAUSE", "password": "NO_VIVA_FAKE"}).status_code == 401
+    for _ in range(6):
+        client.post("/api/student/submit", headers=hdr, json={"password": "wrong-finish"})
+    assert client.post("/api/student/submit", headers=hdr, json={"password": "done"}).status_code == 429
+    # Viva bucket remains unlocked when only submit password failed
+    assert client.post("/api/student/viva", headers=hdr, json={"action": "PAUSE", "password": "viva"}).status_code == 200
+    assert client.post("/api/student/viva", headers=hdr, json={"action": "RESUME", "password": "viva"}).status_code == 200
+
+
+def test_polyglot_java_extensions_and_preview_run_tests(client, fac, tmp_path):
+    """Verify Java String[]args detection, case-insensitive _sources, .mjs MIME, and preview-only run_tests."""
+    import mimetypes
+    import polyglot_sandbox as sandbox
+
+    assert sandbox._JAVA_MAIN_METHOD.search("public static void main(String[]args){}")
+    assert sandbox._JAVA_MAIN_METHOD.search("static void main(String...args){}")
+    (tmp_path / "Upper.C").write_text("int main(){return 0;}", encoding="utf-8")
+    assert "Upper.C" in sandbox._sources(tmp_path, [".c"])
+
+    # Verify main.py registers .mjs JS MIME for pdfjs-dist worker and allows blob: in connect-src
+    root = Path(__file__).resolve().parent.parent
+    main_src = (root / "backend" / "main.py").read_text(encoding="utf-8")
+    assert 'mimetypes.add_type("application/javascript", ".mjs")' in main_src
+    assert "'self' blob:" in main_src
+    papers_src = (root / "frontend" / "src" / "components" / "Faculty" / "pages" / "slot" / "PapersTab.jsx").read_text(encoding="utf-8")
+    assert "if (!b64Part || !isPdfMagic)" in papers_src
+    wv_src = (root / "frontend" / "src" / "services" / "webviewUtils.js").read_text(encoding="utf-8")
+    assert "if (imageBlobMap && imageBlobMap[joined] !== undefined) return joined;" in wv_src
+
+    # Verify run_tests handles preview-only web files cleanly without crashing
+    from conftest import auth, student_login
+    assert client.post(
+        "/api/faculty/students",
+        headers=fac,
+        json={"roll_number": "WEBTEST01", "full_name": "Web Tester", "year": "1st Year", "password": "pw-test"},
+    ).status_code == 200
+    r_slot = client.post(
+        "/api/faculty/slots",
+        headers=fac,
+        json={
+            "exam_lab_id": "WEB-PREVIEW-TC-TEST",
+            "exam_title": "HTML Test Case Guard",
+            "faculty_in_charge": "Dr. Web",
+            "target_year": "1st Year",
+            "entry_password": "enter",
+            "viva_password": "viva",
+            "finish_password": "done",
+            "duration_mins": 30,
+            "num_sets": 1,
+            "max_violations": 10,
+            "require_agent": False,
+            "allowed_languages": ["html", "css"],
+            "rolls": ["WEBTEST01"],
+        },
+    )
+    assert r_slot.status_code == 200, r_slot.text
+    slot_id = r_slot.json()["slot"]["id"]
+    assert client.put(
+        f"/api/faculty/slots/{slot_id}/papers/SET_A",
+        headers=fac,
+        json={
+            "title": "Web",
+            "description": "HTML",
+            "files": [{"file_path": "index.html", "file_content": "<h1>Hi</h1>"}],
+            "test_cases": [{"id": "tc1", "name": "Check", "expected_output": "Hi", "marks": 2}],
+        },
+    ).status_code == 200
+    assert client.post(f"/api/faculty/slots/{slot_id}/launch", headers=fac).status_code == 200
+    hdr = auth(student_login(client, "WEB-PREVIEW-TC-TEST", "WEBTEST01", "pw-test", "enter"))
+    assert client.post("/api/student/start", headers=hdr).status_code == 200
+    r_tc = client.post(
+        "/api/student/tests/run",
+        headers=hdr,
+        json={"files": [{"file_path": "index.html", "file_content": "<h1>Hi</h1>"}]},
+    )
+    assert r_tc.status_code == 200, r_tc.text
+    res = r_tc.json()["results"]
+    assert len(res) == 1 and res[0]["passed"] is False
+    assert "preview-only" in res[0]["stderr"].lower()
+
+

@@ -38,11 +38,11 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '3.0'
-          memory: 6G
-          pids: 32768
+          cpus: '${SERVER_CPUS:-12.0}'
+          memory: ${SERVER_MEMORY_LIMIT:-10G}
+          pids: ${SERVER_PIDS_LIMIT:-65536}
         reservations:
-          cpus: '1.0'
+          cpus: '2.0'
           memory: 2G
     volumes:
       - exam_data:/app/data

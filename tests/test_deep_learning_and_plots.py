@@ -62,8 +62,14 @@ def dl_student(client, fac):
     return h
 
 
-def test_tensorflow_neural_net_and_plot(client, dl_student):
+def test_tensorflow_neural_net_and_plot(client, dl_student, monkeypatch):
     """Run a real TensorFlow/Keras training loop that saves a training loss plot."""
+    import os
+    import polyglot_sandbox as ps
+
+    if os.name == "nt":
+        # Windows CPU-only TensorFlow + cold matplotlib font cache init takes ~28-35s
+        monkeypatch.setattr(ps, "EXECUTION_TIMEOUT_SECONDS", 60.0)
     # Check if tensorflow is available in the current environment
     check_code = "import importlib.util; print('TF_OK' if importlib.util.find_spec('tensorflow') else 'NO_TF')"
     client.put(

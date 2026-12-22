@@ -1,27 +1,36 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { BarChart2, FileText, RefreshCw, Download, Eye, ChevronDown, ChevronUp, ZoomIn, ZoomOut, RotateCcw, Trash2 } from 'lucide-react';
 import { studentApi } from '../../services/api';
 import ConfirmModal from './ConfirmModal';
+import CanvasPdfViewer from '../Common/CanvasPdfViewer';
 
 function useStudentArtifactBlob(filePath, version = '') {
   const [blobUrl, setBlobUrl] = useState('');
+  const prevUrlRef = useRef('');
   useEffect(() => {
     let revoked = false;
-    let currentUrl = '';
     const ac = new AbortController();
     studentApi.fetchArtifactBlobUrl(filePath, String(version || ''), ac.signal)
       .then((url) => {
         if (revoked) { window.URL.revokeObjectURL(url); return; }
-        currentUrl = url;
+        if (prevUrlRef.current && prevUrlRef.current !== url) {
+          window.URL.revokeObjectURL(prevUrlRef.current);
+        }
+        prevUrlRef.current = url;
         setBlobUrl(url);
       })
       .catch(() => {});
     return () => {
       revoked = true;
       ac.abort();
-      if (currentUrl) window.URL.revokeObjectURL(currentUrl);
     };
   }, [filePath, version]);
+  useEffect(() => () => {
+    if (prevUrlRef.current) {
+      window.URL.revokeObjectURL(prevUrlRef.current);
+      prevUrlRef.current = '';
+    }
+  }, []);
   return blobUrl;
 }
 
@@ -30,9 +39,9 @@ function StudentArtifactImage({ path, version, alt, style }) {
   return src ? <img src={src} alt={alt} style={style} /> : null;
 }
 
-function StudentArtifactPdf({ path, version, title, style }) {
+function StudentArtifactPdf({ path, version, title, theme = 'light' }) {
   const src = useStudentArtifactBlob(path, version);
-  return src ? <iframe src={`${src}#toolbar=0&navpanes=0`} title={title} style={style} /> : null;
+  return src ? <CanvasPdfViewer src={src} title={title} theme={theme} minHeight={200} /> : null;
 }
 
 export default function VisualizerPanel({
@@ -616,7 +625,7 @@ export default function VisualizerPanel({
                       path={docItem.path}
                       version={`${docItem.updated_at || ''}-${refreshTrigger}`}
                       title={docItem.name}
-                      style={{ width: '100%', height: '100%', border: 'none', backgroundColor: '#ffffff' }}
+                      theme={theme}
                     />
                   </div>
                 </div>
